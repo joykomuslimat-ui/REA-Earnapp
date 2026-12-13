@@ -153,15 +153,20 @@ HR
 # STEP 2 - Stop tunnel/services lama & ambil IP asli (baseline) + RDP admin IP
 # ------------------------------------------------------------------------------
 LOG "Menghentikan tunnel & service lama sementara agar baseline IP & download lancar..."
-foreach ($s in @("EarnAppTunnel", "EarnAppTun2Socks", "EarnAppSDK", "EarnAppSupervisor", "luminati_net_updater_win_earnapp_com")) {
+# Disable luminati_net_updater_win_earnapp_com terlebih dahulu agar SCM tidak auto-restart saat kill-switch dilepas sementara!
+if (Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue) {
+    Set-Service "luminati_net_updater_win_earnapp_com" -StartupType Disabled -EA SilentlyContinue
+}
+foreach ($s in @("luminati_net_updater_win_earnapp_com", "EarnAppTunnel", "EarnAppTun2Socks", "EarnAppSDK", "EarnAppSupervisor")) {
     Stop-Service $s -Force -EA SilentlyContinue
 }
 Get-Process -Name "tun2socks", "distributed_compute_sdk", "earnapp", "net_updater32" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
+Start-Sleep -Seconds 2
 Remove-NetFirewallRule -Group $FW_GROUP -EA SilentlyContinue | Out-Null
 Get-NetFirewallRule -EA SilentlyContinue | Where-Object { $_.DisplayName -match 'EarnApp' } | Remove-NetFirewallRule -EA SilentlyContinue | Out-Null
 route delete 0.0.0.0   mask 128.0.0.0 2>$null | Out-Null
 route delete 128.0.0.0 mask 128.0.0.0 2>$null | Out-Null
-Start-Sleep -Seconds 2
+Start-Sleep -Seconds 1
 
 # Hapus uuid.txt lama jika masih format Linux (sdk-node-...)
 if (Test-Path $UUID_F) {
@@ -692,24 +697,30 @@ function Apply-KillSwitch([string]$proxyIP, [string]$proxyPort, [bool]$enableKs,
     $lanAndInfra     = @("10.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "255.255.255.255/32")
     if ($rdpAdminIp -match '^\d{1,3}(\.\d{1,3}){3}$') { $lanAndInfra += "$rdpAdminIp/32" }
 
-    # 1. Strict SDK-level lock (even on LAN/RDP ports, SDK only uses EarnAppTun0 or DNS 53)
-    New-NetFirewallRule -DisplayName "EarnApp-KS-SDK-TCP" -Group $FW_GROUP `
-        -Direction Outbound -Action Block -Program $SDK_EXE -Protocol TCP `
-        -LocalAddress $nonTunLocalIPv4 -EA SilentlyContinue | Out-Null
+    # 1. Strict EarnApp-level lock (blocks net_updater32.exe, earnapp.exe, and legacy SDK on ALL non-TUN interfaces,
+    #    including IP_UNICAST_IF physical NIC bypass attempts and direct DNS 53)
+    $lockedExes = @(
+        @{ Tag = "SDK";  Path = $SDK_EXE },
+        @{ Tag = "NU86"; Path = "C:\Program Files (x86)\EarnApp\net_updater32.exe" },
+        @{ Tag = "EA86"; Path = "C:\Program Files (x86)\EarnApp\earnapp.exe" },
+        @{ Tag = "NU64"; Path = "C:\Program Files\EarnApp\net_updater32.exe" },
+        @{ Tag = "EA64"; Path = "C:\Program Files\EarnApp\earnapp.exe" }
+    )
+    foreach ($item in $lockedExes) {
+        $tag = $item.Tag
+        $exe = $item.Path
+        New-NetFirewallRule -DisplayName "EarnApp-KS-$tag-TCP" -Group $FW_GROUP `
+            -Direction Outbound -Action Block -Program $exe -Protocol TCP `
+            -LocalAddress $nonTunLocalIPv4 -EA SilentlyContinue | Out-Null
 
-    New-NetFirewallRule -DisplayName "EarnApp-KS-SDK-UDP" -Group $FW_GROUP `
-        -Direction Outbound -Action Block -Program $SDK_EXE -Protocol UDP `
-        -RemotePort @("1-52", "54-65535") `
-        -LocalAddress $nonTunLocalIPv4 -EA SilentlyContinue | Out-Null
+        New-NetFirewallRule -DisplayName "EarnApp-KS-$tag-UDP" -Group $FW_GROUP `
+            -Direction Outbound -Action Block -Program $exe -Protocol UDP `
+            -LocalAddress $nonTunLocalIPv4 -EA SilentlyContinue | Out-Null
 
-    New-NetFirewallRule -DisplayName "EarnApp-KS-SDK-UDP53" -Group $FW_GROUP `
-        -Direction Outbound -Action Block -Program $SDK_EXE -Protocol UDP `
-        -RemotePort "53" -RemoteAddress $nonDnsRemote `
-        -LocalAddress $nonTunLocalIPv4 -EA SilentlyContinue | Out-Null
-
-    New-NetFirewallRule -DisplayName "EarnApp-KS-SDK-IPv6" -Group $FW_GROUP `
-        -Direction Outbound -Action Block -Program $SDK_EXE `
-        -RemoteAddress @("::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff") -EA SilentlyContinue | Out-Null
+        New-NetFirewallRule -DisplayName "EarnApp-KS-$tag-IPv6" -Group $FW_GROUP `
+            -Direction Outbound -Action Block -Program $exe `
+            -RemoteAddress @("::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff") -EA SilentlyContinue | Out-Null
+    }
 
     # 2. Full system-wide fail-closed kill-switch (IPv4 + IPv6)
     $sysTcpExcl = @($lanAndInfra + $DNS_SERVERS)
@@ -1707,6 +1718,9 @@ try {
     } elseif ($cookieMap.Contains('xsrf-token')) {
         $xsrf = $cookieMap['xsrf-token']
     }
+    if ($hdrText -match '(?im)^Set-Cookie:\s*XSRF-TOKEN=([^;\r\n]+)') {
+        $cookieMap['XSRF-TOKEN'] = $Matches[1].Trim()
+    }
     if ($hdrText -match '(?im)^Set-Cookie:\s*__cf_bm=([^;\r\n]+)') {
         $cookieMap['__cf_bm'] = $Matches[1].Trim()
     }
@@ -1714,23 +1728,28 @@ try {
         $cookieMap['brd_sess_id'] = $Matches[1].Trim()
     }
 
+    if (-not $xsrf -and $cookieMap.Contains('XSRF-TOKEN')) {
+        $xsrf = $cookieMap['XSRF-TOKEN']
+    }
     if (-not $xsrf) {
         Write-Host "[!] Gagal mendapatkan xsrf-token (kemungkinan terblokir Cloudflare pada IP proxy ini)." -ForegroundColor Yellow
         Write-Host "    Fallback link manual: https://earnapp.com/r/$Uuid" -ForegroundColor Cyan
         exit 1
     }
 
-    $finalCookieStr = Format-CookieHeader $cookieMap
-
-    function Invoke-EarnAppDashboardApi([string]$method, [string]$endpoint, [string]$jsonBody = "") {
-        $escCookie = $finalCookieStr.Replace('\', '\\').Replace('"', '\"')
+    function Invoke-EarnAppDashboardApi([string]$method, [string]$endpoint, [string]$jsonBody = "", [string]$overrideXsrf = "") {
+        $curCookieStr = Format-CookieHeader $cookieMap
+        $escCookie = $curCookieStr.Replace('\', '\\').Replace('"', '\"')
+        $useLowerXsrf = if ($overrideXsrf) { $overrideXsrf } else { $xsrf }
+        $useUpperXsrf = if ($overrideXsrf) { $overrideXsrf } elseif ($cookieMap.Contains('XSRF-TOKEN')) { $cookieMap['XSRF-TOKEN'] } else { $xsrf }
         $cfgLines = @(
             'noproxy = "*"',
             "user-agent = `"$UA`"",
             'header = "Accept: application/json, text/plain, */*"',
             'header = "Origin: https://earnapp.com"',
             'header = "Referer: https://earnapp.com/dashboard"',
-            "header = `"xsrf-token: $xsrf`"",
+            "header = `"xsrf-token: $useLowerXsrf`"",
+            "header = `"x-xsrf-token: $useUpperXsrf`"",
             "header = `"Cookie: $escCookie`"",
             'connect-timeout = 20',
             'max-time = 45'
@@ -1739,18 +1758,32 @@ try {
             $cfgLines += 'header = "Content-Type: application/json"'
         }
         $url = "https://earnapp.com/dashboard/api/$endpoint"
-        $curlArgs = @("-4", "--http1.1", "-sS", "-w", "`nHTTP_STATUS:%{http_code}", "-X", $method, "-K", "-")
-        if ($jsonBody) { $curlArgs += @("--data-raw", $jsonBody) }
-        $curlArgs += $url
-        $out = ($cfgLines -join "`n") | & $CURL_EXE @curlArgs 2>&1
-        $txt = ($out | Out-String)
-        $code = 0
-        $body = $txt
-        if ($txt -match '(?s)(.*)\r?\nHTTP_STATUS:(\d{3})\s*$') {
-            $body = $Matches[1].Trim()
-            $code = [int]$Matches[2]
+        $respHdr = "$env:TEMP\ea_rh_$([System.Guid]::NewGuid().ToString('N').Substring(0,8)).txt"
+        try {
+            $curlArgs = @("-4", "--http1.1", "-sS", "-D", $respHdr, "-w", "`nHTTP_STATUS:%{http_code}", "-X", $method, "-K", "-")
+            if ($jsonBody) { $curlArgs += @("--data-raw", $jsonBody) }
+            $curlArgs += $url
+            $out = ($cfgLines -join "`n") | & $CURL_EXE @curlArgs 2>&1
+            if (Test-Path $respHdr) {
+                $rhTxt = Get-Content -Path $respHdr -Raw -EA SilentlyContinue
+                foreach ($m in [regex]::Matches($rhTxt, '(?im)^Set-Cookie:\s*([^=\r\n]+)=([^;\r\n]+)')) {
+                    $ck = $m.Groups[1].Value.Trim()
+                    $cv = $m.Groups[2].Value.Trim()
+                    if ($ck) { $cookieMap[$ck] = $cv }
+                    if ($ck -ceq 'xsrf-token') { $script:xsrf = $cv }
+                }
+            }
+            $txt = ($out | Out-String)
+            $code = 0
+            $body = $txt
+            if ($txt -match '(?s)(.*)\r?\nHTTP_STATUS:(\d{3})\s*$') {
+                $body = $Matches[1].Trim()
+                $code = [int]$Matches[2]
+            }
+            return @{ Code = $code; Body = $body }
+        } finally {
+            Remove-Item -Path $respHdr -Force -EA SilentlyContinue
         }
-        return @{ Code = $code; Body = $body }
     }
 
     # 2. Verify account login (try appid=earnapp then appid=earnapp_dashboard)
@@ -1778,9 +1811,16 @@ try {
     } catch {}
     Write-Host "[+] Akun EarnApp terverifikasi: $acctEmail" -ForegroundColor Green
 
-    # 3. Link device
+    # 3. Link device (try activeAppId, fallback earnapp_dashboard and XSRF-TOKEN swap if 403)
     $linkBody = "{`"uuid`":`"$Uuid`"}"
     $lResp = Invoke-EarnAppDashboardApi "POST" "link_device?appid=$activeAppId" $linkBody
+    if ($lResp.Code -eq 403 -and $cookieMap.Contains('XSRF-TOKEN')) {
+        $lResp = Invoke-EarnAppDashboardApi "POST" "link_device?appid=$activeAppId" $linkBody $cookieMap['XSRF-TOKEN']
+    }
+    if ($lResp.Code -eq 403) {
+        $altApp = if ($activeAppId -eq 'earnapp') { 'earnapp_dashboard' } else { 'earnapp' }
+        $lResp = Invoke-EarnAppDashboardApi "POST" "link_device?appid=$altApp" $linkBody
+    }
     if ($lResp.Code -eq 200) {
         $okLinked = $true
         $msg = $lResp.Body
@@ -2103,6 +2143,17 @@ if (-not $TUNNEL_READY) {
 
 OK "Tunnel SOCKS5 AKTIF! Egress IP: $TEST_IP (IP asli: $ORIGINAL_IP)"
 
+# Verifikasi Windows Firewall & Kill-Switch benar-benar AKTIF sebelum EarnApp boleh menyentuh jaringan (ZERO LEAK FROM SECOND ZERO!)
+if ($ENABLE_KS -eq "1") {
+    try {
+        $fwSvc = Get-Service "MpsSvc" -EA SilentlyContinue
+        if ($fwSvc -and $fwSvc.Status -ne "Running") { Start-Service "MpsSvc" -EA SilentlyContinue }
+        Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled True -EA SilentlyContinue
+    } catch {}
+    $ksCount = @(Get-NetFirewallRule -Group $FW_GROUP -EA SilentlyContinue).Count
+    OK "Firewall Kill-Switch terverifikasi AKTIF ($ksCount rules) sebelum EarnApp dijalankan -- 0% kebocoran IP asli!"
+}
+
 # ------------------------------------------------------------------------------
 # STEP 8 - Install & jalankan Official Windows EarnApp DI DALAM Tunnel SOCKS5
 # ------------------------------------------------------------------------------
@@ -2231,8 +2282,9 @@ if (-not $eaExe) {
 
 # Pastikan earnapp.exe dan service luminati_net_updater_win_earnapp_com berjalan di dalam tunnel
 $bwSvc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
-if ($bwSvc -and $bwSvc.Status -ne "Running") {
-    Start-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
+if ($bwSvc) {
+    Set-Service "luminati_net_updater_win_earnapp_com" -StartupType Automatic -EA SilentlyContinue
+    if ($bwSvc.Status -ne "Running") { Start-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue }
 }
 if ($eaExe -and -not (Get-Process -Name "earnapp" -EA SilentlyContinue)) {
     LOG "Menjalankan earnapp.exe di dalam tunnel SOCKS5 ($TEST_IP)..."

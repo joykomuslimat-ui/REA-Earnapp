@@ -345,24 +345,30 @@ function Apply-KillSwitch([string]$proxyIP, [string]$proxyPort, [bool]$enableKs,
     $lanAndInfra     = @("10.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "255.255.255.255/32")
     if ($rdpAdminIp -match '^\d{1,3}(\.\d{1,3}){3}$') { $lanAndInfra += "$rdpAdminIp/32" }
 
-    # 1. Strict SDK-level lock (even on LAN/RDP ports, SDK only uses EarnAppTun0 or DNS 53)
-    New-NetFirewallRule -DisplayName "EarnApp-KS-SDK-TCP" -Group $FW_GROUP `
-        -Direction Outbound -Action Block -Program $SDK_EXE -Protocol TCP `
-        -LocalAddress $nonTunLocalIPv4 -EA SilentlyContinue | Out-Null
+    # 1. Strict EarnApp-level lock (blocks net_updater32.exe, earnapp.exe, and legacy SDK on ALL non-TUN interfaces,
+    #    including IP_UNICAST_IF physical NIC bypass attempts and direct DNS 53)
+    $lockedExes = @(
+        @{ Tag = "SDK";  Path = $SDK_EXE },
+        @{ Tag = "NU86"; Path = "C:\Program Files (x86)\EarnApp\net_updater32.exe" },
+        @{ Tag = "EA86"; Path = "C:\Program Files (x86)\EarnApp\earnapp.exe" },
+        @{ Tag = "NU64"; Path = "C:\Program Files\EarnApp\net_updater32.exe" },
+        @{ Tag = "EA64"; Path = "C:\Program Files\EarnApp\earnapp.exe" }
+    )
+    foreach ($item in $lockedExes) {
+        $tag = $item.Tag
+        $exe = $item.Path
+        New-NetFirewallRule -DisplayName "EarnApp-KS-$tag-TCP" -Group $FW_GROUP `
+            -Direction Outbound -Action Block -Program $exe -Protocol TCP `
+            -LocalAddress $nonTunLocalIPv4 -EA SilentlyContinue | Out-Null
 
-    New-NetFirewallRule -DisplayName "EarnApp-KS-SDK-UDP" -Group $FW_GROUP `
-        -Direction Outbound -Action Block -Program $SDK_EXE -Protocol UDP `
-        -RemotePort @("1-52", "54-65535") `
-        -LocalAddress $nonTunLocalIPv4 -EA SilentlyContinue | Out-Null
+        New-NetFirewallRule -DisplayName "EarnApp-KS-$tag-UDP" -Group $FW_GROUP `
+            -Direction Outbound -Action Block -Program $exe -Protocol UDP `
+            -LocalAddress $nonTunLocalIPv4 -EA SilentlyContinue | Out-Null
 
-    New-NetFirewallRule -DisplayName "EarnApp-KS-SDK-UDP53" -Group $FW_GROUP `
-        -Direction Outbound -Action Block -Program $SDK_EXE -Protocol UDP `
-        -RemotePort "53" -RemoteAddress $nonDnsRemote `
-        -LocalAddress $nonTunLocalIPv4 -EA SilentlyContinue | Out-Null
-
-    New-NetFirewallRule -DisplayName "EarnApp-KS-SDK-IPv6" -Group $FW_GROUP `
-        -Direction Outbound -Action Block -Program $SDK_EXE `
-        -RemoteAddress @("::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff") -EA SilentlyContinue | Out-Null
+        New-NetFirewallRule -DisplayName "EarnApp-KS-$tag-IPv6" -Group $FW_GROUP `
+            -Direction Outbound -Action Block -Program $exe `
+            -RemoteAddress @("::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff") -EA SilentlyContinue | Out-Null
+    }
 
     # 2. Full system-wide fail-closed kill-switch (IPv4 + IPv6)
     $sysTcpExcl = @($lanAndInfra + $DNS_SERVERS)
