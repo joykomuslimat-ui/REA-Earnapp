@@ -870,6 +870,9 @@ function Stop-EarnAppSDK {
     foreach ($svc in (Get-EarnAppServices)) {
         if ($svc.Status -ne "Stopped") {
             Stop-Service $svc.Name -Force -EA SilentlyContinue
+            if ($svc.Name -eq "luminati_net_updater_win_earnapp_com") {
+                Get-Process -Name "net_updater32" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
+            }
             WL "[EARNAPP] $($svc.Name) dihentikan (tunnel belum aktif)."
         }
     }
@@ -881,13 +884,18 @@ function Ensure-EarnAppSDK {
     $restartedAny = $false
     foreach ($svc in $svcs) {
         if ($script:NEEDS_EA) {
-            if ($svc.Status -eq "Running") {
+            if ($svc.Name -eq "luminati_net_updater_win_earnapp_com") {
+                # Service BrightData menolak Stop-Service langsung -> kill proses net_updater32 agar buka socket segar
+                Get-Process -Name "net_updater32" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
+                Start-Sleep -Seconds 2
+                Start-Service $svc.Name -EA SilentlyContinue
+            } elseif ($svc.Status -eq "Running") {
                 Restart-Service $svc.Name -Force -EA SilentlyContinue
             } else {
                 Start-Service $svc.Name -EA SilentlyContinue
             }
             $restartedAny = $true
-            WL "[EARNAPP] $($svc.Name) di-restart via tunnel."
+            WL "[EARNAPP] $($svc.Name) di-restart bersih via tunnel."
         } elseif ($svc.Status -ne "Running") {
             Start-Service $svc.Name -EA SilentlyContinue
             WL "[EARNAPP] $($svc.Name) dijalankan."
@@ -1098,16 +1106,26 @@ try {
         WL "[MONITOR] Pemantauan aktif setiap ${CHECK_INTERVAL}s..."
         $fail     = 0
         $cfgMtime = (Get-Item $CONFIG_PATH -EA SilentlyContinue).LastWriteTimeUtc
+        $resumed  = $false
 
         while ($script:T2S_PROC -and -not $script:T2S_PROC.HasExited) {
+            $lastTick = Get-Date
             for ($s = 0; $s -lt $CHECK_INTERVAL; $s++) {
                 Start-Sleep -Seconds 1
+                $nowTick = Get-Date
+                if (($nowTick - $lastTick).TotalSeconds -gt 20) {
+                    WL "[RESUME] VM baru bangun dari Sleep/VMware Suspend -- me-restart tunnel & net_updater32 bersih..."
+                    $script:NEEDS_EA = $true
+                    $resumed = $true
+                    break
+                }
+                $lastTick = $nowTick
                 if ($script:T2S_PROC.HasExited) { break }
                 if (Test-Path $RELOAD_FLAG) { break }
                 $curMtime = (Get-Item $CONFIG_PATH -EA SilentlyContinue).LastWriteTimeUtc
                 if ($curMtime -and $cfgMtime -and $curMtime -ne $cfgMtime) { break }
             }
-            if ($script:T2S_PROC.HasExited) { break }
+            if ($resumed -or $script:T2S_PROC.HasExited) { break }
 
             if (Test-Path $RELOAD_FLAG) {
                 Remove-Item $RELOAD_FLAG -Force -EA SilentlyContinue
