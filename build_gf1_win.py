@@ -30,7 +30,7 @@ lines  = textwrap.wrap(dotted, width=90)
 payload_block = "\n".join(lines)
 print(f"[*] Lines     : {len(lines)}")
 
-wrapper = r'''# EarnApp Windows One-Liner Installer — Self-Contained (Zero Python Required)
+wrapper = r'''# EarnApp Windows One-Liner Installer -- Self-Contained (Zero Python Required)
 # Windows equivalent of gf1.txt (Linux)
 #
 # ONE-LINER (CMD as Administrator):

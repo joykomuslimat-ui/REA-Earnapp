@@ -1449,7 +1449,7 @@ if ($uuid) {
     Write-Host ("  Register URL     : https://earnapp.com/r/{0}" -f $uuid) -ForegroundColor Green
 } else {
     Write-Host ""
-    Write-Host "  UUID             : (belum terbaca — pastikan EarnApp sudah di-I Agree)" -ForegroundColor Yellow
+    Write-Host "  UUID             : (belum terbaca -- pastikan EarnApp sudah di-I Agree)" -ForegroundColor Yellow
 }
 
 if (Test-Path $LOG_FILE) {
