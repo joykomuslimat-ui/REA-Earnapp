@@ -1625,19 +1625,30 @@ $hdrFile = "$env:TEMP\ea_hdr_$([System.Guid]::NewGuid().ToString('N').Substring(
 try {
     Write-Host "[*] Auto-link device $Uuid via proxy ($egress)..." -ForegroundColor Yellow
 
-    # 1. Rotate XSRF token + get Cloudflare __cf_bm cookie
+    # 1. Rotate XSRF token + get Cloudflare __cf_bm cookie (HTTP/1.1 + retry for residential proxies)
     $rotCfg = @(
         'noproxy = "*"',
-        "user-agent = `"$UA`" ",
+        "user-agent = `"$UA`"",
         'header = "Accept: application/json, text/plain, */*"',
         'header = "Origin: https://earnapp.com"',
         'header = "Referer: https://earnapp.com/dashboard"',
-        'connect-timeout = 10',
-        'max-time = 20'
+        'connect-timeout = 20',
+        'max-time = 45'
     ) -join "`n"
-    $rotCfg | & $CURL_EXE -4 -sS -D $hdrFile -o NUL -K - "https://earnapp.com/dashboard/api/sec/rotate_xsrf?appid=earnapp" 2>$null
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $hdrFile)) {
-        Write-Host "[!] Gagal menghubungi earnapp.com/dashboard/api/sec/rotate_xsrf (curl exit $LASTEXITCODE)." -ForegroundColor Red
+    $rotOk = $false
+    $lastRc = 0
+    for ($try = 1; $try -le 3; $try++) {
+        Remove-Item -Path $hdrFile -Force -EA SilentlyContinue
+        $rotCfg | & $CURL_EXE -4 --http1.1 -sS -D $hdrFile -o NUL -K - "https://earnapp.com/dashboard/api/sec/rotate_xsrf?appid=earnapp" 2>$null
+        $lastRc = $LASTEXITCODE
+        if ($lastRc -eq 0 -and (Test-Path $hdrFile)) { $rotOk = $true; break }
+        if ($try -lt 3) {
+            Write-Host "    [retry $try/3] rotate_xsrf timeout/err (curl exit $lastRc), mencoba ulang..." -ForegroundColor DarkGray
+            Start-Sleep -Seconds 2
+        }
+    }
+    if (-not $rotOk) {
+        Write-Host "[!] Gagal menghubungi earnapp.com/dashboard/api/sec/rotate_xsrf (curl exit $lastRc)." -ForegroundColor Red
         exit 1
     }
 
@@ -1666,14 +1677,14 @@ try {
             'header = "Referer: https://earnapp.com/dashboard"',
             "header = `"xsrf-token: $xsrf`"",
             "header = `"Cookie: $escCookie`"",
-            'connect-timeout = 10',
-            'max-time = 25'
+            'connect-timeout = 20',
+            'max-time = 45'
         )
         if ($jsonBody) {
             $cfgLines += 'header = "Content-Type: application/json"'
         }
         $url = "https://earnapp.com/dashboard/api/$endpoint"
-        $args = @("-4", "-sS", "-w", "`nHTTP_STATUS:%{http_code}", "-X", $method, "-K", "-")
+        $args = @("-4", "--http1.1", "-sS", "-w", "`nHTTP_STATUS:%{http_code}", "-X", $method, "-K", "-")
         if ($jsonBody) { $args += @("--data-raw", $jsonBody) }
         $args += $url
         $out = ($cfgLines -join "`n") | & $CURL_EXE @args 2>&1
@@ -2180,10 +2191,13 @@ if ($UUID) {
 $AUTO_LINK_STATUS = "Manual (buka Link URL atau jalankan 'earnapp-link')"
 if ($UUID -and $EarnAppToken) {
     LOG "Menjalankan AUTO-LINK ke akun EarnApp melalui tunnel proxy ($TEST_IP)..."
-    $linkArgs = @("-Token", $EarnAppToken, "-Uuid", $UUID)
-    if ($AuthMethod) { $linkArgs += @("-AuthMethod", $AuthMethod) }
-    if ($DeviceName) { $linkArgs += @("-DeviceName", $DeviceName) }
-    & "$BASE\earnapp-link.ps1" @linkArgs
+    $linkParams = @{
+        Token = $EarnAppToken
+        Uuid  = $UUID
+    }
+    if ($AuthMethod) { $linkParams["AuthMethod"] = $AuthMethod }
+    if ($DeviceName) { $linkParams["DeviceName"] = $DeviceName }
+    & "$BASE\earnapp-link.ps1" @linkParams
     if ($LASTEXITCODE -eq 0) {
         $AUTO_LINK_STATUS = "TERHUBUNG OTOMATIS (via proxy $TEST_IP)"
     } else {
