@@ -2178,6 +2178,30 @@ if ($NewNode) {
     Remove-Item $UUID_F -Force -EA SilentlyContinue
 }
 
+# Pre-seed %APPDATA%\EarnApp\earnapp.settings so earnapp.exe auto-accepts consent (Zero-Click!)
+# Verified from earnapp.persistent + OffersWallViewModel.SelectInitialPage IL:
+#   consent_choice=True -> skips ShowConsent ('I Agree') & calls ExternalOptIn + StartService automatically!
+$eaAppDataDir = "$env:APPDATA\EarnApp"
+$eaSettingsFile = "$eaAppDataDir\earnapp.settings"
+New-Item -ItemType Directory -Force -Path $eaAppDataDir | Out-Null
+$sMap = [ordered]@{}
+if (Test-Path $eaSettingsFile) {
+    Get-Content -Path $eaSettingsFile -Encoding UTF8 -EA SilentlyContinue | ForEach-Object {
+        $eq = $_.IndexOf('=')
+        if ($eq -gt 0) {
+            $sMap[$_.Substring(0, $eq).Trim()] = $_.Substring($eq + 1).Trim()
+        }
+    }
+}
+$sMap['consent_choice'] = 'True'
+$sMap['paused']         = 'False'
+$sMap['first_run']      = 'False'
+$sMap['shown_onboarding_last_time'] = '9999999999999'
+$sLines = @()
+foreach ($k in $sMap.Keys) { $sLines += "$k=$($sMap[$k])" }
+[System.IO.File]::WriteAllLines($eaSettingsFile, $sLines, $utf8NoBom)
+OK "Auto-consent disiapkan di $eaSettingsFile (zero-click I Agree)."
+
 $eaExe = @(
     "C:\Program Files (x86)\EarnApp\earnapp.exe",
     "C:\Program Files\EarnApp\earnapp.exe",
