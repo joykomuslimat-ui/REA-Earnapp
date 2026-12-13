@@ -2217,8 +2217,10 @@ if ($NewNode) {
 }
 
 # Pre-seed %APPDATA%\EarnApp\earnapp.settings so earnapp.exe auto-accepts consent (Zero-Click!)
-# Verified from earnapp.persistent + OffersWallViewModel.SelectInitialPage IL:
-#   consent_choice=True -> skips ShowConsent ('I Agree') & calls ExternalOptIn + StartService automatically!
+# Verified from earnapp.persistent:
+#   consent_choice = Nullable<bool> ("True") -> skips 'I Agree' & calls ExternalOptIn + StartService!
+#   paused         = bool ("False")
+#   NOTE: first_run is Int64 Unix ms (get_first_run_time) -- NEVER write "False" to first_run!
 $eaAppDataDir = "$env:APPDATA\EarnApp"
 $eaSettingsFile = "$eaAppDataDir\earnapp.settings"
 New-Item -ItemType Directory -Force -Path $eaAppDataDir | Out-Null
@@ -2227,14 +2229,15 @@ if (Test-Path $eaSettingsFile) {
     Get-Content -Path $eaSettingsFile -Encoding UTF8 -EA SilentlyContinue | ForEach-Object {
         $eq = $_.IndexOf('=')
         if ($eq -gt 0) {
-            $sMap[$_.Substring(0, $eq).Trim()] = $_.Substring($eq + 1).Trim()
+            $k = $_.Substring(0, $eq).Trim()
+            $v = $_.Substring($eq + 1).Trim()
+            if ($k -eq 'first_run' -and $v -notmatch '^\d+$') { return }
+            $sMap[$k] = $v
         }
     }
 }
 $sMap['consent_choice'] = 'True'
 $sMap['paused']         = 'False'
-$sMap['first_run']      = 'False'
-$sMap['shown_onboarding_last_time'] = '9999999999999'
 $sLines = @()
 foreach ($k in $sMap.Keys) { $sLines += "$k=$($sMap[$k])" }
 [System.IO.File]::WriteAllLines($eaSettingsFile, $sLines, $utf8NoBom)
