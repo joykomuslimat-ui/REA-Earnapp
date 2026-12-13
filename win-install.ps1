@@ -673,6 +673,13 @@ function Apply-KillSwitch([string]$proxyIP, [string]$proxyPort, [bool]$enableKs,
 
     Remove-NetFirewallRule -Group $FW_GROUP -EA SilentlyContinue | Out-Null
 
+    # Pastikan Windows Defender Firewall benar-benar AKTIF di semua profil (terutama di VM/LTSC)
+    try {
+        $fwSvc = Get-Service "MpsSvc" -EA SilentlyContinue
+        if ($fwSvc -and $fwSvc.Status -ne "Running") { Start-Service "MpsSvc" -EA SilentlyContinue }
+        Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled True -EA SilentlyContinue
+    } catch {}
+
     # NOTE: In Windows Firewall, Block rules ALWAYS override Allow rules.
     # We use exact complement IP/port exclusion ranges so:
     # - Traffic originating from EarnAppTun0 (198.18.0.1) and loopback (127.0.0.0/8) is NEVER blocked
@@ -1318,7 +1325,21 @@ $TUN_NAME  = "EarnAppTun0"
 $FW_GROUP  = "EarnAppKillSwitch"
 
 function Find-RealEarnAppUuid {
+    $bdRoot = "C:\ProgramData\BrightData"
+    if (Test-Path $bdRoot) {
+        $idFiles = Get-ChildItem -Path $bdRoot -Recurse -File -Filter "lum_sdk_install_id" -EA SilentlyContinue |
+                   Sort-Object LastWriteTime -Descending
+        foreach ($f in $idFiles) {
+            $txt = Get-Content -Path $f.FullName -Raw -EA SilentlyContinue
+            if ($txt) {
+                $t = $txt.Trim()
+                if ($t -match '^(sdk-win-[0-9a-fA-F]{32})') { return $Matches[1].ToLower() }
+                if ($t -match '^([0-9a-fA-F]{32})(?::|$|\s)') { return ("sdk-win-" + $Matches[1].ToLower()) }
+            }
+        }
+    }
     $searchDirs = @(
+        "C:\ProgramData\BrightData",
         "C:\Program Files (x86)\EarnApp",
         "C:\Program Files\EarnApp",
         "C:\ProgramData\EarnApp",
@@ -1464,7 +1485,23 @@ $CURL_EXE  = "$env:SystemRoot\System32\curl.exe"
 $UA        = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 function Find-RealEarnAppUuid {
+    # 1. Official Windows EarnApp v1.76x path: C:\ProgramData\BrightData\<sha1>\lum_sdk_install_id
+    #    Format inside file: <32hex>:<meta>  ->  UUID = sdk-win-<32hex>
+    $bdRoot = "C:\ProgramData\BrightData"
+    if (Test-Path $bdRoot) {
+        $idFiles = Get-ChildItem -Path $bdRoot -Recurse -File -Filter "lum_sdk_install_id" -EA SilentlyContinue |
+                   Sort-Object LastWriteTime -Descending
+        foreach ($f in $idFiles) {
+            $txt = (Get-Content -Path $f.FullName -Raw -EA SilentlyContinue)
+            if ($txt) {
+                $t = $txt.Trim()
+                if ($t -match '^(sdk-win-[0-9a-fA-F]{32})') { return $Matches[1].ToLower() }
+                if ($t -match '^([0-9a-fA-F]{32})(?::|$|\s)') { return ("sdk-win-" + $Matches[1].ToLower()) }
+            }
+        }
+    }
     $searchDirs = @(
+        "C:\ProgramData\BrightData",
         "C:\Program Files (x86)\EarnApp",
         "C:\Program Files\EarnApp",
         "C:\ProgramData\EarnApp",
@@ -1473,7 +1510,7 @@ function Find-RealEarnAppUuid {
         "C:\Windows\System32\config\systemprofile\AppData\Local\EarnApp",
         "C:\Windows\SysWOW64\config\systemprofile\AppData\Local\EarnApp"
     )
-    # 1. net_updater32.exe.jscid (official Windows bandwidth service ID file)
+    # 2. Fallback scan for explicit sdk-win-<32hex> in jscid / settings / logs
     foreach ($d in $searchDirs) {
         if (Test-Path $d) {
             $jf = Get-ChildItem -Path $d -Recurse -File -Filter "*jscid*" -EA SilentlyContinue | Select-Object -First 3
@@ -1483,7 +1520,7 @@ function Find-RealEarnAppUuid {
             }
         }
     }
-    # 2. Registry
+    # 3. Registry
     foreach ($rk in @("HKLM:\SOFTWARE\EarnApp", "HKLM:\SOFTWARE\WOW6432Node\EarnApp", "HKCU:\SOFTWARE\EarnApp")) {
         if (Test-Path $rk) {
             $props = Get-ItemProperty -Path $rk -EA SilentlyContinue
@@ -1496,7 +1533,7 @@ function Find-RealEarnAppUuid {
             }
         }
     }
-    # 3. Settings / logs
+    # 4. Settings / logs
     foreach ($d in @("$env:APPDATA\EarnApp", "$env:LOCALAPPDATA\EarnApp", "C:\ProgramData\EarnApp", "C:\Program Files (x86)\EarnApp")) {
         if (Test-Path $d) {
             $files = Get-ChildItem -Path $d -Recurse -File -Include "*.settings","*.init","*.log","*.txt","*.json" -EA SilentlyContinue |
@@ -1507,7 +1544,7 @@ function Find-RealEarnAppUuid {
             }
         }
     }
-    # 4. Cached uuid.txt (only accept sdk-win-*)
+    # 5. Cached uuid.txt (only accept sdk-win-*)
     if (Test-Path $UUID_FILE) {
         $u = (Get-Content $UUID_FILE -EA SilentlyContinue | Out-String).Trim()
         if ($u -match '^(sdk-win-[0-9a-fA-F]{32})$') { return $Matches[1].ToLower() }
@@ -1836,6 +1873,7 @@ Get-Process -Name "earnapp","net_updater32","distributed_compute_sdk" -EA Silent
 Start-Sleep -Seconds 2
 
 $searchDirs = @(
+    "C:\ProgramData\BrightData",
     "C:\Program Files (x86)\EarnApp",
     "C:\Program Files\EarnApp",
     "C:\ProgramData\EarnApp",
@@ -1845,9 +1883,10 @@ $searchDirs = @(
     "C:\Windows\SysWOW64\config\systemprofile\AppData\Local\EarnApp"
 )
 
-Write-Host "[*] Menghapus file UUID lama (*jscid* & uuid.txt)..." -ForegroundColor Yellow
+Write-Host "[*] Menghapus file UUID lama (lum_sdk_install_id, *jscid*, uuid.txt)..." -ForegroundColor Yellow
 foreach ($d in $searchDirs) {
     if (Test-Path $d) {
+        Get-ChildItem -Path $d -Recurse -File -Filter "lum_sdk_install_id" -EA SilentlyContinue | Remove-Item -Force -EA SilentlyContinue
         Get-ChildItem -Path $d -Recurse -File -Filter "*jscid*" -EA SilentlyContinue | Remove-Item -Force -EA SilentlyContinue
     }
 }
@@ -1864,19 +1903,21 @@ if ($eaExe) {
     Start-Process -FilePath $eaExe -EA SilentlyContinue | Out-Null
 }
 
-Write-Host "[*] Menunggu net_updater32 menghasilkan UUID sdk-win-... baru (maks 90 detik)..." -ForegroundColor Yellow
+Write-Host "[*] Menunggu EarnApp Windows menghasilkan UUID sdk-win-... baru (maks 90 detik)..." -ForegroundColor Yellow
 $newUuid = ""
 for ($i = 0; $i -lt 45; $i++) {
     Start-Sleep -Seconds 2
-    foreach ($d in $searchDirs) {
-        if (Test-Path $d) {
-            $jf = Get-ChildItem -Path $d -Recurse -File -Filter "*jscid*" -EA SilentlyContinue | Select-Object -First 3
-            foreach ($f in $jf) {
-                $txt = Get-Content -Path $f.FullName -Raw -EA SilentlyContinue
-                if ($txt -match '(sdk-win-[0-9a-fA-F]{32})') { $newUuid = $Matches[1].ToLower(); break }
+    if (Test-Path "C:\ProgramData\BrightData") {
+        $idFiles = Get-ChildItem -Path "C:\ProgramData\BrightData" -Recurse -File -Filter "lum_sdk_install_id" -EA SilentlyContinue |
+                   Sort-Object LastWriteTime -Descending
+        foreach ($f in $idFiles) {
+            $txt = Get-Content -Path $f.FullName -Raw -EA SilentlyContinue
+            if ($txt) {
+                $t = $txt.Trim()
+                if ($t -match '^(sdk-win-[0-9a-fA-F]{32})') { $newUuid = $Matches[1].ToLower(); break }
+                if ($t -match '^([0-9a-fA-F]{32})(?::|$|\s)') { $newUuid = "sdk-win-" + $Matches[1].ToLower(); break }
             }
         }
-        if ($newUuid) { break }
     }
     if ($newUuid) { break }
 }
@@ -1990,6 +2031,7 @@ OK "Tunnel SOCKS5 AKTIF! Egress IP: $TEST_IP (IP asli: $ORIGINAL_IP)"
 # STEP 8 - Install & jalankan Official Windows EarnApp DI DALAM Tunnel SOCKS5
 # ------------------------------------------------------------------------------
 $eaSearchDirs = @(
+    "C:\ProgramData\BrightData",
     "C:\Program Files (x86)\EarnApp",
     "C:\Program Files\EarnApp",
     "C:\ProgramData\EarnApp",
@@ -2000,6 +2042,21 @@ $eaSearchDirs = @(
 )
 
 function Find-RealSdkWinUuid {
+    # 1. Official EarnApp Windows v1.76x: C:\ProgramData\BrightData\<sha1>\lum_sdk_install_id
+    #    Format inside file: <32hex>:<meta>  ->  UUID = sdk-win-<32hex>
+    $bdRoot = "C:\ProgramData\BrightData"
+    if (Test-Path $bdRoot) {
+        $idFiles = Get-ChildItem -Path $bdRoot -Recurse -File -Filter "lum_sdk_install_id" -EA SilentlyContinue |
+                   Sort-Object LastWriteTime -Descending
+        foreach ($f in $idFiles) {
+            $txt = Get-Content -Path $f.FullName -Raw -EA SilentlyContinue
+            if ($txt) {
+                $t = $txt.Trim()
+                if ($t -match '^(sdk-win-[0-9a-fA-F]{32})') { return $Matches[1].ToLower() }
+                if ($t -match '^([0-9a-fA-F]{32})(?::|$|\s)') { return ("sdk-win-" + $Matches[1].ToLower()) }
+            }
+        }
+    }
     foreach ($d in $eaSearchDirs) {
         if (Test-Path $d) {
             $jf = Get-ChildItem -Path $d -Recurse -File -Filter "*jscid*" -EA SilentlyContinue | Select-Object -First 3
@@ -2035,9 +2092,10 @@ function Find-RealSdkWinUuid {
 }
 
 if ($NewNode) {
-    LOG "Flag -NewNode aktif: membersihkan file *jscid* lama agar dibuat UUID sdk-win baru..."
+    LOG "Flag -NewNode aktif: membersihkan file lum_sdk_install_id & *jscid* lama agar dibuat UUID sdk-win baru..."
     foreach ($d in $eaSearchDirs) {
         if (Test-Path $d) {
+            Get-ChildItem -Path $d -Recurse -File -Filter "lum_sdk_install_id" -EA SilentlyContinue | Remove-Item -Force -EA SilentlyContinue
             Get-ChildItem -Path $d -Recurse -File -Filter "*jscid*" -EA SilentlyContinue | Remove-Item -Force -EA SilentlyContinue
         }
     }

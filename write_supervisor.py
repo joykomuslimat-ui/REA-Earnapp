@@ -326,6 +326,13 @@ function Apply-KillSwitch([string]$proxyIP, [string]$proxyPort, [bool]$enableKs,
 
     Remove-NetFirewallRule -Group $FW_GROUP -EA SilentlyContinue | Out-Null
 
+    # Pastikan Windows Defender Firewall benar-benar AKTIF di semua profil (terutama di VM/LTSC)
+    try {
+        $fwSvc = Get-Service "MpsSvc" -EA SilentlyContinue
+        if ($fwSvc -and $fwSvc.Status -ne "Running") { Start-Service "MpsSvc" -EA SilentlyContinue }
+        Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled True -EA SilentlyContinue
+    } catch {}
+
     # NOTE: In Windows Firewall, Block rules ALWAYS override Allow rules.
     # We use exact complement IP/port exclusion ranges so:
     # - Traffic originating from EarnAppTun0 (198.18.0.1) and loopback (127.0.0.0/8) is NEVER blocked
