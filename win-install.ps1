@@ -1581,12 +1581,14 @@ function Parse-EarnAppCookies([string]$rawInput, [string]$explicitMethod) {
         return $map
     }
 
-    # Format 3: Single bare token value (brd_sess_id or oauth-refresh-token)
+    # Format 3: Single bare token value (brd_sess_id, oauth-token ya29.*, or oauth-refresh-token)
     $bare = $s.Trim('"', "'", ';')
     $map['auth'] = '1'
     $map['auth-method'] = if ($explicitMethod) { $explicitMethod.Trim() } else { 'google' }
     if ($bare -match '^(?:s%3A|s:)') {
         $map['brd_sess_id'] = $bare
+    } elseif ($bare -match '^ya29\.') {
+        $map['oauth-token'] = $bare
     } else {
         $map['oauth-refresh-token'] = $bare
     }
@@ -1739,14 +1741,14 @@ try {
             'max-time = 45'
         )
         if ($jsonBody) {
+            $escBody = $jsonBody.Replace('\', '\\').Replace('"', '\"')
             $cfgLines += 'header = "Content-Type: application/json"'
+            $cfgLines += "data-raw = `"$escBody`""
         }
         $url = "https://earnapp.com/dashboard/api/$endpoint"
         $respHdr = "$env:TEMP\ea_rh_$([System.Guid]::NewGuid().ToString('N').Substring(0,8)).txt"
         try {
-            $curlArgs = @("-4", "--http1.1", "-sS", "-D", $respHdr, "-w", "`nHTTP_STATUS:%{http_code}", "-X", $method, "-K", "-")
-            if ($jsonBody) { $curlArgs += @("--data-raw", $jsonBody) }
-            $curlArgs += $url
+            $curlArgs = @("-4", "--http1.1", "-sS", "-D", $respHdr, "-w", "`nHTTP_STATUS:%{http_code}", "-X", $method, "-K", "-", $url)
             $out = ($cfgLines -join "`n") | & $CURL_EXE @curlArgs 2>&1
             if (Test-Path $respHdr) {
                 $rhTxt = Get-Content -Path $respHdr -Raw -EA SilentlyContinue
@@ -2292,6 +2294,8 @@ while ((Get-Date) -lt $waitDeadline) {
             $bwSvc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
         }
         if ($bwSvc -and $bwSvc.Status -eq "Running") { $bwReady = $true }
+    } elseif ($eaExe -and -not (Get-Process -Name "earnapp" -EA SilentlyContinue)) {
+        Start-Process -FilePath $eaExe -EA SilentlyContinue | Out-Null
     }
     if ($UUID -and $bwReady) { break }
 
