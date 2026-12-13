@@ -42,7 +42,7 @@ echo     [OK] Proses dihentikan (PowerShell lain tidak disentuh).
 :: --- 3. Hapus Windows Firewall kill switch rules ---
 echo [3/6] Menghapus firewall kill switch...
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-  "Remove-NetFirewallRule -Group 'EarnAppKillSwitch' -EA SilentlyContinue | Out-Null; Get-NetFirewallRule -EA SilentlyContinue | Where-Object { $_.DisplayName -match 'EarnApp' } | Remove-NetFirewallRule -EA SilentlyContinue | Out-Null"
+  "Set-NetFirewallProfile -Profile Domain,Public,Private -DefaultOutboundAction Allow -EA SilentlyContinue; Remove-NetFirewallRule -Group 'EarnAppKillSwitch' -EA SilentlyContinue | Out-Null; Get-NetFirewallRule -EA SilentlyContinue | Where-Object { $_.DisplayName -match 'EarnApp' } | Remove-NetFirewallRule -EA SilentlyContinue | Out-Null"
 echo     [OK] Firewall rules dihapus.
 
 :: --- 4. Hapus TUN routes ---

@@ -27,6 +27,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "Get-CimInstance Win32_Process -Filter \"Name = 'powershell.exe'\" -EA SilentlyContinue | Where-Object { $_.CommandLine -match 'proxy-supervisor\.ps1|tunnel-supervisor\.ps1|supervisor\.ps1' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -EA SilentlyContinue }; " ^
   "route delete 0.0.0.0 mask 128.0.0.0 2>$null | Out-Null; " ^
   "route delete 128.0.0.0 mask 128.0.0.0 2>$null | Out-Null; " ^
+  "Set-NetFirewallProfile -Profile Domain,Public,Private -DefaultOutboundAction Allow -EA SilentlyContinue; " ^
   "Remove-NetFirewallRule -Group 'EarnAppKillSwitch' -EA SilentlyContinue | Out-Null; " ^
   "Get-NetFirewallRule -EA SilentlyContinue | Where-Object { $_.DisplayName -match 'EarnApp' } | Remove-NetFirewallRule -EA SilentlyContinue | Out-Null; " ^
   "$bk = Join-Path $n 'dns_backup.json'; " ^

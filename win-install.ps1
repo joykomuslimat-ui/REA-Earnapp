@@ -162,6 +162,7 @@ foreach ($s in @("luminati_net_updater_win_earnapp_com", "EarnAppTunnel", "EarnA
 }
 Get-Process -Name "tun2socks", "distributed_compute_sdk", "earnapp", "net_updater32" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
 Start-Sleep -Seconds 2
+Set-NetFirewallProfile -Profile Domain,Public,Private -DefaultOutboundAction Allow -EA SilentlyContinue
 Remove-NetFirewallRule -Group $FW_GROUP -EA SilentlyContinue | Out-Null
 Get-NetFirewallRule -EA SilentlyContinue | Where-Object { $_.DisplayName -match 'EarnApp' } | Remove-NetFirewallRule -EA SilentlyContinue | Out-Null
 route delete 0.0.0.0   mask 128.0.0.0 2>$null | Out-Null
@@ -667,6 +668,7 @@ function Apply-KillSwitch([string]$proxyIP, [string]$proxyPort, [bool]$enableKs,
     if (-not $enableKs) {
         if ($script:KS_SIG -ne "disabled") {
             Remove-NetFirewallRule -Group $FW_GROUP -EA SilentlyContinue | Out-Null
+            Set-NetFirewallProfile -Profile Domain,Public,Private -DefaultOutboundAction Allow -EA SilentlyContinue
             $script:KS_SIG = "disabled"
             WL "[KILLSWITCH] Nonaktif (ENABLE_KILL_SWITCH=0)."
         }
@@ -676,29 +678,25 @@ function Apply-KillSwitch([string]$proxyIP, [string]$proxyPort, [bool]$enableKs,
     $sig = "${proxyIP}:${proxyPort}|rdp=$rdpAdminIp"
     if ($sig -eq $script:KS_SIG) { return }
 
-    Remove-NetFirewallRule -Group $FW_GROUP -EA SilentlyContinue | Out-Null
-
-    # Pastikan Windows Defender Firewall benar-benar AKTIF di semua profil (terutama di VM/LTSC)
+    # Pastikan Windows Defender Firewall AKTIF di semua profil (terutama di VM/LTSC)
     try {
         $fwSvc = Get-Service "MpsSvc" -EA SilentlyContinue
         if ($fwSvc -and $fwSvc.Status -ne "Running") { Start-Service "MpsSvc" -EA SilentlyContinue }
         Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled True -EA SilentlyContinue
     } catch {}
 
-    # NOTE: In Windows Firewall, Block rules ALWAYS override Allow rules.
-    # We use exact complement IP/port exclusion ranges so:
-    # - Traffic originating from EarnAppTun0 (198.18.0.1) and loopback (127.0.0.0/8) is NEVER blocked
-    # - Traffic to local LAN (RFC1918/link-local), DHCP (67-68), DNS (8.8.8.8/1.1.1.1:53),
-    #   RDP (local port 3389 / RDP admin IP), and PROXY_IP:PROXY_PORT is NEVER blocked
-    # - ALL other direct IPv4 and ALL global IPv6 outbound traffic is BLOCKED fail-closed!
-    $nonTunLocalIPv4 = @("0.0.0.0-126.255.255.255", "128.0.0.0-198.17.255.255", "198.18.0.2-255.255.255.255")
-    $globalIPv6      = @("::2-fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "fec0::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff")
-    $nonDnsRemote    = Get-ExcludedIPv4Ranges $DNS_SERVERS
-    $lanAndInfra     = @("10.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "255.255.255.255/32")
-    if ($rdpAdminIp -match '^\d{1,3}(\.\d{1,3}){3}$') { $lanAndInfra += "$rdpAdminIp/32" }
+    # Hapus rule lama lalu bangun Allowlist ketat + DefaultOutboundAction = Block (100% Fail-Closed IPv4 + IPv6!)
+    # Keunggulan DefaultOutboundAction=Block dibanding complement range:
+    # - tun2socks.exe bisa di-allow khusus untuk SOCKS5 UDP ASSOCIATE relay (IP/port dinamis dari provider proxy)
+    #   sehingga BrightData net_updater32.exe (UDP/TCP) 100% ONLINE melalui tunnel tanpa pernah bocor!
+    # - SEMUA aplikasi lain di non-TUN (IPv4 & IPv6) diblokir total oleh kernel WFP!
+    Remove-NetFirewallRule -Group $FW_GROUP -EA SilentlyContinue | Out-Null
 
-    # 1. Strict EarnApp-level lock (blocks net_updater32.exe, earnapp.exe, and legacy SDK on ALL non-TUN interfaces,
-    #    including IP_UNICAST_IF physical NIC bypass attempts and direct DNS 53)
+    $nonTunLocalIPv4 = @("0.0.0.0-126.255.255.255", "128.0.0.0-198.17.255.255", "198.18.0.2-255.255.255.255")
+    $lanCidrs = @("10.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "255.255.255.255/32")
+
+    # 1. Defense-in-depth: Blokir eksplisit net_updater32.exe, earnapp.exe, dan legacy SDK pada SEMUA non-TUN & IPv6
+    #    (termasuk memblokir upaya IP_UNICAST_IF physical NIC bypass dan direct DNS 53)
     $lockedExes = @(
         @{ Tag = "SDK";  Path = $SDK_EXE },
         @{ Tag = "NU86"; Path = "C:\Program Files (x86)\EarnApp\net_updater32.exe" },
@@ -709,77 +707,62 @@ function Apply-KillSwitch([string]$proxyIP, [string]$proxyPort, [bool]$enableKs,
     foreach ($item in $lockedExes) {
         $tag = $item.Tag
         $exe = $item.Path
-        New-NetFirewallRule -DisplayName "EarnApp-KS-$tag-TCP" -Group $FW_GROUP `
-            -Direction Outbound -Action Block -Program $exe -Protocol TCP `
+        New-NetFirewallRule -DisplayName "EarnApp-KS-$tag-NoNonTun" -Group $FW_GROUP `
+            -Direction Outbound -Action Block -Program $exe `
             -LocalAddress $nonTunLocalIPv4 -EA SilentlyContinue | Out-Null
-
-        New-NetFirewallRule -DisplayName "EarnApp-KS-$tag-UDP" -Group $FW_GROUP `
-            -Direction Outbound -Action Block -Program $exe -Protocol UDP `
-            -LocalAddress $nonTunLocalIPv4 -EA SilentlyContinue | Out-Null
-
-        New-NetFirewallRule -DisplayName "EarnApp-KS-$tag-IPv6" -Group $FW_GROUP `
+        New-NetFirewallRule -DisplayName "EarnApp-KS-$tag-NoIPv6" -Group $FW_GROUP `
             -Direction Outbound -Action Block -Program $exe `
             -RemoteAddress @("::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff") -EA SilentlyContinue | Out-Null
     }
 
-    # 2. Full system-wide fail-closed kill-switch (IPv4 + IPv6)
-    $sysTcpExcl = @($lanAndInfra + $DNS_SERVERS)
-    if ($proxyIP -match '^\d{1,3}(\.\d{1,3}){3}$') { $sysTcpExcl += "$proxyIP/32" }
+    # 2. ALLOW semua trafik keluar yang masuk melalui adapter TUN (EarnAppTun0 = 198.18.0.1)
+    New-NetFirewallRule -DisplayName "EarnApp-KS-Allow-TUN" -Group $FW_GROUP `
+        -Direction Outbound -Action Allow -LocalAddress $TUN_IP -EA SilentlyContinue | Out-Null
 
-    # Block all non-TUN outbound TCP except LAN, DNS IPs, Proxy IP, and local RDP sport 3389
-    New-NetFirewallRule -DisplayName "EarnApp-KS-SYS-TCP" -Group $FW_GROUP `
-        -Direction Outbound -Action Block -Protocol TCP `
-        -LocalAddress $nonTunLocalIPv4 -LocalPort @("1-3388", "3390-65535") `
-        -RemoteAddress (Get-ExcludedIPv4Ranges $sysTcpExcl) -EA SilentlyContinue | Out-Null
+    # 3. ALLOW loopback IPv4 & IPv6 (IPC lokal)
+    New-NetFirewallRule -DisplayName "EarnApp-KS-Allow-Loopback" -Group $FW_GROUP `
+        -Direction Outbound -Action Allow -RemoteAddress @("127.0.0.0/8", "::1/128") -EA SilentlyContinue | Out-Null
 
-    # Restrict DNS IPs on TCP to port 53 only
-    New-NetFirewallRule -DisplayName "EarnApp-KS-SYS-DnsTcpPorts" -Group $FW_GROUP `
-        -Direction Outbound -Action Block -Protocol TCP `
-        -LocalAddress $nonTunLocalIPv4 `
-        -RemoteAddress $DNS_SERVERS -RemotePort @("1-52", "54-65535") -EA SilentlyContinue | Out-Null
+    # 4. ALLOW LAN & DHCP (VMware NAT / local router / DHCP 67-68)
+    New-NetFirewallRule -DisplayName "EarnApp-KS-Allow-LAN" -Group $FW_GROUP `
+        -Direction Outbound -Action Allow -RemoteAddress $lanCidrs -EA SilentlyContinue | Out-Null
+    New-NetFirewallRule -DisplayName "EarnApp-KS-Allow-DHCP" -Group $FW_GROUP `
+        -Direction Outbound -Action Allow -Protocol UDP -RemotePort @("67", "68") -EA SilentlyContinue | Out-Null
 
-    # Restrict Proxy IP on TCP to PROXY_PORT only
-    if ($proxyIP -match '^\d{1,3}(\.\d{1,3}){3}$' -and $proxyPort -match '^\d+$') {
-        $p = [int]$proxyPort
-        $ports = @()
-        if ($p -gt 1)     { $ports += "1-$($p - 1)" }
-        if ($p -lt 65535) { $ports += "$($p + 1)-65535" }
-        if ($ports.Count -gt 0) {
-            New-NetFirewallRule -DisplayName "EarnApp-KS-SYS-ProxyPorts" -Group $FW_GROUP `
-                -Direction Outbound -Action Block -Protocol TCP `
-                -LocalAddress $nonTunLocalIPv4 `
-                -RemoteAddress $proxyIP -RemotePort $ports -EA SilentlyContinue | Out-Null
-        }
+    # 5. ALLOW RDP (port lokal 3389 + IP admin RDP jika terdeteksi)
+    New-NetFirewallRule -DisplayName "EarnApp-KS-Allow-RDP-Port" -Group $FW_GROUP `
+        -Direction Outbound -Action Allow -Protocol TCP -LocalPort "3389" -EA SilentlyContinue | Out-Null
+    if ($rdpAdminIp -match '^\d{1,3}(\.\d{1,3}){3}$') {
+        New-NetFirewallRule -DisplayName "EarnApp-KS-Allow-RDP-Admin" -Group $FW_GROUP `
+            -Direction Outbound -Action Allow -RemoteAddress "$rdpAdminIp/32" -EA SilentlyContinue | Out-Null
     }
 
-    # Block non-TUN outbound UDP (allows DNS 53 to 8.8.8.8/1.1.1.1, DHCP 67-68, and LAN)
-    New-NetFirewallRule -DisplayName "EarnApp-KS-SYS-UDP" -Group $FW_GROUP `
-        -Direction Outbound -Action Block -Protocol UDP `
-        -LocalAddress $nonTunLocalIPv4 -RemotePort @("1-52", "54-66", "69-65535") `
-        -RemoteAddress (Get-ExcludedIPv4Ranges $lanAndInfra) -EA SilentlyContinue | Out-Null
+    # 6. ALLOW DNS 53 (UDP/TCP) ke 8.8.8.8 / 1.1.1.1 (untuk dnscache & supervisor resolve host proxy;
+    #    net_updater32.exe & earnapp.exe tetap diblokir di rule #1 di atas!)
+    New-NetFirewallRule -DisplayName "EarnApp-KS-Allow-DNS-UDP" -Group $FW_GROUP `
+        -Direction Outbound -Action Allow -Protocol UDP -RemoteAddress $DNS_SERVERS -RemotePort "53" -EA SilentlyContinue | Out-Null
+    New-NetFirewallRule -DisplayName "EarnApp-KS-Allow-DNS-TCP" -Group $FW_GROUP `
+        -Direction Outbound -Action Allow -Protocol TCP -RemoteAddress $DNS_SERVERS -RemotePort "53" -EA SilentlyContinue | Out-Null
 
-    $dnsAndLan = @($lanAndInfra + $DNS_SERVERS)
-    New-NetFirewallRule -DisplayName "EarnApp-KS-SYS-UDP53" -Group $FW_GROUP `
-        -Direction Outbound -Action Block -Protocol UDP `
-        -LocalAddress $nonTunLocalIPv4 -RemotePort "53" `
-        -RemoteAddress (Get-ExcludedIPv4Ranges $dnsAndLan) -EA SilentlyContinue | Out-Null
+    # 7. ALLOW TCP khusus ke PROXY_IP:PROXY_PORT (untuk tun2socks + Test-Proxy supervisor)
+    if ($proxyIP -match '^\d{1,3}(\.\d{1,3}){3}$' -and $proxyPort -match '^\d+$') {
+        New-NetFirewallRule -DisplayName "EarnApp-KS-Allow-Proxy-TCP" -Group $FW_GROUP `
+            -Direction Outbound -Action Allow -Protocol TCP -RemoteAddress "$proxyIP/32" -RemotePort $proxyPort -EA SilentlyContinue | Out-Null
+    }
 
-    # Block non-TUN ICMPv4 to public internet
-    New-NetFirewallRule -DisplayName "EarnApp-KS-SYS-ICMP" -Group $FW_GROUP `
-        -Direction Outbound -Action Block -Protocol ICMPv4 `
-        -LocalAddress $nonTunLocalIPv4 `
-        -RemoteAddress (Get-ExcludedIPv4Ranges $lanAndInfra) -EA SilentlyContinue | Out-Null
+    # 8. ALLOW KHUSUS tun2socks.exe untuk SOCKS5 UDP ASSOCIATE relay (provider proxy sering memberi IP:port UDP relay berbeda!)
+    New-NetFirewallRule -DisplayName "EarnApp-KS-Allow-Tun2Socks-UDP" -Group $FW_GROUP `
+        -Direction Outbound -Action Allow -Program $T2S_EXE -Protocol UDP -EA SilentlyContinue | Out-Null
 
-    # Block all global/routable IPv6 outbound (zero IPv6 leak)
-    New-NetFirewallRule -DisplayName "EarnApp-KS-SYS-IPv6" -Group $FW_GROUP `
-        -Direction Outbound -Action Block `
-        -RemoteAddress $globalIPv6 -EA SilentlyContinue | Out-Null
+    # 9. Aktifkan Fail-Closed DefaultOutboundAction = Block di semua profil (blokir total semua trafik lain IPv4 + IPv6!)
+    Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled True -DefaultOutboundAction Block -EA SilentlyContinue
 
     $script:KS_SIG = $sig
-    WL "[KILLSWITCH] Fail-closed AKTIF (full IPv4+IPv6). Hanya TUN + proxy ${proxyIP}:${proxyPort} + DNS/LAN yang diizinkan."
+    WL "[KILLSWITCH] Fail-closed AKTIF (DefaultOutbound=Block, full IPv4+IPv6). Hanya TUN + proxy ${proxyIP}:${proxyPort} + tun2socks UDP relay + DNS/LAN/RDP."
 }
 
 function Remove-KillSwitch {
+    Set-NetFirewallProfile -Profile Domain,Public,Private -DefaultOutboundAction Allow -EA SilentlyContinue
     Remove-NetFirewallRule -Group $FW_GROUP -EA SilentlyContinue | Out-Null
     $script:KS_SIG = ""
 }
@@ -1907,6 +1890,7 @@ Stop-Service "EarnAppTunnel" -Force -EA SilentlyContinue
 Get-Process -Name "tun2socks","earnapp","net_updater32" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
 route delete 0.0.0.0   mask 128.0.0.0 2>$null | Out-Null
 route delete 128.0.0.0 mask 128.0.0.0 2>$null | Out-Null
+Set-NetFirewallProfile -Profile Domain,Public,Private -DefaultOutboundAction Allow -EA SilentlyContinue
 Remove-NetFirewallRule -Group $FW_GROUP -EA SilentlyContinue | Out-Null
 Get-NetFirewallRule -EA SilentlyContinue | Where-Object { $_.DisplayName -match 'EarnApp' } | Remove-NetFirewallRule -EA SilentlyContinue | Out-Null
 
