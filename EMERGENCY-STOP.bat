@@ -1,0 +1,84 @@
+@echo off
+:: ============================================================
+::  EARNAPP EMERGENCY STOP
+::  Matikan semua: TUN tunnel, proxy supervisor, EarnApp SDK
+::  + hapus kill switch firewall + restore DNS & routing normal
+::  Double-click as Administrator
+:: ============================================================
+
+net session >nul 2>&1
+if %errorlevel% neq 0 (
+    echo [!] Butuh Administrator. Klik kanan ^> Run as Administrator
+    pause
+    exit /b 1
+)
+
+echo.
+echo ============================================================
+echo   EARNAPP EMERGENCY STOP
+echo ============================================================
+echo.
+
+:: --- 1. Stop semua services ---
+echo [1/6] Menghentikan services...
+sc stop EarnAppTunnel     >nul 2>&1
+sc stop EarnAppTun2Socks  >nul 2>&1
+sc stop EarnAppSDK        >nul 2>&1
+sc stop EarnAppSupervisor >nul 2>&1
+timeout /t 2 /nobreak >nul
+echo     [OK] Services stopped.
+
+:: --- 2. Kill proses tun2socks, SDK, dan supervisor PowerShell saja ---
+echo [2/6] Menghentikan tun2socks, SDK, dan supervisor...
+taskkill /F /IM tun2socks.exe               >nul 2>&1
+taskkill /F /IM distributed_compute_sdk.exe >nul 2>&1
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "Get-CimInstance Win32_Process -Filter \"Name = 'powershell.exe'\" -EA SilentlyContinue | Where-Object { $_.CommandLine -match 'proxy-supervisor\.ps1|tunnel-supervisor\.ps1|supervisor\.ps1|route-supervisor\.ps1' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -EA SilentlyContinue }"
+echo     [OK] Proses dihentikan (PowerShell lain tidak disentuh).
+
+:: --- 3. Hapus Windows Firewall kill switch rules ---
+echo [3/6] Menghapus firewall kill switch...
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "Remove-NetFirewallRule -Group 'EarnAppKillSwitch' -EA SilentlyContinue | Out-Null; Get-NetFirewallRule -EA SilentlyContinue | Where-Object { $_.DisplayName -match 'EarnApp' } | Remove-NetFirewallRule -EA SilentlyContinue | Out-Null"
+echo     [OK] Firewall rules dihapus.
+
+:: --- 4. Hapus TUN routes ---
+echo [4/6] Menghapus TUN routing...
+route delete 0.0.0.0   mask 128.0.0.0 >nul 2>&1
+route delete 128.0.0.0 mask 128.0.0.0 >nul 2>&1
+echo     [OK] TUN routes dihapus.
+
+:: --- 5. Restore DNS ke kondisi semula / DHCP ---
+echo [5/6] Restore DNS...
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "$bk = 'C:\ProgramData\EarnAppTunnel\dns_backup.json'; if (Test-Path $bk) { try { $items = Get-Content $bk -Raw -Encoding UTF8 | ConvertFrom-Json; foreach ($it in @($items)) { if ($it.IsDhcp) { Set-DnsClientServerAddress -InterfaceIndex ([int]$it.IfIndex) -ResetServerAddresses -EA SilentlyContinue } elseif ($it.Servers) { Set-DnsClientServerAddress -InterfaceIndex ([int]$it.IfIndex) -ServerAddresses @($it.Servers) -EA SilentlyContinue } }; Remove-Item $bk -Force -EA SilentlyContinue } catch {} } else { Get-NetAdapter -EA SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and $_.Name -ne 'EarnAppTun0' } | ForEach-Object { Set-DnsClientServerAddress -InterfaceIndex $_.ifIndex -ResetServerAddresses -EA SilentlyContinue } }"
+echo     [OK] DNS di-restore.
+
+:: --- 6. Flush DNS cache & test koneksi ---
+echo [6/6] Flush DNS cache & test koneksi...
+ipconfig /flushdns >nul 2>&1
+echo     [OK] DNS cache flushed.
+
+echo.
+echo ============================================================
+echo   SELESAI - Internet direct sudah aktif kembali
+echo ============================================================
+echo.
+curl.exe -4 -s -m 5 --noproxy "*" https://api.ipify.org > "%TEMP%\ea_ip.txt" 2>nul
+if %errorlevel% == 0 (
+    set /p DIRECT_NOW=<"%TEMP%\ea_ip.txt"
+    call echo   [OK] Internet OK - Direct IP: %%DIRECT_NOW%%
+) else (
+    ping -n 1 8.8.8.8 >nul 2>&1
+    if %errorlevel% == 0 (
+        echo   [OK] Ping 8.8.8.8 OK - koneksi direct aktif!
+    ) else (
+        echo   [!] Koneksi gagal - tunggu beberapa detik atau jalankan: ipconfig /release ^&^& ipconfig /renew
+    )
+)
+del "%TEMP%\ea_ip.txt" >nul 2>&1
+
+echo.
+echo   Untuk start ulang tunnel: jalankan SETUP-SERVICES.bat atau win-install.ps1
+echo.
+pause

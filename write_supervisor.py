@@ -1,0 +1,814 @@
+#!/usr/bin/env python3
+r"""
+Generate C:\ProgramData\EarnAppTunnel\proxy-supervisor.ps1 cleanly (UTF-8 no BOM, LF).
+Windows equivalent of start-proxy.sh (gf1_decoded.sh) with full fail-closed kill-switch.
+"""
+import os
+import subprocess
+import sys
+
+OUT = r"C:\ProgramData\EarnAppTunnel\proxy-supervisor.ps1"
+
+SUPERVISOR_SCRIPT = r"""# EarnApp Proxy Supervisor for Windows
+# Equivalent: start-proxy.sh (Linux gf1_decoded.sh)
+# Full SOCKS5 TUN tunnel + fail-closed Windows Firewall kill-switch + auto-reconnect.
+
+$ErrorActionPreference = "Continue"
+
+$BASE_DIR        = "C:\ProgramData\EarnAppTunnel"
+$CONFIG_PATH     = "$BASE_DIR\proxy.conf"
+$RELOAD_FLAG     = "$BASE_DIR\.reload"
+$T2S_EXE         = "$BASE_DIR\bin\tun2socks.exe"
+$SDK_EXE         = "$BASE_DIR\distributed_compute_sdk.exe"
+$LOG_DIR         = "$BASE_DIR\logs"
+$SUPERVISOR_LOG  = "$LOG_DIR\supervisor.log"
+$T2S_STDOUT_LOG  = "$LOG_DIR\tun2socks.log"
+$T2S_STDERR_LOG  = "$LOG_DIR\tun2socks_err.log"
+$DNS_BACKUP_PATH = "$BASE_DIR\dns_backup.json"
+$TARGET_IP_FILE  = "$BASE_DIR\target_ip.txt"
+$DOWN_FLAG_FILE  = "$BASE_DIR\proxy_down.txt"
+
+$TUN_NAME        = "EarnAppTun0"
+$TUN_IP          = "198.18.0.1"
+$TUN_MASK        = "255.254.0.0"
+$FW_GROUP        = "EarnAppKillSwitch"
+$RETRY_DELAY     = 5
+$CHECK_INTERVAL  = 10
+$MAX_FAIL        = 2
+$DNS_SERVERS     = @("8.8.8.8", "1.1.1.1")
+$CHECK_EPS       = @(
+    "https://api.ipify.org",
+    "https://icanhazip.com",
+    "https://checkip.amazonaws.com",
+    "https://ifconfig.me"
+)
+
+$script:T2S_PROC        = $null
+$script:ROUTED_IPS      = @()
+$script:KS_SIG          = ""
+$script:PREV_PROXY_IP   = ""
+$script:NEEDS_EA        = $false
+$script:EP_IDX          = 0
+$script:DIRECT_IP_CACHE = ""
+$script:LAST_TEST_ERR   = ""
+$script:KS_ENABLED_LAST = $true
+
+if (-not (Test-Path $LOG_DIR)) {
+    New-Item -ItemType Directory -Force -Path $LOG_DIR | Out-Null
+}
+
+function WL([string]$msg) {
+    $line = "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] $msg"
+    Write-Host $line
+    try { Add-Content -Path $SUPERVISOR_LOG -Value $line -Encoding UTF8 -EA SilentlyContinue } catch {}
+}
+
+function Trim-LogFile([string]$path, [int64]$maxBytes = 5242880) {
+    try {
+        if (Test-Path $path) {
+            $fi = Get-Item $path -EA SilentlyContinue
+            if ($fi -and $fi.Length -gt $maxBytes) {
+                $tail = Get-Content $path -Tail 500 -EA SilentlyContinue
+                $tail | Set-Content -Path $path -Encoding UTF8 -EA SilentlyContinue
+            }
+        }
+    } catch {}
+}
+
+function Load-Config {
+    if (-not (Test-Path $CONFIG_PATH)) { return $null }
+    $result = @{}
+    $lines = Get-Content -Path $CONFIG_PATH -Encoding UTF8 -EA SilentlyContinue
+    foreach ($rawLine in $lines) {
+        if ($null -eq $rawLine) { continue }
+        $line = $rawLine.TrimStart([char]0xFEFF).TrimEnd("`r")
+        if (-not $line.Trim() -or $line.TrimStart().StartsWith("#")) { continue }
+        if ($line -match '^(\w+)=(.*)$') {
+            $result[$Matches[1]] = $Matches[2]
+        }
+    }
+    return $result
+}
+
+function Save-ExpectedDirectIP([string]$ip) {
+    if ($ip -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { return }
+    $script:DIRECT_IP_CACHE = $ip
+    try {
+        if (-not (Test-Path $CONFIG_PATH)) { return }
+        $lines = @(Get-Content -Path $CONFIG_PATH -Encoding UTF8 -EA SilentlyContinue)
+        $updated = $false
+        $out = @()
+        foreach ($rawLine in $lines) {
+            $line = $rawLine.TrimStart([char]0xFEFF).TrimEnd("`r")
+            if ($line -match '^EXPECTED_DIRECT_IP=') {
+                $out += "EXPECTED_DIRECT_IP=$ip"
+                $updated = $true
+            } else {
+                $out += $line
+            }
+        }
+        if (-not $updated) { $out += "EXPECTED_DIRECT_IP=$ip" }
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllLines($CONFIG_PATH, $out, $utf8NoBom)
+    } catch {}
+}
+
+function Encode-UriPart([string]$s) {
+    if ([string]::IsNullOrEmpty($s)) { return "" }
+    return [uri]::EscapeDataString($s)
+}
+
+function Make-ProxyUrl([string]$h, [string]$p, [string]$u, [string]$pw, [string]$scheme = "socks5") {
+    if ($u) {
+        return "${scheme}://$(Encode-UriPart $u):$(Encode-UriPart $pw)@${h}:${p}"
+    }
+    return "${scheme}://${h}:${p}"
+}
+
+function Get-PhysicalGateway {
+    try {
+        $route = Get-NetRoute -DestinationPrefix "0.0.0.0/0" -AddressFamily IPv4 -EA SilentlyContinue |
+            Where-Object {
+                $_.InterfaceAlias -ne $TUN_NAME -and
+                $_.NextHop -and
+                $_.NextHop -ne "0.0.0.0"
+            } |
+            Sort-Object @{ Expression = { $_.RouteMetric + $_.InterfaceMetric } } |
+            Select-Object -First 1
+        if (-not $route) { return $null }
+        return @{
+            NextHop        = $route.NextHop
+            InterfaceAlias = $route.InterfaceAlias
+            IfIndex        = [int]$route.ifIndex
+        }
+    } catch {
+        return $null
+    }
+}
+
+function Get-RdpAdminIP {
+    try {
+        $conn = Get-NetTCPConnection -LocalPort 3389 -State Established -EA SilentlyContinue |
+            Where-Object { $_.RemoteAddress -match '^\d{1,3}(\.\d{1,3}){3}$' -and $_.RemoteAddress -notmatch '^127\.' } |
+            Select-Object -First 1
+        if ($conn) { return $conn.RemoteAddress }
+    } catch {}
+    return ""
+}
+
+function Resolve-ProxyIP([string]$hostname) {
+    if ($hostname -match '^\d{1,3}(\.\d{1,3}){3}$') { return $hostname }
+    try {
+        $addr = [System.Net.Dns]::GetHostAddresses($hostname) |
+            Where-Object { $_.AddressFamily -eq 'InterNetwork' } |
+            Select-Object -First 1
+        if ($addr) { return $addr.IPAddressToString }
+    } catch {}
+    return $null
+}
+
+function Add-BypassRoute([string]$ip, [string]$gw, [int]$ifIndex) {
+    if (-not $ip -or -not $gw) { return }
+    route delete $ip mask 255.255.255.255 2>$null | Out-Null
+    if ($ifIndex -gt 0) {
+        route add $ip mask 255.255.255.255 $gw metric 1 IF $ifIndex 2>$null | Out-Null
+    } else {
+        route add $ip mask 255.255.255.255 $gw metric 1 2>$null | Out-Null
+    }
+}
+
+function Remove-HostRoute([string]$ip) {
+    if ($ip) {
+        route delete $ip mask 255.255.255.255 2>$null | Out-Null
+    }
+}
+
+function Set-TunRoutes([int]$tunIfIndex) {
+    route delete 0.0.0.0   mask 128.0.0.0 2>$null | Out-Null
+    route delete 128.0.0.0 mask 128.0.0.0 2>$null | Out-Null
+    $rc1 = 1
+    $rc2 = 1
+    if ($tunIfIndex -gt 0) {
+        route add 0.0.0.0   mask 128.0.0.0 $TUN_IP metric 5 IF $tunIfIndex 2>$null | Out-Null
+        $rc1 = $LASTEXITCODE
+        route add 128.0.0.0 mask 128.0.0.0 $TUN_IP metric 5 IF $tunIfIndex 2>$null | Out-Null
+        $rc2 = $LASTEXITCODE
+    } else {
+        route add 0.0.0.0   mask 128.0.0.0 $TUN_IP metric 5 2>$null | Out-Null
+        $rc1 = $LASTEXITCODE
+        route add 128.0.0.0 mask 128.0.0.0 $TUN_IP metric 5 2>$null | Out-Null
+        $rc2 = $LASTEXITCODE
+    }
+    return ($rc1 -eq 0 -and $rc2 -eq 0)
+}
+
+function Clear-TunRoutes {
+    route delete 0.0.0.0   mask 128.0.0.0 2>$null | Out-Null
+    route delete 128.0.0.0 mask 128.0.0.0 2>$null | Out-Null
+}
+
+function Save-DnsBackup {
+    if (Test-Path $DNS_BACKUP_PATH) { return }
+    try {
+        $items = @()
+        Get-NetAdapter -EA SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and $_.Name -ne $TUN_NAME } | ForEach-Object {
+            $guid = $_.InterfaceGuid
+            $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$guid"
+            $staticNs = ""
+            if (Test-Path $regPath) {
+                $staticNs = (Get-ItemProperty -Path $regPath -Name "NameServer" -EA SilentlyContinue).NameServer
+            }
+            $curDns = @((Get-DnsClientServerAddress -InterfaceIndex $_.ifIndex -AddressFamily IPv4 -EA SilentlyContinue).ServerAddresses)
+            $items += @{
+                IfIndex = [int]$_.ifIndex
+                Name    = $_.Name
+                IsDhcp  = [string]::IsNullOrWhiteSpace($staticNs)
+                Servers = $curDns
+            }
+        }
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        $json = ConvertTo-Json -InputObject @($items) -Depth 4
+        [System.IO.File]::WriteAllText($DNS_BACKUP_PATH, $json, $utf8NoBom)
+    } catch {}
+}
+
+function Lock-DNS {
+    Save-DnsBackup
+    Get-NetAdapter -EA SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and $_.Name -ne $TUN_NAME } | ForEach-Object {
+        Set-DnsClientServerAddress -InterfaceIndex $_.ifIndex -ServerAddresses $DNS_SERVERS -EA SilentlyContinue
+    }
+}
+
+function Restore-DNS {
+    if (-not (Test-Path $DNS_BACKUP_PATH)) { return }
+    try {
+        $rawJson = Get-Content -Path $DNS_BACKUP_PATH -Raw -Encoding UTF8 -EA SilentlyContinue
+        if ($rawJson) {
+            $items = $rawJson | ConvertFrom-Json
+            foreach ($item in @($items)) {
+                if (-not $item) { continue }
+                $idx = [int]$item.IfIndex
+                if ($item.IsDhcp) {
+                    Set-DnsClientServerAddress -InterfaceIndex $idx -ResetServerAddresses -EA SilentlyContinue
+                } elseif ($item.Servers -and $item.Servers.Count -gt 0) {
+                    Set-DnsClientServerAddress -InterfaceIndex $idx -ServerAddresses @($item.Servers) -EA SilentlyContinue
+                }
+            }
+        }
+        Remove-Item $DNS_BACKUP_PATH -Force -EA SilentlyContinue
+        ipconfig /flushdns 2>$null | Out-Null
+    } catch {}
+}
+
+function Convert-IPToInt64([string]$ip) {
+    $b = [System.Net.IPAddress]::Parse($ip).GetAddressBytes()
+    [Array]::Reverse($b)
+    return [int64][BitConverter]::ToUInt32($b, 0)
+}
+
+function Convert-Int64ToIP([int64]$val) {
+    $b = [BitConverter]::GetBytes([uint32]$val)
+    [Array]::Reverse($b)
+    return ([System.Net.IPAddress]::new($b)).ToString()
+}
+
+function Get-ExcludedIPv4Ranges([string[]]$excludeCidrs) {
+    # Convert excluded IPs/CIDRs into sorted complement IPv4 ranges across 0.0.0.0 - 255.255.255.255
+    $intervals = @()
+    foreach ($entry in $excludeCidrs) {
+        if (-not $entry) { continue }
+        $parts = $entry -split '/'
+        $ipPart = $parts[0]
+        if ($ipPart -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { continue }
+        $prefix = if ($parts.Count -ge 2) { [int]$parts[1] } else { 32 }
+        $ipNum  = Convert-IPToInt64 $ipPart
+        $mask   = if ($prefix -eq 0) { [int64]0 } else { ([int64]0xFFFFFFFF -shl (32 - $prefix)) -band 0xFFFFFFFF }
+        $start  = $ipNum -band $mask
+        $end    = $start + ((-bnot $mask) -band 0xFFFFFFFF)
+        $intervals += [PSCustomObject]@{ Start = $start; End = $end }
+    }
+    $sorted = @($intervals | Sort-Object Start, End)
+    $merged = @()
+    foreach ($iv in $sorted) {
+        if ($merged.Count -eq 0 -or $iv.Start -gt ($merged[-1].End + 1)) {
+            $merged += [PSCustomObject]@{ Start = $iv.Start; End = $iv.End }
+        } elseif ($iv.End -gt $merged[-1].End) {
+            $merged[-1].End = $iv.End
+        }
+    }
+    $ranges = @()
+    [int64]$cursor = 0
+    foreach ($iv in $merged) {
+        if ($iv.Start -gt $cursor) {
+            $ranges += "$(Convert-Int64ToIP $cursor)-$(Convert-Int64ToIP ($iv.Start - 1))"
+        }
+        if ($iv.End -ge $cursor) { $cursor = $iv.End + 1 }
+    }
+    if ($cursor -le 4294967295) {
+        $ranges += "$(Convert-Int64ToIP $cursor)-255.255.255.255"
+    }
+    return $ranges
+}
+
+function Apply-KillSwitch([string]$proxyIP, [string]$proxyPort, [bool]$enableKs, [string]$rdpAdminIp) {
+    $script:KS_ENABLED_LAST = $enableKs
+    if (-not $enableKs) {
+        if ($script:KS_SIG -ne "disabled") {
+            Remove-NetFirewallRule -Group $FW_GROUP -EA SilentlyContinue | Out-Null
+            $script:KS_SIG = "disabled"
+            WL "[KILLSWITCH] Nonaktif (ENABLE_KILL_SWITCH=0)."
+        }
+        return
+    }
+
+    $sig = "${proxyIP}:${proxyPort}|rdp=$rdpAdminIp"
+    if ($sig -eq $script:KS_SIG) { return }
+
+    Remove-NetFirewallRule -Group $FW_GROUP -EA SilentlyContinue | Out-Null
+
+    # NOTE: In Windows Firewall, Block rules ALWAYS override Allow rules.
+    # We use exact complement IP/port exclusion ranges so:
+    # - Traffic originating from EarnAppTun0 (198.18.0.1) and loopback (127.0.0.0/8) is NEVER blocked
+    # - Traffic to local LAN (RFC1918/link-local), DHCP (67-68), DNS (8.8.8.8/1.1.1.1:53),
+    #   RDP (local port 3389 / RDP admin IP), and PROXY_IP:PROXY_PORT is NEVER blocked
+    # - ALL other direct IPv4 and ALL global IPv6 outbound traffic is BLOCKED fail-closed!
+    $nonTunLocalIPv4 = @("0.0.0.0-126.255.255.255", "128.0.0.0-198.17.255.255", "198.18.0.2-255.255.255.255")
+    $globalIPv6      = @("::2-fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "fec0::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff")
+    $nonDnsRemote    = Get-ExcludedIPv4Ranges $DNS_SERVERS
+    $lanAndInfra     = @("10.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "255.255.255.255/32")
+    if ($rdpAdminIp -match '^\d{1,3}(\.\d{1,3}){3}$') { $lanAndInfra += "$rdpAdminIp/32" }
+
+    # 1. Strict SDK-level lock (even on LAN/RDP ports, SDK only uses EarnAppTun0 or DNS 53)
+    New-NetFirewallRule -DisplayName "EarnApp-KS-SDK-TCP" -Group $FW_GROUP `
+        -Direction Outbound -Action Block -Program $SDK_EXE -Protocol TCP `
+        -LocalAddress $nonTunLocalIPv4 -EA SilentlyContinue | Out-Null
+
+    New-NetFirewallRule -DisplayName "EarnApp-KS-SDK-UDP" -Group $FW_GROUP `
+        -Direction Outbound -Action Block -Program $SDK_EXE -Protocol UDP `
+        -RemotePort @("1-52", "54-65535") `
+        -LocalAddress $nonTunLocalIPv4 -EA SilentlyContinue | Out-Null
+
+    New-NetFirewallRule -DisplayName "EarnApp-KS-SDK-UDP53" -Group $FW_GROUP `
+        -Direction Outbound -Action Block -Program $SDK_EXE -Protocol UDP `
+        -RemotePort "53" -RemoteAddress $nonDnsRemote `
+        -LocalAddress $nonTunLocalIPv4 -EA SilentlyContinue | Out-Null
+
+    New-NetFirewallRule -DisplayName "EarnApp-KS-SDK-IPv6" -Group $FW_GROUP `
+        -Direction Outbound -Action Block -Program $SDK_EXE `
+        -RemoteAddress @("::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff") -EA SilentlyContinue | Out-Null
+
+    # 2. Full system-wide fail-closed kill-switch (IPv4 + IPv6)
+    $sysTcpExcl = @($lanAndInfra + $DNS_SERVERS)
+    if ($proxyIP -match '^\d{1,3}(\.\d{1,3}){3}$') { $sysTcpExcl += "$proxyIP/32" }
+
+    # Block all non-TUN outbound TCP except LAN, DNS IPs, Proxy IP, and local RDP sport 3389
+    New-NetFirewallRule -DisplayName "EarnApp-KS-SYS-TCP" -Group $FW_GROUP `
+        -Direction Outbound -Action Block -Protocol TCP `
+        -LocalAddress $nonTunLocalIPv4 -LocalPort @("1-3388", "3390-65535") `
+        -RemoteAddress (Get-ExcludedIPv4Ranges $sysTcpExcl) -EA SilentlyContinue | Out-Null
+
+    # Restrict DNS IPs on TCP to port 53 only
+    New-NetFirewallRule -DisplayName "EarnApp-KS-SYS-DnsTcpPorts" -Group $FW_GROUP `
+        -Direction Outbound -Action Block -Protocol TCP `
+        -LocalAddress $nonTunLocalIPv4 `
+        -RemoteAddress $DNS_SERVERS -RemotePort @("1-52", "54-65535") -EA SilentlyContinue | Out-Null
+
+    # Restrict Proxy IP on TCP to PROXY_PORT only
+    if ($proxyIP -match '^\d{1,3}(\.\d{1,3}){3}$' -and $proxyPort -match '^\d+$') {
+        $p = [int]$proxyPort
+        $ports = @()
+        if ($p -gt 1)     { $ports += "1-$($p - 1)" }
+        if ($p -lt 65535) { $ports += "$($p + 1)-65535" }
+        if ($ports.Count -gt 0) {
+            New-NetFirewallRule -DisplayName "EarnApp-KS-SYS-ProxyPorts" -Group $FW_GROUP `
+                -Direction Outbound -Action Block -Protocol TCP `
+                -LocalAddress $nonTunLocalIPv4 `
+                -RemoteAddress $proxyIP -RemotePort $ports -EA SilentlyContinue | Out-Null
+        }
+    }
+
+    # Block non-TUN outbound UDP (allows DNS 53 to 8.8.8.8/1.1.1.1, DHCP 67-68, and LAN)
+    New-NetFirewallRule -DisplayName "EarnApp-KS-SYS-UDP" -Group $FW_GROUP `
+        -Direction Outbound -Action Block -Protocol UDP `
+        -LocalAddress $nonTunLocalIPv4 -RemotePort @("1-52", "54-66", "69-65535") `
+        -RemoteAddress (Get-ExcludedIPv4Ranges $lanAndInfra) -EA SilentlyContinue | Out-Null
+
+    $dnsAndLan = @($lanAndInfra + $DNS_SERVERS)
+    New-NetFirewallRule -DisplayName "EarnApp-KS-SYS-UDP53" -Group $FW_GROUP `
+        -Direction Outbound -Action Block -Protocol UDP `
+        -LocalAddress $nonTunLocalIPv4 -RemotePort "53" `
+        -RemoteAddress (Get-ExcludedIPv4Ranges $dnsAndLan) -EA SilentlyContinue | Out-Null
+
+    # Block non-TUN ICMPv4 to public internet
+    New-NetFirewallRule -DisplayName "EarnApp-KS-SYS-ICMP" -Group $FW_GROUP `
+        -Direction Outbound -Action Block -Protocol ICMPv4 `
+        -LocalAddress $nonTunLocalIPv4 `
+        -RemoteAddress (Get-ExcludedIPv4Ranges $lanAndInfra) -EA SilentlyContinue | Out-Null
+
+    # Block all global/routable IPv6 outbound (zero IPv6 leak)
+    New-NetFirewallRule -DisplayName "EarnApp-KS-SYS-IPv6" -Group $FW_GROUP `
+        -Direction Outbound -Action Block `
+        -RemoteAddress $globalIPv6 -EA SilentlyContinue | Out-Null
+
+    $script:KS_SIG = $sig
+    WL "[KILLSWITCH] Fail-closed AKTIF (full IPv4+IPv6). Hanya TUN + proxy ${proxyIP}:${proxyPort} + DNS/LAN yang diizinkan."
+}
+
+function Remove-KillSwitch {
+    Remove-NetFirewallRule -Group $FW_GROUP -EA SilentlyContinue | Out-Null
+    $script:KS_SIG = ""
+}
+
+function Test-TcpPort([string]$hostOrIp, [int]$port, [int]$timeoutMs = 4000) {
+    try {
+        $tcp = New-Object System.Net.Sockets.TcpClient
+        $ar  = $tcp.BeginConnect($hostOrIp, $port, $null, $null)
+        $ok  = $ar.AsyncWaitHandle.WaitOne($timeoutMs, $false)
+        if ($ok) { try { $tcp.EndConnect($ar) } catch { $ok = $false } }
+        $tcp.Close()
+        return $ok
+    } catch {
+        return $false
+    }
+}
+
+function Test-Proxy([string]$ip, [string]$port, [string]$u, [string]$pw) {
+    if (-not (Test-TcpPort $ip ([int]$port) 4000)) {
+        $script:LAST_TEST_ERR = "TCP unreachable (${ip}:${port})"
+        return $null
+    }
+
+    $curlExe = "$env:SystemRoot\System32\curl.exe"
+    if (-not (Test-Path $curlExe)) { $curlExe = "curl.exe" }
+
+    $proxyCfgUrl = Make-ProxyUrl $ip $port $u $pw "socks5h"
+    foreach ($ep in @("https://api.ipify.org", "https://icanhazip.com", "https://checkip.amazonaws.com")) {
+        $cfgLines = @(
+            "ipv4",
+            "silent",
+            "show-error",
+            "fail",
+            "connect-timeout = 6",
+            "max-time = 10",
+            "proxy = `"$proxyCfgUrl`"",
+            "url = `"$ep`""
+        )
+        try {
+            $raw = ($cfgLines -join "`n") | & $curlExe -K - 2>&1
+            $rc = $LASTEXITCODE
+            $linesOut = @($raw | ForEach-Object {
+                if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" }
+            }) | Where-Object { $_ -and $_.Trim() }
+            $out = ($linesOut -join " ").Trim()
+            if ($rc -eq 0 -and $out -match '^(\d{1,3}(\.\d{1,3}){3})$') {
+                $script:LAST_TEST_ERR = ""
+                return $Matches[1]
+            }
+            $script:LAST_TEST_ERR = "curl($rc): $out"
+        } catch {
+            $script:LAST_TEST_ERR = "exception: $_"
+        }
+    }
+    return $null
+}
+
+function Check-Egress {
+    $curlExe = "$env:SystemRoot\System32\curl.exe"
+    if (-not (Test-Path $curlExe)) { $curlExe = "curl.exe" }
+
+    $ep = $CHECK_EPS[$script:EP_IDX]
+    $script:EP_IDX = ($script:EP_IDX + 1) % $CHECK_EPS.Count
+
+    foreach ($tryEp in @($ep, "https://icanhazip.com", "https://api.ipify.org")) {
+        try {
+            $raw = "noproxy = `"*`"" | & $curlExe -4 -fsS --connect-timeout 5 --max-time 8 -K - $tryEp 2>$null
+            if ($LASTEXITCODE -eq 0) {
+                $ip = ($raw | Out-String).Trim()
+                if ($ip -match '^\d{1,3}(\.\d{1,3}){3}$') { return $ip }
+            }
+        } catch {}
+    }
+    return $null
+}
+
+function Stop-Tun2Socks {
+    if ($script:T2S_PROC -and -not $script:T2S_PROC.HasExited) {
+        try { $script:T2S_PROC.Kill(); $script:T2S_PROC.WaitForExit(5000) | Out-Null } catch {}
+    }
+    Get-Process -Name "tun2socks" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
+    $script:T2S_PROC = $null
+}
+
+function Stop-EarnAppSDK {
+    $svc = Get-Service "EarnAppSDK" -EA SilentlyContinue
+    if ($svc -and $svc.Status -ne "Stopped") {
+        Stop-Service "EarnAppSDK" -Force -EA SilentlyContinue
+        WL "[EARNAPP] EarnAppSDK dihentikan (tunnel belum aktif)."
+    }
+}
+
+function Ensure-EarnAppSDK {
+    $svc = Get-Service "EarnAppSDK" -EA SilentlyContinue
+    if (-not $svc) { return }
+    if ($script:NEEDS_EA) {
+        if ($svc.Status -eq "Running") {
+            Restart-Service "EarnAppSDK" -Force -EA SilentlyContinue
+        } else {
+            Start-Service "EarnAppSDK" -EA SilentlyContinue
+        }
+        $script:NEEDS_EA = $false
+        WL "[EARNAPP] EarnAppSDK di-restart via tunnel."
+    } elseif ($svc.Status -ne "Running") {
+        Start-Service "EarnAppSDK" -EA SilentlyContinue
+        WL "[EARNAPP] EarnAppSDK dijalankan."
+    }
+}
+
+function Cleanup {
+    WL "[CLEANUP] Membersihkan tunnel..."
+    Stop-Tun2Socks
+    Clear-TunRoutes
+    foreach ($ip in $script:ROUTED_IPS) { Remove-HostRoute $ip }
+    $script:ROUTED_IPS = @()
+    # Fail-closed: JANGAN hapus kill-switch jika ENABLE_KILL_SWITCH masih aktif (1)
+    # sehingga tidak ada kebocoran IP saat service restart atau proxy-change.
+    if (-not $script:KS_ENABLED_LAST) {
+        Restore-DNS
+        Remove-KillSwitch
+    }
+}
+
+Register-EngineEvent -SourceIdentifier PowerShell.Exiting -Action { Cleanup } -EA SilentlyContinue | Out-Null
+
+WL "=================================================="
+WL " SUPERVISOR AKTIF -- EarnApp Windows Tunnel"
+WL " Full SOCKS5 + Fail-Closed Kill-Switch"
+WL " Pemantauan setiap ${CHECK_INTERVAL}s | Reconnect ${RETRY_DELAY}s"
+WL "=================================================="
+
+try {
+    while ($true) {
+        Trim-LogFile $SUPERVISOR_LOG
+        Trim-LogFile $T2S_STDOUT_LOG
+        Trim-LogFile $T2S_STDERR_LOG
+
+        if (Test-Path $RELOAD_FLAG) {
+            Remove-Item $RELOAD_FLAG -Force -EA SilentlyContinue
+            WL "[RELOAD] Reload flag terdeteksi, memuat konfigurasi baru..."
+        }
+
+        $cfg = Load-Config
+        if (-not $cfg -or -not $cfg["PROXY_HOST"] -or -not $cfg["PROXY_PORT"]) {
+            WL "[WARN] Config tidak valid ($CONFIG_PATH), retry ${RETRY_DELAY}s..."
+            Start-Sleep -Seconds $RETRY_DELAY
+            continue
+        }
+
+        $PH          = $cfg["PROXY_HOST"].Trim()
+        $PP          = $cfg["PROXY_PORT"].Trim()
+        $PU          = if ($cfg["PROXY_USER"]) { $cfg["PROXY_USER"] } else { "" }
+        $PW          = if ($cfg["PROXY_PASS"]) { $cfg["PROXY_PASS"] } else { "" }
+        $EXPECTED_IP = if ($cfg["EXPECTED_DIRECT_IP"]) { $cfg["EXPECTED_DIRECT_IP"].Trim() } else { "" }
+        $ENABLE_KS   = if ($cfg.ContainsKey("ENABLE_KILL_SWITCH")) { $cfg["ENABLE_KILL_SWITCH"].Trim() -ne "0" } else { $true }
+        $RDP_IP      = if ($cfg["RDP_ADMIN_IP"]) { $cfg["RDP_ADMIN_IP"].Trim() } else { Get-RdpAdminIP }
+
+        if ($PP -notmatch '^\d+$' -or [int]$PP -lt 1 -or [int]$PP -gt 65535) {
+            WL "[WARN] Port proxy tidak valid: $PP"
+            Start-Sleep -Seconds $RETRY_DELAY
+            continue
+        }
+
+        if (-not $EXPECTED_IP -and $script:DIRECT_IP_CACHE) {
+            $EXPECTED_IP = $script:DIRECT_IP_CACHE
+        } elseif ($EXPECTED_IP) {
+            $script:DIRECT_IP_CACHE = $EXPECTED_IP
+        }
+
+        $gw = Get-PhysicalGateway
+        if (-not $gw) {
+            WL "[WARN] Tidak ada default route fisik, menunggu ${RETRY_DELAY}s..."
+            Start-Sleep -Seconds $RETRY_DELAY
+            continue
+        }
+
+        # Pastikan DNS bypass & DNS lock siap sebelum resolve proxy host
+        foreach ($dns in $DNS_SERVERS) {
+            Add-BypassRoute $dns $gw.NextHop $gw.IfIndex
+            if ($script:ROUTED_IPS -notcontains $dns) { $script:ROUTED_IPS += $dns }
+        }
+        if ($RDP_IP -match '^\d{1,3}(\.\d{1,3}){3}$') {
+            Add-BypassRoute $RDP_IP $gw.NextHop $gw.IfIndex
+            if ($script:ROUTED_IPS -notcontains $RDP_IP) { $script:ROUTED_IPS += $RDP_IP }
+        }
+        Lock-DNS
+
+        # Terapkan kill-switch awal sebelum resolve/test jika belum aktif
+        $PROXY_IP = Resolve-ProxyIP $PH
+        if (-not $PROXY_IP) {
+            Apply-KillSwitch "" "" $ENABLE_KS $RDP_IP
+            Stop-EarnAppSDK
+            WL "[AUTO-RECONNECT] Gagal resolve $PH, retry ${RETRY_DELAY}s..."
+            Start-Sleep -Seconds $RETRY_DELAY
+            continue
+        }
+
+        if ($PROXY_IP -ne $script:PREV_PROXY_IP) {
+            if ($script:PREV_PROXY_IP) { Remove-HostRoute $script:PREV_PROXY_IP }
+            $script:PREV_PROXY_IP = $PROXY_IP
+        }
+
+        Add-BypassRoute $PROXY_IP $gw.NextHop $gw.IfIndex
+        if ($script:ROUTED_IPS -notcontains $PROXY_IP) { $script:ROUTED_IPS += $PROXY_IP }
+
+        Apply-KillSwitch $PROXY_IP $PP $ENABLE_KS $RDP_IP
+
+        WL "[TEST] Menguji proxy ${PH}:${PP} ($PROXY_IP)..."
+        $PROXY_TEST = Test-Proxy $PROXY_IP $PP $PU $PW
+        if (-not $PROXY_TEST) {
+            $script:NEEDS_EA = $true
+            Stop-EarnAppSDK
+            Remove-Item $TARGET_IP_FILE -Force -EA SilentlyContinue
+            "PROXY_DOWN: $($script:LAST_TEST_ERR)" | Set-Content $DOWN_FLAG_FILE -Encoding UTF8 -EA SilentlyContinue
+            WL "[AUTO-RECONNECT] Proxy tidak aktif ($($script:LAST_TEST_ERR)). Retry ${RETRY_DELAY}s..."
+            Start-Sleep -Seconds $RETRY_DELAY
+            continue
+        }
+        WL "[OK] Proxy SOCKS5 aktif! Egress IP via proxy: $PROXY_TEST"
+
+        if (-not (Test-Path $T2S_EXE)) {
+            WL "[ERROR] tun2socks.exe tidak ditemukan di $T2S_EXE"
+            Start-Sleep -Seconds $RETRY_DELAY
+            continue
+        }
+
+        Stop-Tun2Socks
+        $purl = Make-ProxyUrl $PROXY_IP $PP $PU $PW
+        WL "[TUN] Menjalankan tun2socks (iface=$($gw.InterfaceAlias))..."
+        $t2sArgs = @(
+            "--device", "`"$TUN_NAME`"",
+            "--interface", "`"$($gw.InterfaceAlias)`"",
+            "--proxy", "`"$purl`"",
+            "--loglevel", "warning"
+        )
+        $script:T2S_PROC = Start-Process -FilePath $T2S_EXE `
+            -ArgumentList $t2sArgs `
+            -WorkingDirectory "$BASE_DIR\bin" `
+            -RedirectStandardOutput $T2S_STDOUT_LOG `
+            -RedirectStandardError $T2S_STDERR_LOG `
+            -NoNewWindow -PassThru
+
+        Start-Sleep -Seconds 3
+        if (-not $script:T2S_PROC -or $script:T2S_PROC.HasExited) {
+            $errLine = (Get-Content $T2S_STDERR_LOG -Tail 3 -EA SilentlyContinue) -join " | "
+            WL "[AUTO-RECONNECT] tun2socks berhenti saat start ($errLine). Retry ${RETRY_DELAY}s..."
+            $script:NEEDS_EA = $true
+            Start-Sleep -Seconds $RETRY_DELAY
+            continue
+        }
+
+        # Tunggu TUN adapter muncul
+        $tunAdapter = $null
+        for ($i = 0; $i -lt 15; $i++) {
+            if ($script:T2S_PROC.HasExited) { break }
+            $a = Get-NetAdapter -Name $TUN_NAME -EA SilentlyContinue
+            if ($a) { $tunAdapter = $a; break }
+            Start-Sleep -Seconds 1
+        }
+
+        if (-not $tunAdapter) {
+            WL "[WARN] TUN adapter $TUN_NAME tidak muncul, retry..."
+            Stop-Tun2Socks
+            Start-Sleep -Seconds $RETRY_DELAY
+            continue
+        }
+
+        $tunIfIndex = [int]$tunAdapter.ifIndex
+        netsh interface ip set address name="$TUN_NAME" static $TUN_IP $TUN_MASK 2>&1 | Out-Null
+
+        $ipReady = $false
+        for ($i = 0; $i -lt 10; $i++) {
+            $curIp = (Get-NetIPAddress -InterfaceIndex $tunIfIndex -AddressFamily IPv4 -EA SilentlyContinue).IPAddress
+            if ($curIp -eq $TUN_IP) { $ipReady = $true; break }
+            Start-Sleep -Milliseconds 500
+        }
+
+        if (-not $ipReady) {
+            WL "[WARN] IP $TUN_IP gagal terpasang pada $TUN_NAME, retry..."
+            Stop-Tun2Socks
+            Start-Sleep -Seconds $RETRY_DELAY
+            continue
+        }
+
+        Set-NetIPInterface -InterfaceIndex $tunIfIndex -InterfaceMetric 5 -EA SilentlyContinue
+        Set-DnsClientServerAddress -InterfaceIndex $tunIfIndex -ServerAddresses $DNS_SERVERS -EA SilentlyContinue
+
+        if (-not (Set-TunRoutes $tunIfIndex)) {
+            WL "[WARN] Gagal pasang TUN routes 0/1+128/1, retry..."
+            Clear-TunRoutes
+            Stop-Tun2Socks
+            Start-Sleep -Seconds $RETRY_DELAY
+            continue
+        }
+
+        WL "[TUN] Adapter $TUN_NAME up (if=$tunIfIndex) | IP=$TUN_IP | Routes 0/1+128/1 -> tun"
+
+        Start-Sleep -Seconds 2
+        $initEgress = Check-Egress
+        if ($initEgress -and (-not $EXPECTED_IP -or $initEgress -ne $EXPECTED_IP)) {
+            $initEgress | Set-Content $TARGET_IP_FILE -Encoding ASCII -EA SilentlyContinue
+            Remove-Item $DOWN_FLAG_FILE -Force -EA SilentlyContinue
+            WL "[ONLINE] Tunnel terverifikasi | Egress: $initEgress"
+            Ensure-EarnAppSDK
+        } else {
+            WL "[WARN] Verifikasi awal egress belum tembus proxy (got: $initEgress), monitor lanjut..."
+        }
+
+        WL "[MONITOR] Pemantauan aktif setiap ${CHECK_INTERVAL}s..."
+        $fail     = 0
+        $cfgMtime = (Get-Item $CONFIG_PATH -EA SilentlyContinue).LastWriteTimeUtc
+
+        while ($script:T2S_PROC -and -not $script:T2S_PROC.HasExited) {
+            for ($s = 0; $s -lt $CHECK_INTERVAL; $s++) {
+                Start-Sleep -Seconds 1
+                if ($script:T2S_PROC.HasExited) { break }
+                if (Test-Path $RELOAD_FLAG) { break }
+                $curMtime = (Get-Item $CONFIG_PATH -EA SilentlyContinue).LastWriteTimeUtc
+                if ($curMtime -and $cfgMtime -and $curMtime -ne $cfgMtime) { break }
+            }
+            if ($script:T2S_PROC.HasExited) { break }
+
+            if (Test-Path $RELOAD_FLAG) {
+                Remove-Item $RELOAD_FLAG -Force -EA SilentlyContinue
+                WL "[RELOAD] Reload flag terdeteksi, menerapkan config baru..."
+                break
+            }
+
+            $newMtime = (Get-Item $CONFIG_PATH -EA SilentlyContinue).LastWriteTimeUtc
+            if ($newMtime -and $cfgMtime -and $newMtime -ne $cfgMtime) {
+                WL "[RELOAD] Config berubah, menerapkan config baru..."
+                break
+            }
+
+            $eip = Check-Egress
+            if ($eip -and (-not $EXPECTED_IP -or $eip -ne $EXPECTED_IP)) {
+                $sdkSt = (Get-Service "EarnAppSDK" -EA SilentlyContinue).Status
+                WL "[ONLINE] Tunnel aktif | Egress: $eip | SDK: $sdkSt"
+                $eip | Set-Content $TARGET_IP_FILE -Encoding ASCII -EA SilentlyContinue
+                Remove-Item $DOWN_FLAG_FILE -Force -EA SilentlyContinue
+                $fail = 0
+                Ensure-EarnAppSDK
+            } elseif ($EXPECTED_IP -and $eip -eq $EXPECTED_IP) {
+                $fail++
+                WL "[ALERT] IP BOCOR! Egress=$eip = IP asli. Reconnect ($fail/$MAX_FAIL)..."
+                Remove-Item $TARGET_IP_FILE -Force -EA SilentlyContinue
+                "IP_LEAK" | Set-Content $DOWN_FLAG_FILE -Encoding ASCII -EA SilentlyContinue
+            } else {
+                $fail++
+                WL "[ALERT] Egress check gagal ($fail/$MAX_FAIL)..."
+                "PROXY_DOWN" | Set-Content $DOWN_FLAG_FILE -Encoding ASCII -EA SilentlyContinue
+            }
+
+            if ($fail -ge $MAX_FAIL) {
+                WL "[AUTO-RECONNECT] Proxy MATI/PUTUS! Reconnect sekarang..."
+                $script:NEEDS_EA = $true
+                Stop-EarnAppSDK
+                break
+            }
+        }
+
+        Stop-Tun2Socks
+        Clear-TunRoutes
+        $script:NEEDS_EA = $true
+        WL "[AUTO-RECONNECT] Reconnect dalam ${RETRY_DELAY}s..."
+        Start-Sleep -Seconds $RETRY_DELAY
+    }
+} finally {
+    Cleanup
+}
+"""
+
+def main():
+    os.makedirs(os.path.dirname(OUT), exist_ok=True)
+    with open(OUT, "w", encoding="utf-8", newline="\n") as f:
+        f.write(SUPERVISOR_SCRIPT)
+    print(f"[+] Written: {OUT} ({os.path.getsize(OUT):,} bytes)")
+
+    ps_check = r"""
+    $f = 'C:\ProgramData\EarnAppTunnel\proxy-supervisor.ps1'
+    $errors = $null
+    [System.Management.Automation.Language.Parser]::ParseFile($f, [ref]$null, [ref]$errors) | Out-Null
+    if ($errors.Count -gt 0) {
+        $errors | ForEach-Object { Write-Output "ERROR Line $($_.Extent.StartLineNumber): $($_.Message)" }
+        exit 1
+    } else {
+        Write-Output "SYNTAX OK"
+    }
+    """
+    res = subprocess.run(["powershell", "-NoProfile", "-Command", ps_check], capture_output=True, text=True)
+    print(res.stdout.strip())
+    if res.returncode != 0:
+        print("STDERR:", res.stderr.strip())
+        sys.exit(1)
+
+if __name__ == "__main__":
+    main()

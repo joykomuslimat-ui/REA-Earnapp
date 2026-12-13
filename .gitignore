@@ -1,0 +1,12 @@
+﻿__pycache__/
+*.pyc
+*.tmp
+*.zip
+*.exe
+*.dll
+*.log
+build/
+dist/
+proxy.conf
+uuid.txt
+dns_backup.json
