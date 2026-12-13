@@ -129,9 +129,9 @@ if (($PU -and -not $PW) -or (-not $PU -and $PW)) {
 if (-not $EarnAppToken -and -not $ProxyInput) {
     Write-Host ""
     Write-Host "AUTO-LINK AKUN EARNAPP (OPSIONAL - tidak disimpan ke disk):" -ForegroundColor Cyan
-    Write-Host "  Paste 'oauth-refresh-token' atau full Cookie dari earnapp.com/dashboard," -ForegroundColor DarkGray
+    Write-Host "  Gunakan Cookie-Editor -> Export -> Header String dari earnapp.com/dashboard," -ForegroundColor DarkGray
     Write-Host "  atau langsung tekan Enter untuk skip (bisa link nanti via 'earnapp-link')." -ForegroundColor DarkGray
-    $tokIn = Read-Host "EarnApp Token / Cookie [Enter = skip]"
+    $tokIn = Read-Host "Full Cookie Header [Enter = skip]"
     if ($tokIn -and $tokIn.Trim()) {
         $EarnAppToken = $tokIn.Trim()
         if (-not $DeviceName) {
@@ -1468,12 +1468,19 @@ Write-Host ""
 
 $linkScript = @'
 #Requires -RunAsAdministrator
-# EarnApp Auto-Link Device Utility (100% via active SOCKS5 proxy tunnel, zero disk token storage)
+# EarnApp Auto-Link Device Utility v2.3
+# - 100% via active SOCKS5 proxy tunnel (zero direct leak)
+# - Zero disk token/cookie storage (stdin curl -K - only)
+# - Supports:
+#     1) Full Cookie Header String (Cookie-Editor -> Export -> Header String / DevTools Network Cookie)
+#     2) Cookie-Editor JSON array (via -CookieFile or single-line JSON)
+#     3) Bare brd_sess_id (s%3A...) or oauth-refresh-token
 param(
     [string]$Token = "",
     [string]$AuthMethod = "",
     [string]$Uuid = "",
-    [string]$DeviceName = ""
+    [string]$DeviceName = "",
+    [string]$CookieFile = ""
 )
 
 $ErrorActionPreference = "Continue"
@@ -1485,14 +1492,14 @@ $CURL_EXE  = "$env:SystemRoot\System32\curl.exe"
 $UA        = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 function Find-RealEarnAppUuid {
-    # 1. Official Windows EarnApp v1.76x path: C:\ProgramData\BrightData\<sha1>\lum_sdk_install_id
+    # 1. Official Windows EarnApp v1.76x: C:\ProgramData\BrightData\<sha1>\lum_sdk_install_id
     #    Format inside file: <32hex>:<meta>  ->  UUID = sdk-win-<32hex>
     $bdRoot = "C:\ProgramData\BrightData"
     if (Test-Path $bdRoot) {
         $idFiles = Get-ChildItem -Path $bdRoot -Recurse -File -Filter "lum_sdk_install_id" -EA SilentlyContinue |
                    Sort-Object LastWriteTime -Descending
         foreach ($f in $idFiles) {
-            $txt = (Get-Content -Path $f.FullName -Raw -EA SilentlyContinue)
+            $txt = Get-Content -Path $f.FullName -Raw -EA SilentlyContinue
             if ($txt) {
                 $t = $txt.Trim()
                 if ($t -match '^(sdk-win-[0-9a-fA-F]{32})') { return $Matches[1].ToLower() }
@@ -1510,7 +1517,6 @@ function Find-RealEarnAppUuid {
         "C:\Windows\System32\config\systemprofile\AppData\Local\EarnApp",
         "C:\Windows\SysWOW64\config\systemprofile\AppData\Local\EarnApp"
     )
-    # 2. Fallback scan for explicit sdk-win-<32hex> in jscid / settings / logs
     foreach ($d in $searchDirs) {
         if (Test-Path $d) {
             $jf = Get-ChildItem -Path $d -Recurse -File -Filter "*jscid*" -EA SilentlyContinue | Select-Object -First 3
@@ -1520,7 +1526,6 @@ function Find-RealEarnAppUuid {
             }
         }
     }
-    # 3. Registry
     foreach ($rk in @("HKLM:\SOFTWARE\EarnApp", "HKLM:\SOFTWARE\WOW6432Node\EarnApp", "HKCU:\SOFTWARE\EarnApp")) {
         if (Test-Path $rk) {
             $props = Get-ItemProperty -Path $rk -EA SilentlyContinue
@@ -1533,18 +1538,6 @@ function Find-RealEarnAppUuid {
             }
         }
     }
-    # 4. Settings / logs
-    foreach ($d in @("$env:APPDATA\EarnApp", "$env:LOCALAPPDATA\EarnApp", "C:\ProgramData\EarnApp", "C:\Program Files (x86)\EarnApp")) {
-        if (Test-Path $d) {
-            $files = Get-ChildItem -Path $d -Recurse -File -Include "*.settings","*.init","*.log","*.txt","*.json" -EA SilentlyContinue |
-                     Sort-Object LastWriteTime -Descending | Select-Object -First 15
-            foreach ($f in $files) {
-                $txt = Get-Content -Path $f.FullName -Raw -EA SilentlyContinue
-                if ($txt -match '(sdk-win-[0-9a-fA-F]{32})') { return $Matches[1].ToLower() }
-            }
-        }
-    }
-    # 5. Cached uuid.txt (only accept sdk-win-*)
     if (Test-Path $UUID_FILE) {
         $u = (Get-Content $UUID_FILE -EA SilentlyContinue | Out-String).Trim()
         if ($u -match '^(sdk-win-[0-9a-fA-F]{32})$') { return $Matches[1].ToLower() }
@@ -1552,22 +1545,65 @@ function Find-RealEarnAppUuid {
     return ""
 }
 
-function Parse-EarnAppAuth([string]$rawInput, [string]$explicitMethod) {
+function Parse-EarnAppCookies([string]$rawInput, [string]$explicitMethod) {
+    $map = [ordered]@{}
     $s = $rawInput.Trim()
-    if ($s -match '(?i)^Cookie\s*:\s*(.+)$') { $s = $Matches[1].Trim() }
-    $refresh = ""
-    $method  = if ($explicitMethod) { $explicitMethod.Trim() } else { "" }
+    if (-not $s) { return $map }
 
-    if ($s -match '(?:^|;\s*)oauth-refresh-token=([^;\s]+)') {
-        $refresh = $Matches[1].Trim()
-        if (-not $method -and $s -match '(?:^|;\s*)auth-method=([^;\s]+)') {
-            $method = $Matches[1].Trim()
-        }
-    } else {
-        $refresh = $s.Trim('"', "'", ';')
+    # Format 1: JSON array exported by Cookie-Editor ([{name:..., value:...}, ...])
+    if ($s.StartsWith('[') -or $s.StartsWith('{')) {
+        try {
+            $parsed = $s | ConvertFrom-Json -ErrorAction Stop
+            $items = if ($parsed -is [System.Array]) { $parsed } else { @($parsed) }
+            foreach ($it in $items) {
+                if ($it.name -and ($null -ne $it.value)) {
+                    $map[[string]$it.name] = [string]$it.value
+                }
+            }
+            if ($map.Count -gt 0) {
+                if (-not $map.Contains('auth')) { $map['auth'] = '1' }
+                if (-not $map.Contains('auth-method')) { $map['auth-method'] = if ($explicitMethod) { $explicitMethod } else { 'google' } }
+                return $map
+            }
+        } catch {}
     }
-    if (-not $method) { $method = "google" }
-    return @{ RefreshToken = $refresh; AuthMethod = $method }
+
+    # Format 2: Cookie header string ("Cookie: k1=v1; k2=v2" or "k1=v1; k2=v2")
+    if ($s -match '(?i)^Cookie\s*:\s*(.+)$') { $s = $Matches[1].Trim() }
+    if ($s -match '(?:^|;\s*)(brd_sess_id|oauth-refresh-token|oauth-token|auth-method|xsrf-token|XSRF-TOKEN|auth)=') {
+        foreach ($pair in ($s -split ';')) {
+            $p = $pair.Trim()
+            if (-not $p) { continue }
+            $eq = $p.IndexOf('=')
+            if ($eq -gt 0) {
+                $k = $p.Substring(0, $eq).Trim()
+                $v = $p.Substring($eq + 1).Trim()
+                if ($k) { $map[$k] = $v }
+            }
+        }
+        if (-not $map.Contains('auth')) { $map['auth'] = '1' }
+        if (-not $map.Contains('auth-method')) { $map['auth-method'] = if ($explicitMethod) { $explicitMethod } else { 'google' } }
+        return $map
+    }
+
+    # Format 3: Single bare token value (brd_sess_id or oauth-refresh-token)
+    $bare = $s.Trim('"', "'", ';')
+    $map['auth'] = '1'
+    $map['auth-method'] = if ($explicitMethod) { $explicitMethod.Trim() } else { 'google' }
+    if ($bare -match '^(?:s%3A|s:)') {
+        $map['brd_sess_id'] = $bare
+    } else {
+        $map['oauth-refresh-token'] = $bare
+    }
+    return $map
+}
+
+function Format-CookieHeader($cookieMap) {
+    $parts = @()
+    foreach ($k in $cookieMap.Keys) {
+        $parts += "$k=$($cookieMap[$k])"
+    }
+    return ($parts -join "; ")
 }
 
 if (-not (Test-Path $CURL_EXE)) {
@@ -1604,34 +1640,45 @@ if (-not $Uuid) {
     exit 1
 }
 
+if ($CookieFile -and (Test-Path $CookieFile)) {
+    $Token = (Get-Content -Path $CookieFile -Raw -Encoding UTF8 -EA SilentlyContinue)
+}
+
 if (-not $Token) {
     Write-Host ""
-    Write-Host "  Masukkan oauth-refresh-token ATAU full Cookie dari earnapp.com/dashboard:" -ForegroundColor Yellow
-    Write-Host "  (DevTools F12 -> Application -> Cookies -> https://earnapp.com -> oauth-refresh-token)" -ForegroundColor DarkGray
-    $Token = Read-Host "  Token / Cookie"
+    Write-Host "  Paste FULL COOKIE dari earnapp.com/dashboard:" -ForegroundColor Yellow
+    Write-Host "    Cara paling mudah (Cookie-Editor): Export -> Header String -> Paste di sini" -ForegroundColor Cyan
+    Write-Host "    (wajib memuat 'brd_sess_id' + 'auth=1' + 'oauth-refresh-token' + 'oauth-token')" -ForegroundColor DarkGray
+    $Token = Read-Host "  Full Cookie Header"
 }
 if (-not $Token -or -not $Token.Trim()) {
-    Write-Host "[!] Token kosong. Gunakan link manual: https://earnapp.com/r/$Uuid" -ForegroundColor Yellow
+    Write-Host "[!] Cookie kosong. Gunakan link manual: https://earnapp.com/r/$Uuid" -ForegroundColor Yellow
     exit 2
 }
 
-$auth = Parse-EarnAppAuth $Token $AuthMethod
-if (-not $auth.RefreshToken) {
-    Write-Host "[!] Format token/cookie tidak valid." -ForegroundColor Red
+$cookieMap = Parse-EarnAppCookies $Token $AuthMethod
+if ($cookieMap.Count -eq 0) {
+    Write-Host "[!] Format cookie/token tidak valid." -ForegroundColor Red
     exit 1
+}
+if (-not $cookieMap.Contains('brd_sess_id')) {
+    Write-Host "[!] Catatan: 'brd_sess_id' tidak ada dalam cookie. EarnApp 2026 biasanya membutuhkan full Cookie (Cookie-Editor -> Export -> Header String)." -ForegroundColor Yellow
 }
 
 $hdrFile = "$env:TEMP\ea_hdr_$([System.Guid]::NewGuid().ToString('N').Substring(0,8)).txt"
 try {
     Write-Host "[*] Auto-link device $Uuid via proxy ($egress)..." -ForegroundColor Yellow
 
-    # 1. Rotate XSRF token + get Cloudflare __cf_bm cookie (HTTP/1.1 + retry for residential proxies)
+    # 1. Rotate XSRF token WITH existing session cookies (preserves brd_sess_id session binding)
+    $initCookieStr = Format-CookieHeader $cookieMap
+    $escInitCookie = $initCookieStr.Replace('\', '\\').Replace('"', '\"')
     $rotCfg = @(
         'noproxy = "*"',
         "user-agent = `"$UA`"",
         'header = "Accept: application/json, text/plain, */*"',
         'header = "Origin: https://earnapp.com"',
         'header = "Referer: https://earnapp.com/dashboard"',
+        "header = `"Cookie: $escInitCookie`"",
         'connect-timeout = 20',
         'max-time = 45'
     ) -join "`n"
@@ -1654,9 +1701,18 @@ try {
 
     $hdrText = Get-Content -Path $hdrFile -Raw -EA SilentlyContinue
     $xsrf = ""
-    $cfBm = ""
-    if ($hdrText -match '(?im)^Set-Cookie:\s*xsrf-token=([^;\r\n]+)') { $xsrf = $Matches[1].Trim() }
-    if ($hdrText -match '(?im)^Set-Cookie:\s*__cf_bm=([^;\r\n]+)')    { $cfBm = $Matches[1].Trim() }
+    if ($hdrText -match '(?im)^Set-Cookie:\s*xsrf-token=([^;\r\n]+)') {
+        $xsrf = $Matches[1].Trim()
+        $cookieMap['xsrf-token'] = $xsrf
+    } elseif ($cookieMap.Contains('xsrf-token')) {
+        $xsrf = $cookieMap['xsrf-token']
+    }
+    if ($hdrText -match '(?im)^Set-Cookie:\s*__cf_bm=([^;\r\n]+)') {
+        $cookieMap['__cf_bm'] = $Matches[1].Trim()
+    }
+    if ($hdrText -match '(?im)^Set-Cookie:\s*brd_sess_id=([^;\r\n]+)') {
+        $cookieMap['brd_sess_id'] = $Matches[1].Trim()
+    }
 
     if (-not $xsrf) {
         Write-Host "[!] Gagal mendapatkan xsrf-token (kemungkinan terblokir Cloudflare pada IP proxy ini)." -ForegroundColor Yellow
@@ -1664,11 +1720,10 @@ try {
         exit 1
     }
 
-    $cookieStr = "xsrf-token=$xsrf; auth-method=$($auth.AuthMethod); oauth-refresh-token=$($auth.RefreshToken)"
-    if ($cfBm) { $cookieStr = "$cookieStr; __cf_bm=$cfBm" }
+    $finalCookieStr = Format-CookieHeader $cookieMap
 
     function Invoke-EarnAppDashboardApi([string]$method, [string]$endpoint, [string]$jsonBody = "") {
-        $escCookie = $cookieStr.Replace('\', '\\').Replace('"', '\"')
+        $escCookie = $finalCookieStr.Replace('\', '\\').Replace('"', '\"')
         $cfgLines = @(
             'noproxy = "*"',
             "user-agent = `"$UA`"",
@@ -1684,10 +1739,10 @@ try {
             $cfgLines += 'header = "Content-Type: application/json"'
         }
         $url = "https://earnapp.com/dashboard/api/$endpoint"
-        $args = @("-4", "--http1.1", "-sS", "-w", "`nHTTP_STATUS:%{http_code}", "-X", $method, "-K", "-")
-        if ($jsonBody) { $args += @("--data-raw", $jsonBody) }
-        $args += $url
-        $out = ($cfgLines -join "`n") | & $CURL_EXE @args 2>&1
+        $curlArgs = @("-4", "--http1.1", "-sS", "-w", "`nHTTP_STATUS:%{http_code}", "-X", $method, "-K", "-")
+        if ($jsonBody) { $curlArgs += @("--data-raw", $jsonBody) }
+        $curlArgs += $url
+        $out = ($cfgLines -join "`n") | & $CURL_EXE @curlArgs 2>&1
         $txt = ($out | Out-String)
         $code = 0
         $body = $txt
@@ -1698,10 +1753,20 @@ try {
         return @{ Code = $code; Body = $body }
     }
 
-    # 2. Verify account login
-    $uResp = Invoke-EarnAppDashboardApi "GET" "user_data?appid=earnapp"
+    # 2. Verify account login (try appid=earnapp then appid=earnapp_dashboard)
+    $activeAppId = "earnapp"
+    $uResp = Invoke-EarnAppDashboardApi "GET" "user_data?appid=$activeAppId"
     if ($uResp.Code -ne 200) {
-        Write-Host "[!] Login akun EarnApp gagal (HTTP $($uResp.Code)). Pastikan oauth-refresh-token benar & belum expired." -ForegroundColor Red
+        $uResp2 = Invoke-EarnAppDashboardApi "GET" "user_data?appid=earnapp_dashboard"
+        if ($uResp2.Code -eq 200) {
+            $uResp = $uResp2
+            $activeAppId = "earnapp_dashboard"
+        }
+    }
+
+    if ($uResp.Code -ne 200) {
+        Write-Host "[!] Login akun EarnApp gagal (HTTP $($uResp.Code))." -ForegroundColor Red
+        Write-Host "    Pastikan paste FULL COOKIE (Cookie-Editor -> Export -> Header String) dari akun yang sedang login." -ForegroundColor Yellow
         if ($uResp.Body -and $uResp.Body.Length -lt 300) { Write-Host "    Detail: $($uResp.Body)" -ForegroundColor DarkGray }
         Write-Host "    Fallback link manual: https://earnapp.com/r/$Uuid" -ForegroundColor Cyan
         exit 1
@@ -1715,7 +1780,7 @@ try {
 
     # 3. Link device
     $linkBody = "{`"uuid`":`"$Uuid`"}"
-    $lResp = Invoke-EarnAppDashboardApi "POST" "link_device?appid=earnapp" $linkBody
+    $lResp = Invoke-EarnAppDashboardApi "POST" "link_device?appid=$activeAppId" $linkBody
     if ($lResp.Code -eq 200) {
         $okLinked = $true
         $msg = $lResp.Body
@@ -1738,7 +1803,7 @@ try {
     # 4. Optional auto-rename device on dashboard
     if ($DeviceName -and $DeviceName.Trim()) {
         $safeName = $DeviceName.Trim().Replace('\', '\\').Replace('"', '\"')
-        $rResp = Invoke-EarnAppDashboardApi "PUT" "edit_device/$Uuid`?appid=earnapp" "{`"name`":`"$safeName`"}"
+        $rResp = Invoke-EarnAppDashboardApi "PUT" "edit_device/$Uuid`?appid=$activeAppId" "{`"name`":`"$safeName`"}"
         if ($rResp.Code -eq 200) {
             Write-Host "[+] Nama device di dashboard diubah menjadi: $($DeviceName.Trim())" -ForegroundColor Green
         } else {
