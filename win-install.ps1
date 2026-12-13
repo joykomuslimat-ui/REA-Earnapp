@@ -56,6 +56,13 @@ foreach ($d in @($BASE, $BIN, $LOGS)) {
     New-Item -ItemType Directory -Force -Path $d | Out-Null
 }
 
+# Anti-Sleep & Anti-Hibernate (24/7 nonstop -- mencegah VM VMware masuk Suspended)
+powercfg.exe -change -standby-timeout-ac 0   2>$null | Out-Null
+powercfg.exe -change -hibernate-timeout-ac 0 2>$null | Out-Null
+powercfg.exe -change -monitor-timeout-ac 0   2>$null | Out-Null
+powercfg.exe -h off                          2>$null | Out-Null
+OK "Mode 24/7 aktif (Sleep, Hibernate, & Monitor timeout dinonaktifkan)."
+
 # ------------------------------------------------------------------------------
 # STEP 1 - Proxy input & optional EarnApp auto-link token (memory-only)
 # ------------------------------------------------------------------------------
