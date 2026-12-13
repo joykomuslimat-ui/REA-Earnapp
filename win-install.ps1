@@ -1316,7 +1316,7 @@ Write-Host ""
     Set-Content "C:\Windows\System32\proxy-change.bat" -Encoding ASCII
 
 $statusScript = @'
-﻿# EarnApp Tunnel & Official Windows Bandwidth Status
+# EarnApp Tunnel & Official Windows Bandwidth Status
 $BASE_DIR  = "C:\ProgramData\EarnAppTunnel"
 $CFG_FILE  = "$BASE_DIR\proxy.conf"
 $UUID_FILE = "$BASE_DIR\uuid.txt"
