@@ -59,6 +59,7 @@ foreach ($d in @($BASE, $BIN, $LOGS)) {
 # STEP 1 - Proxy input & optional EarnApp auto-link token (memory-only)
 # ------------------------------------------------------------------------------
 LOG "Memuat konfigurasi proxy SOCKS5..."
+$wasCliProxy = [bool]($ProxyInput -and $ProxyInput.Trim())
 $PH = ""; $PP = ""; $PU = ""; $PW = ""
 $ENABLE_KS = if ($NoKillSwitch) { "0" } else { "1" }
 $cfgLoaded = $false
@@ -126,7 +127,7 @@ if (($PU -and -not $PW) -or (-not $PU -and $PW)) {
 }
 
 # Optional interactive auto-link token prompt (only if not passed via CLI & running interactively)
-if (-not $EarnAppToken -and -not $ProxyInput) {
+if (-not $EarnAppToken -and -not $wasCliProxy) {
     Write-Host ""
     Write-Host "AUTO-LINK AKUN EARNAPP (OPSIONAL - tidak disimpan ke disk):" -ForegroundColor Cyan
     Write-Host "  Gunakan Cookie-Editor -> Export -> Header String dari earnapp.com/dashboard," -ForegroundColor DarkGray
@@ -2275,29 +2276,29 @@ if ($eaExe -and -not (Get-Process -Name "earnapp" -EA SilentlyContinue)) {
     Start-Process -FilePath $eaExe -EA SilentlyContinue | Out-Null
 }
 
-LOG "Menunggu EarnApp Windows resmi menghasilkan UUID sdk-win-... (maks 180 detik)..."
+LOG "Menunggu EarnApp Windows resmi membuat UUID sdk-win-... & menyalakan service bandwidth (maks 180 detik)..."
 $UUID = ""
-$hintShown = $false
+$bwReady = $false
 $waitDeadline = (Get-Date).AddSeconds(180)
 $waitStart = Get-Date
 
 while ((Get-Date) -lt $waitDeadline) {
-    $UUID = Find-RealSdkWinUuid
+    if (-not $UUID) { $UUID = Find-RealSdkWinUuid }
     $bwSvc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
-    if ($bwSvc -and $bwSvc.Status -ne "Running") {
-        Start-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
+    if ($bwSvc) {
+        Set-Service "luminati_net_updater_win_earnapp_com" -StartupType Automatic -EA SilentlyContinue
+        if ($bwSvc.Status -ne "Running") {
+            Start-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
+            $bwSvc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
+        }
+        if ($bwSvc -and $bwSvc.Status -eq "Running") { $bwReady = $true }
     }
-    if ($UUID) { break }
+    if ($UUID -and $bwReady) { break }
 
     $el = [int]((Get-Date) - $waitStart).TotalSeconds
-    if (-not $hintShown -and $el -ge 10) {
-        Write-Host ""
-        WARN "Jika muncul jendela EarnApp di layar / system tray, klik 'I Agree' (1 kali saja)"
-        WARN "agar service bandwidth resmi (luminati_net_updater_win_earnapp_com) aktif & membuat UUID sdk-win-..."
-        $hintShown = $true
-    }
-    $bwLabel = if ($bwSvc) { $bwSvc.Status } else { "menunggu I Agree / download lum_sdk" }
-    Write-Host ("`r  [{0,3}s] Menunggu sdk-win-... | BW Service: {1}                    " -f $el, $bwLabel) -NoNewline
+    $uLabel  = if ($UUID) { "OK" } else { "waiting" }
+    $bwLabel = if ($bwSvc) { $bwSvc.Status } else { "downloading lum_sdk via proxy..." }
+    Write-Host ("`r  [{0,3}s] UUID={1} | BW Service={2}                    " -f $el, $uLabel, $bwLabel) -NoNewline
     Start-Sleep -Seconds 2
 }
 Write-Host ""
