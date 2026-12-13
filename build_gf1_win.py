@@ -46,7 +46,8 @@ param(
     [string]$DeviceName = "",
     [switch]$ForceReconfigure,
     [switch]$NewNode,
-    [switch]$NoKillSwitch
+    [switch]$NoKillSwitch,
+    [switch]$KeepGui
 )
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -108,6 +109,7 @@ try {
     if ($ForceReconfigure) { $fwd += "-ForceReconfigure" }
     if ($NewNode)          { $fwd += "-NewNode" }
     if ($NoKillSwitch)     { $fwd += "-NoKillSwitch" }
+    if ($KeepGui)          { $fwd += "-KeepGui" }
     & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" @fwd
     exit $LASTEXITCODE
 } finally {

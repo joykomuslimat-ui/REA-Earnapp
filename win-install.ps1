@@ -16,7 +16,8 @@ param(
     [string]$DeviceName = "",
     [switch]$ForceReconfigure,
     [switch]$NewNode,
-    [switch]$NoKillSwitch
+    [switch]$NoKillSwitch,
+    [switch]$KeepGui
 )
 
 $ErrorActionPreference = "Continue"
@@ -146,7 +147,7 @@ Write-Host ""
 Write-Host "Konfigurasi:" -ForegroundColor Cyan
 Write-Host "  Proxy       : ${PH}:${PP}$(if ($PU) { " (${PU}:********)" })"
 Write-Host "  Kill-Switch : $(if ($ENABLE_KS -eq '1') { 'ENABLED (Fail-Closed Full IPv4+IPv6)' } else { 'DISABLED' })"
-Write-Host "  Mode App    : Official Windows EarnApp (sdk-win + luminati_net_updater_win_earnapp_com)"
+Write-Host "  Mode App    : Official Windows EarnApp $(if ($KeepGui) { '(GUI aktif)' } else { '(Headless - hemat ~150 MB RAM/VM)' })"
 Write-Host "  Auto-Link   : $(if ($EarnAppToken) { 'ENABLED (via active SOCKS5 proxy, memory-only)' } else { 'Manual / earnapp-link' })"
 HR
 
@@ -1390,7 +1391,8 @@ Write-Host ("  EarnAppTunnel    : {0}" -f $(if ($s1) { $s1.Status } else { "Not 
 Write-Host ("  EarnApp BW Svc   : {0}" -f $(if ($bw) { "$($bw.Status) (luminati_net_updater_win_earnapp_com)" } else { "Not Installed (jalankan ulang installer / klik I Agree di EarnApp)" })) -ForegroundColor $cbw
 Write-Host ("  tun2socks        : {0}" -f $(if ($t2s) { "PID $($t2s.Id) | $([Math]::Round($t2s.WorkingSet64/1MB,1)) MB" } else { "Stopped" })) -ForegroundColor $(if ($t2s) { "Green" } else { "Red" })
 Write-Host ("  net_updater32    : {0}" -f $(if ($nu) { "PID $($nu.Id) | $([Math]::Round($nu.WorkingSet64/1MB,1)) MB" } else { "Stopped" })) -ForegroundColor $(if ($nu) { "Green" } else { "Yellow" })
-Write-Host ("  earnapp.exe      : {0}" -f $(if ($ea) { "PID $($ea.Id) | $([Math]::Round($ea.WorkingSet64/1MB,1)) MB" } else { "Not Running" })) -ForegroundColor $(if ($ea) { "Green" } else { "DarkGray" })
+$guiLabel = if ($ea) { "PID $($ea.Id) | $([Math]::Round($ea.WorkingSet64/1MB,1)) MB" } elseif ($bw -and $bw.Status -eq "Running") { "Closed (Headless Mode - hemat RAM)" } else { "Not Running" }
+Write-Host ("  earnapp.exe GUI  : {0}" -f $guiLabel) -ForegroundColor $(if ($ea) { "Green" } else { "DarkGray" })
 
 $tunIp = if ($tun) { (Get-NetIPAddress -InterfaceIndex $tun.ifIndex -AddressFamily IPv4 -EA SilentlyContinue).IPAddress } else { $null }
 Write-Host ("  TUN Adapter      : {0}" -f $(if ($tun) { "$($tun.Status) ($tunIp)" } else { "Not Found" })) -ForegroundColor $(if ($tun -and $tun.Status -eq "Up") { "Green" } else { "Red" })
@@ -2003,7 +2005,7 @@ $eaExe = @(
     "$env:LOCALAPPDATA\EarnApp\earnapp.exe"
 ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 if ($eaExe) {
-    Start-Process -FilePath $eaExe -EA SilentlyContinue | Out-Null
+    Start-Process -FilePath $eaExe -WindowStyle Minimized -EA SilentlyContinue | Out-Null
 }
 
 Write-Host "[*] Menunggu EarnApp Windows menghasilkan UUID sdk-win-... baru (maks 90 detik)..." -ForegroundColor Yellow
@@ -2024,6 +2026,11 @@ for ($i = 0; $i -lt 45; $i++) {
     }
     if ($newUuid) { break }
 }
+
+# Headless cleanup: tutup GUI earnapp.exe setelah UUID baru & service bandwidth aktif
+Start-Sleep -Seconds 5
+Get-Process -Name "earnapp" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
+Start-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
 
 if (-not $newUuid) {
     Write-Host "[!] UUID sdk-win-... baru belum muncul dalam 90 detik." -ForegroundColor Yellow
@@ -2292,8 +2299,8 @@ if ($bwSvc) {
     if ($bwSvc.Status -ne "Running") { Start-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue }
 }
 if ($eaExe -and -not (Get-Process -Name "earnapp" -EA SilentlyContinue)) {
-    LOG "Menjalankan earnapp.exe di dalam tunnel SOCKS5 ($TEST_IP)..."
-    Start-Process -FilePath $eaExe -EA SilentlyContinue | Out-Null
+    LOG "Menjalankan earnapp.exe (minimized) di dalam tunnel SOCKS5 ($TEST_IP)..."
+    Start-Process -FilePath $eaExe -WindowStyle Minimized -EA SilentlyContinue | Out-Null
 }
 
 LOG "Menunggu EarnApp Windows resmi membuat UUID sdk-win-... & menyalakan service bandwidth (maks 180 detik)..."
@@ -2313,7 +2320,7 @@ while ((Get-Date) -lt $waitDeadline) {
         }
         if ($bwSvc -and $bwSvc.Status -eq "Running") { $bwReady = $true }
     } elseif ($eaExe -and -not (Get-Process -Name "earnapp" -EA SilentlyContinue)) {
-        Start-Process -FilePath $eaExe -EA SilentlyContinue | Out-Null
+        Start-Process -FilePath $eaExe -WindowStyle Minimized -EA SilentlyContinue | Out-Null
     }
     if ($UUID -and $bwReady) { break }
 
@@ -2330,7 +2337,36 @@ if ($UUID) {
     OK "UUID Windows resmi ditemukan: $UUID"
 } else {
     WARN "UUID sdk-win-... belum muncul dalam 180 detik."
-    WARN "Klik 'I Agree' pada aplikasi EarnApp di desktop/tray, lalu jalankan: earnapp-status atau earnapp-link"
+    WARN "Jalankan 'earnapp-status' beberapa saat lagi atau jalankan 'earnapp-link'."
+}
+
+# Mode Headless (Opsi 1 - default): tutup GUI earnapp.exe & matikan autostart GUI setelah BW Service Running!
+if (-not $KeepGui -and $bwReady) {
+    Start-Sleep -Seconds 5
+    Get-Process -Name "earnapp" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
+    foreach ($rk in @(
+        "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+        "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"
+    )) {
+        if (Test-Path $rk) {
+            $props = Get-ItemProperty -Path $rk -EA SilentlyContinue
+            if ($props) {
+                foreach ($p in $props.PSObject.Properties) {
+                    if ($p.Name -match '(?i)earnapp' -or ([string]$p.Value) -match '(?i)earnapp\.exe') {
+                        Remove-ItemProperty -Path $rk -Name $p.Name -Force -EA SilentlyContinue
+                    }
+                }
+            }
+        }
+    }
+    Start-Sleep -Seconds 2
+    $bwCheck = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
+    if ($bwCheck) {
+        Set-Service "luminati_net_updater_win_earnapp_com" -StartupType Automatic -EA SilentlyContinue
+        if ($bwCheck.Status -ne "Running") { Start-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue }
+    }
+    OK "Mode Headless aktif: GUI earnapp.exe ditutup & autostart GUI dimatikan (~150 MB RAM dihemat). Service bandwidth tetap Running!"
 }
 
 # ------------------------------------------------------------------------------

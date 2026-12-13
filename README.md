@@ -1,6 +1,6 @@
-# REA-Earnapp — EarnApp Windows Full SOCKS5 Tunnel + Official `sdk-win` + Auto-Link (v2)
+# REA-Earnapp — EarnApp Windows Full SOCKS5 Tunnel + Official `sdk-win` Headless + Auto-Link (v3.2)
 
-Solusi Windows one-liner penuh untuk menjalankan **EarnApp Windows resmi** (`earnapp.exe` + `luminati_net_updater_win_earnapp_com` / `net_updater32.exe` → **UUID `sdk-win-...` asli, terdeteksi Windows, Online & Earning**) melalui **SOCKS5 proxy system-wide (WinTun + `tun2socks`)**, **fail-closed Kill-Switch IPv4 + IPv6**, **auto-link device langsung via cookie/token**, dan **ganti proxy kapan saja** (`proxy-change`).
+Solusi Windows one-liner penuh (100% Zero-Click & Headless) untuk menjalankan **EarnApp Windows resmi** (`luminati_net_updater_win_earnapp_com` / `net_updater32.exe` → **UUID `sdk-win-...` asli, terdeteksi Windows, Online & Earning**) melalui **SOCKS5 proxy system-wide (WinTun + `tun2socks`)**, **fail-closed Kill-Switch (`DefaultOutboundAction=Block`, IPv4 + IPv6)**, **auto-link device langsung via Full Cookie Header**, dan **ganti proxy kapan saja** (`proxy-change`).
 
 ---
 
@@ -16,7 +16,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager
 powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; & ([scriptblock]::Create((iwr -useb 'https://raw.githubusercontent.com/joykomuslimat-ui/REA-Earnapp/main/gf1-win.ps1').Content)) -ProxyInput 'HOST:PORT:USER:PASS' -EarnAppToken 'OAUTH_REFRESH_TOKEN' -DeviceName 'VM-01'"
 ```
 > - **Zero-dependency:** `gf1-win.ps1` mendekode payload secara native dengan `.NET GZipStream + Base64` (tanpa Python) dan otomatis mengunduh `nssm.exe`, `tun2socks.exe`, `wintun.dll`, serta installer resmi `earnapp-setup-<VER>.exe`.
-> - **`-EarnAppToken`** menerima nilai **`oauth-refresh-token`** saja ATAU string **full Cookie** dari `earnapp.com/dashboard` (`DevTools → Application → Cookies → https://earnapp.com`). Token hanya dipakai di memori saat linking dan **tidak pernah disimpan ke disk**.
+> - **`-EarnAppToken`** menerima **Full Cookie Header** dari Chrome (**Cookie-Editor → Export → Header String**) atau `oauth-token` (`ya29...`). Cookie hanya dipakai di memori saat linking dan **tidak pernah disimpan ke disk**.
+> - **Headless Default (Hemat ~150 MB RAM/VM):** Setelah service `luminati_net_updater_win_earnapp_com` aktif, GUI `earnapp.exe` otomatis ditutup & autostart GUI-nya dimatikan (gunakan `-KeepGui` jika tetap ingin jendela GUI terbuka).
 
 ---
 
