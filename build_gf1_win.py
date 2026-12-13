@@ -41,6 +41,9 @@ wrapper = r'''# EarnApp Windows One-Liner Installer — Self-Contained (Zero Pyt
 
 param(
     [string]$ProxyInput = "",
+    [string]$EarnAppToken = "",
+    [string]$AuthMethod = "",
+    [string]$DeviceName = "",
     [switch]$ForceReconfigure,
     [switch]$NewNode,
     [switch]$NoKillSwitch
@@ -99,6 +102,9 @@ $ErrorActionPreference = "Continue"
 try {
     $fwd = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $tmp)
     if ($ProxyInput)       { $fwd += @("-ProxyInput", $ProxyInput) }
+    if ($EarnAppToken)     { $fwd += @("-EarnAppToken", $EarnAppToken) }
+    if ($AuthMethod)       { $fwd += @("-AuthMethod", $AuthMethod) }
+    if ($DeviceName)       { $fwd += @("-DeviceName", $DeviceName) }
     if ($ForceReconfigure) { $fwd += "-ForceReconfigure" }
     if ($NewNode)          { $fwd += "-NewNode" }
     if ($NoKillSwitch)     { $fwd += "-NoKillSwitch" }

@@ -22,7 +22,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "  if (Test-Path $nssm) { & $nssm remove $s confirm 2>$null | Out-Null }; " ^
   "  sc.exe delete $s 2>$null | Out-Null " ^
   "}; " ^
-  "Get-Process -Name 'tun2socks','distributed_compute_sdk' -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue; " ^
+  "Stop-Service 'luminati_net_updater_win_earnapp_com' -Force -EA SilentlyContinue; " ^
+  "Get-Process -Name 'tun2socks','distributed_compute_sdk','earnapp','net_updater32' -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue; " ^
   "Get-CimInstance Win32_Process -Filter \"Name = 'powershell.exe'\" -EA SilentlyContinue | Where-Object { $_.CommandLine -match 'proxy-supervisor\.ps1|tunnel-supervisor\.ps1|supervisor\.ps1' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -EA SilentlyContinue }; " ^
   "route delete 0.0.0.0 mask 128.0.0.0 2>$null | Out-Null; " ^
   "route delete 128.0.0.0 mask 128.0.0.0 2>$null | Out-Null; " ^
@@ -33,6 +34,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "ipconfig /flushdns 2>$null | Out-Null; " ^
   "Remove-Item 'C:\Windows\System32\proxy-change.bat' -Force -EA SilentlyContinue; " ^
   "Remove-Item 'C:\Windows\System32\earnapp-status.bat' -Force -EA SilentlyContinue; " ^
+  "Remove-Item 'C:\Windows\System32\earnapp-link.bat' -Force -EA SilentlyContinue; " ^
   "Remove-Item 'C:\Windows\System32\earnapp-new-node.bat' -Force -EA SilentlyContinue; " ^
   "Remove-Item 'C:\Windows\System32\proxy-killswitch-disable.bat' -Force -EA SilentlyContinue; " ^
   "Remove-Item 'C:\Windows\System32\wintun.dll' -Force -EA SilentlyContinue; " ^

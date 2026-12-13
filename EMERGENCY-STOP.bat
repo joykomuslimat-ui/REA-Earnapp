@@ -21,6 +21,7 @@ echo.
 
 :: --- 1. Stop semua services ---
 echo [1/6] Menghentikan services...
+sc stop luminati_net_updater_win_earnapp_com >nul 2>&1
 sc stop EarnAppTunnel     >nul 2>&1
 sc stop EarnAppTun2Socks  >nul 2>&1
 sc stop EarnAppSDK        >nul 2>&1
@@ -32,6 +33,8 @@ echo     [OK] Services stopped.
 echo [2/6] Menghentikan tun2socks, SDK, dan supervisor...
 taskkill /F /IM tun2socks.exe               >nul 2>&1
 taskkill /F /IM distributed_compute_sdk.exe >nul 2>&1
+taskkill /F /IM earnapp.exe                 >nul 2>&1
+taskkill /F /IM net_updater32.exe           >nul 2>&1
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "Get-CimInstance Win32_Process -Filter \"Name = 'powershell.exe'\" -EA SilentlyContinue | Where-Object { $_.CommandLine -match 'proxy-supervisor\.ps1|tunnel-supervisor\.ps1|supervisor\.ps1|route-supervisor\.ps1' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -EA SilentlyContinue }"
 echo     [OK] Proses dihentikan (PowerShell lain tidak disentuh).

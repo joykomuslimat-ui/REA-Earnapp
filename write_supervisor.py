@@ -499,29 +499,44 @@ function Stop-Tun2Socks {
     $script:T2S_PROC = $null
 }
 
+function Get-EarnAppServices {
+    $names = @("luminati_net_updater_win_earnapp_com", "EarnAppSDK")
+    $list = @()
+    foreach ($n in $names) {
+        $s = Get-Service $n -EA SilentlyContinue
+        if ($s) { $list += $s }
+    }
+    return $list
+}
+
 function Stop-EarnAppSDK {
-    $svc = Get-Service "EarnAppSDK" -EA SilentlyContinue
-    if ($svc -and $svc.Status -ne "Stopped") {
-        Stop-Service "EarnAppSDK" -Force -EA SilentlyContinue
-        WL "[EARNAPP] EarnAppSDK dihentikan (tunnel belum aktif)."
+    foreach ($svc in (Get-EarnAppServices)) {
+        if ($svc.Status -ne "Stopped") {
+            Stop-Service $svc.Name -Force -EA SilentlyContinue
+            WL "[EARNAPP] $($svc.Name) dihentikan (tunnel belum aktif)."
+        }
     }
 }
 
 function Ensure-EarnAppSDK {
-    $svc = Get-Service "EarnAppSDK" -EA SilentlyContinue
-    if (-not $svc) { return }
-    if ($script:NEEDS_EA) {
-        if ($svc.Status -eq "Running") {
-            Restart-Service "EarnAppSDK" -Force -EA SilentlyContinue
-        } else {
-            Start-Service "EarnAppSDK" -EA SilentlyContinue
+    $svcs = Get-EarnAppServices
+    if ($svcs.Count -eq 0) { return }
+    $restartedAny = $false
+    foreach ($svc in $svcs) {
+        if ($script:NEEDS_EA) {
+            if ($svc.Status -eq "Running") {
+                Restart-Service $svc.Name -Force -EA SilentlyContinue
+            } else {
+                Start-Service $svc.Name -EA SilentlyContinue
+            }
+            $restartedAny = $true
+            WL "[EARNAPP] $($svc.Name) di-restart via tunnel."
+        } elseif ($svc.Status -ne "Running") {
+            Start-Service $svc.Name -EA SilentlyContinue
+            WL "[EARNAPP] $($svc.Name) dijalankan."
         }
-        $script:NEEDS_EA = $false
-        WL "[EARNAPP] EarnAppSDK di-restart via tunnel."
-    } elseif ($svc.Status -ne "Running") {
-        Start-Service "EarnAppSDK" -EA SilentlyContinue
-        WL "[EARNAPP] EarnAppSDK dijalankan."
     }
+    if ($restartedAny) { $script:NEEDS_EA = $false }
 }
 
 function Cleanup {
@@ -751,8 +766,12 @@ try {
 
             $eip = Check-Egress
             if ($eip -and (-not $EXPECTED_IP -or $eip -ne $EXPECTED_IP)) {
-                $sdkSt = (Get-Service "EarnAppSDK" -EA SilentlyContinue).Status
-                WL "[ONLINE] Tunnel aktif | Egress: $eip | SDK: $sdkSt"
+                $bwSvc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
+                $bwSt  = if ($bwSvc) { "BW:$($bwSvc.Status)" } else {
+                    $legSvc = Get-Service "EarnAppSDK" -EA SilentlyContinue
+                    if ($legSvc) { "SDK:$($legSvc.Status)" } else { "BW:NotInstalled" }
+                }
+                WL "[ONLINE] Tunnel aktif | Egress: $eip | $bwSt"
                 $eip | Set-Content $TARGET_IP_FILE -Encoding ASCII -EA SilentlyContinue
                 Remove-Item $DOWN_FLAG_FILE -Force -EA SilentlyContinue
                 $fail = 0

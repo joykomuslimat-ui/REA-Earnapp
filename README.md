@@ -1,43 +1,32 @@
-# REA-Earnapp — EarnApp Windows Full SOCKS5 Tunnel + Auto-Register SDK
+# REA-Earnapp — EarnApp Windows Full SOCKS5 Tunnel + Official `sdk-win` + Auto-Link (v2)
 
-Porting Windows lengkap (setara script Linux `gf1_decoded.sh`) untuk menjalankan **EarnApp Distributed Compute SDK** melalui koneksi **SOCKS5 proxy penuh (WinTun + `tun2socks`)**, **fail-closed Kill-Switch IPv4 + IPv6**, **auto-register node SDK baru via proxy**, dan **ganti proxy kapan saja** (`proxy-change`).
+Solusi Windows one-liner penuh untuk menjalankan **EarnApp Windows resmi** (`earnapp.exe` + `luminati_net_updater_win_earnapp_com` / `net_updater32.exe` → **UUID `sdk-win-...` asli, terdeteksi Windows, Online & Earning**) melalui **SOCKS5 proxy system-wide (WinTun + `tun2socks`)**, **fail-closed Kill-Switch IPv4 + IPv6**, **auto-link device langsung via cookie/token**, dan **ganti proxy kapan saja** (`proxy-change`).
 
 ---
 
 ## Cara Menjalankan (One-Liner di CMD — Run as Administrator)
 
-### 1. Jalankan Lokal (dari PC ini langsung — Tanpa Python)
-Buka **Command Prompt (Run as Administrator)**, lalu paste satu perintah ini:
-```cmd
-powershell -NoProfile -ExecutionPolicy Bypass -File "e:\Project\REA-Earnapp\gf1-win.ps1"
-```
-Ingin langsung membuat & mendaftarkan **SDK node UUID baru** dan meminta input proxy baru:
-```cmd
-powershell -NoProfile -ExecutionPolicy Bypass -File "e:\Project\REA-Earnapp\gf1-win.ps1" -ForceReconfigure -NewNode
-```
-
-### 2. Jalankan Remote One-Liner (di PC Windows / VPS / VMware mana saja setelah upload ke GitHub)
-
-**Mode Interaktif (diminta input proxy di layar):**
+### 1. Mode Interaktif (diminta input proxy & token/cookie opsional)
 ```cmd
 powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; iwr -useb 'https://raw.githubusercontent.com/joykomuslimat-ui/REA-Earnapp/main/gf1-win.ps1' | iex"
 ```
 
-**Mode Full Otomatis (langsung lempar proxy tanpa ketik lagi — cocok untuk multi-VM VMware):**
+### 2. Mode Full Otomatis + Auto-Link Akun (cocok untuk Multi-VM VMware)
 ```cmd
-powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; & ([scriptblock]::Create((iwr -useb 'https://raw.githubusercontent.com/joykomuslimat-ui/REA-Earnapp/main/gf1-win.ps1').Content)) -ProxyInput 'HOST:PORT:USER:PASS'"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; & ([scriptblock]::Create((iwr -useb 'https://raw.githubusercontent.com/joykomuslimat-ui/REA-Earnapp/main/gf1-win.ps1').Content)) -ProxyInput 'HOST:PORT:USER:PASS' -EarnAppToken 'OAUTH_REFRESH_TOKEN' -DeviceName 'VM-01'"
 ```
-> **Zero-dependency:** `gf1-win.ps1` mendekode payload secara native dengan `.NET GZipStream + Base64` (tidak butuh Python), otomatis mengunduh `nssm.exe`, `tun2socks.exe`, `wintun.dll`, serta otomatis mengunduh & mengekstrak `distributed_compute_sdk.exe` resmi dari BrightData jika belum ada di PC.
+> - **Zero-dependency:** `gf1-win.ps1` mendekode payload secara native dengan `.NET GZipStream + Base64` (tanpa Python) dan otomatis mengunduh `nssm.exe`, `tun2socks.exe`, `wintun.dll`, serta installer resmi `earnapp-setup-<VER>.exe`.
+> - **`-EarnAppToken`** menerima nilai **`oauth-refresh-token`** saja ATAU string **full Cookie** dari `earnapp.com/dashboard` (`DevTools → Application → Cookies → https://earnapp.com`). Token hanya dipakai di memori saat linking dan **tidak pernah disimpan ke disk**.
 
 ---
 
-## Alur Otomatis Saat One-Liner Dijalankan
-1. Meminta/memuat konfigurasi proxy SOCKS5 (`host:port`, `host:port:user:pass`, atau `socks5://user:pass@host:port`).
-2. Mengambil IP asli (baseline) & mendeteksi sesi RDP admin (agar VPS Windows tidak putus RDP).
-3. Menyiapkan seluruh binary (`nssm`, `tun2socks`, `wintun`, `distributed_compute_sdk.exe`) **sebelum** kill-switch diaktifkan.
-4. Mengaktifkan Windows Firewall **Fail-Closed Kill-Switch (IPv4 + IPv6)** & menjalankan service `EarnAppTunnel`.
-5. Memverifikasi tunnel SOCKS5 sampai **Egress IP terbukti berubah dari IP asli** (bila proxy mati, installer menunggu sambil memberi tahu untuk mengganti proxy via `proxy-change` di CMD Admin lain — tanpa membocorkan IP asli).
-6. Membuat UUID `sdk-node-XXXX`, mendaftarkan perangkat ke `https://client.earnapp.com/install_device` **melalui proxy tunnel**, lalu menyalakan `EarnAppSDK` dan menampilkan link klaim `https://earnapp.com/r/<UUID>`.
+## Alur Otomatis (v2)
+1. Memuat/meminta proxy SOCKS5 (`host:port`, `host:port:user:pass`, atau `socks5://user:pass@host:port`) dan opsional token/cookie EarnApp.
+2. Membersihkan service/UUID v1 lama (`EarnAppSDK` / `sdk-node-...`), mengambil IP direct asli, dan mendeteksi sesi RDP admin (otomatis di-whitelist).
+3. Mengunduh `nssm`, `tun2socks`, `wintun`, dan installer resmi `earnapp-setup-<VER>.exe` **sebelum** kill-switch diaktifkan.
+4. Mengaktifkan Windows Firewall **Fail-Closed Kill-Switch (IPv4 + IPv6)** & menyalakan `EarnAppTunnel`, lalu memverifikasi **`Egress IP != Direct IP`**.
+5. Menginstall & menjalankan **EarnApp Windows resmi** (`earnapp.exe` + service `luminati_net_updater_win_earnapp_com`) **di dalam tunnel SOCKS5**, lalu membaca UUID **`sdk-win-<32hex>` asli** dari `net_updater32.exe.jscid`.
+6. Jika token/cookie diberikan, langsung memanggil `rotate_xsrf` + `POST /dashboard/api/link_device` (+ opsional `PUT /edit_device/<uuid>`) **100% melalui tunnel proxy**.
 
 ---
 
@@ -45,27 +34,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager
 
 | Perintah | Fungsi |
 |---|---|
-| `proxy-change` | Ganti proxy SOCKS5 kapan saja jika proxy habis/mati (live reload + verifikasi realtime, kill-switch tetap fail-closed). Bisa juga `proxy-change "host:port:user:pass"`. |
-| `earnapp-status` | Cek status service `EarnAppTunnel` & `EarnAppSDK`, adapter `EarnAppTun0`, kill-switch, Egress IP live, UUID, dan log terbaru. |
-| `earnapp-new-node` | Buat & daftarkan UUID `sdk-node-...` baru via proxy aktif lalu restart `EarnAppSDK`. |
-| `proxy-killswitch-disable` | Darurat: nonaktifkan kill-switch (konfirmasi `YES`) agar koneksi direct internet aktif kembali. |
-| `EMERGENCY-STOP.bat` | Klik kanan → Run as Administrator untuk menghentikan seluruh tunnel/SDK, menghapus firewall kill-switch, menghapus TUN routes, dan memulihkan DNS (tanpa mematikan proses PowerShell lain). |
+| `proxy-change` | Ganti proxy SOCKS5 kapan saja (live reload + restart service EarnApp agar langsung reconnect ke IP baru, kill-switch tetap fail-closed). |
+| `earnapp-status` | Cek status `EarnAppTunnel`, `luminati_net_updater_win_earnapp_com`, `tun2socks`, `net_updater32`, `EarnAppTun0`, Kill-Switch, Egress IP live, & UUID `sdk-win-...`. |
+| `earnapp-link` | Auto-link device `sdk-win-...` ke akun EarnApp lewat proxy aktif memakai `oauth-refresh-token` atau Cookie (opsional `-DeviceName "VM-01"`). |
+| `earnapp-new-node` | Reset `*jscid*` & buat UUID `sdk-win-...` baru lewat proxy aktif (opsional `-Token "..." -DeviceName "VM-01"`). |
+| `proxy-killswitch-disable` | Darurat: hentikan EarnApp & nonaktifkan kill-switch (konfirmasi `YES`) agar koneksi direct aktif kembali. |
+| `EMERGENCY-STOP.bat` | Klik kanan → Run as Administrator untuk menghentikan seluruh tunnel & EarnApp, menghapus kill-switch/TUN routes, dan memulihkan DNS. |
 
 ---
 
 ## Rebuild One-Liner Setelah Edit
-Jika mengedit `write_supervisor.py` atau `win-install.ps1`:
 ```cmd
 python write_supervisor.py
 python build_payload.py --verify
-```
-
-## LiteEarnApp Dashboard
-Dashboard desktop ringan di `LiteEarnApp\`:
-```cmd
-python LiteEarnApp\app.py
-```
-Build standalone `.exe`:
-```cmd
-python LiteEarnApp\build.py
 ```

@@ -1,15 +1,19 @@
 #Requires -RunAsAdministrator
 # ==============================================================================
-#  EarnApp + SOCKS5 Proxy Tunnel Installer for Windows
-#  Full Windows equivalent of gf1_decoded.sh (Linux)
+#  EarnApp Windows Full SOCKS5 Tunnel + Official Windows Bandwidth Engine (v2)
 #  - Full SOCKS5 TUN tunnel (tun2socks + WinTun)
 #  - Fail-closed Windows Firewall Kill-Switch (IPv4 + IPv6, RDP/LAN safe)
-#  - Auto-download EarnApp SDK (works on fresh Windows PC / VPS)
-#  - Auto-register new EarnApp SDK node THROUGH verified proxy tunnel
+#  - Official Windows EarnApp (earnapp.exe + luminati_net_updater_win_earnapp_com)
+#    -> Genuine sdk-win-... UUID, Online & Earning as Windows!
+#  - Optional Auto-Link directly to EarnApp account via oauth-refresh-token / Cookie
+#    (100% via active SOCKS5 proxy, token never saved to disk)
 #  - Live proxy switching anytime via: proxy-change
 # ==============================================================================
 param(
     [string]$ProxyInput = "",
+    [string]$EarnAppToken = "",
+    [string]$AuthMethod = "",
+    [string]$DeviceName = "",
     [switch]$ForceReconfigure,
     [switch]$NewNode,
     [switch]$NoKillSwitch
@@ -27,33 +31,32 @@ function HR       { Write-Host ("=" * 62) -ForegroundColor Cyan }
 
 try { if ($Host.UI -and $Host.UI.RawUI) { Clear-Host } } catch {}
 HR
-Write-Host "  EARNAPP + FULL SOCKS5 PROXY INSTALLER FOR WINDOWS" -ForegroundColor Cyan
-Write-Host "  Auto-Reconnect | Fail-Closed Kill-Switch | Auto-Register SDK" -ForegroundColor DarkGray
+Write-Host "  EARNAPP WINDOWS + FULL SOCKS5 PROXY INSTALLER (v2)" -ForegroundColor Cyan
+Write-Host "  Official sdk-win | Fail-Closed Kill-Switch | Auto-Link API" -ForegroundColor DarkGray
 HR
 Write-Host ""
 
-$BASE     = "C:\ProgramData\EarnAppTunnel"
-$BIN      = "$BASE\bin"
-$LOGS     = "$BASE\logs"
-$SDATA    = "$env:LOCALAPPDATA\EarnApp\data"
-$CFG_FILE = "$BASE\proxy.conf"
-$UUID_F   = "$BASE\uuid.txt"
-$NSSM     = "$BIN\nssm.exe"
-$T2S      = "$BIN\tun2socks.exe"
-$WINTUN   = "$BIN\wintun.dll"
-$SDK      = "$BASE\distributed_compute_sdk.exe"
-$PS_EXE   = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-$TUN_NAME = "EarnAppTun0"
-$FW_GROUP = "EarnAppKillSwitch"
+$BASE      = "C:\ProgramData\EarnAppTunnel"
+$BIN       = "$BASE\bin"
+$LOGS      = "$BASE\logs"
+$CFG_FILE  = "$BASE\proxy.conf"
+$UUID_F    = "$BASE\uuid.txt"
+$NSSM      = "$BIN\nssm.exe"
+$T2S       = "$BIN\tun2socks.exe"
+$WINTUN    = "$BIN\wintun.dll"
+$SETUP_EXE = "$BIN\earnapp-setup.exe"
+$PS_EXE    = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+$TUN_NAME  = "EarnAppTun0"
+$FW_GROUP  = "EarnAppKillSwitch"
 
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
-foreach ($d in @($BASE, $BIN, $LOGS, $SDATA)) {
+foreach ($d in @($BASE, $BIN, $LOGS)) {
     New-Item -ItemType Directory -Force -Path $d | Out-Null
 }
 
 # ------------------------------------------------------------------------------
-# STEP 1 - Proxy input / load saved config
+# STEP 1 - Proxy input & optional EarnApp auto-link token (memory-only)
 # ------------------------------------------------------------------------------
 LOG "Memuat konfigurasi proxy SOCKS5..."
 $PH = ""; $PP = ""; $PU = ""; $PW = ""
@@ -122,27 +125,52 @@ if (($PU -and -not $PW) -or (-not $PU -and $PW)) {
     ERR "Username dan password harus diisi berpasangan."
 }
 
+# Optional interactive auto-link token prompt (only if not passed via CLI & running interactively)
+if (-not $EarnAppToken -and -not $ProxyInput) {
+    Write-Host ""
+    Write-Host "AUTO-LINK AKUN EARNAPP (OPSIONAL - tidak disimpan ke disk):" -ForegroundColor Cyan
+    Write-Host "  Paste 'oauth-refresh-token' atau full Cookie dari earnapp.com/dashboard," -ForegroundColor DarkGray
+    Write-Host "  atau langsung tekan Enter untuk skip (bisa link nanti via 'earnapp-link')." -ForegroundColor DarkGray
+    $tokIn = Read-Host "EarnApp Token / Cookie [Enter = skip]"
+    if ($tokIn -and $tokIn.Trim()) {
+        $EarnAppToken = $tokIn.Trim()
+        if (-not $DeviceName) {
+            $dnIn = Read-Host "Nama device di dashboard (opsional, Enter = default)"
+            if ($dnIn -and $dnIn.Trim()) { $DeviceName = $dnIn.Trim() }
+        }
+    }
+}
+
 Write-Host ""
-Write-Host "Konfigurasi proxy:" -ForegroundColor Cyan
-Write-Host "  Host        : $PH"
-Write-Host "  Port        : $PP"
-if ($PU) { Write-Host "  Auth        : ${PU}:********" }
+Write-Host "Konfigurasi:" -ForegroundColor Cyan
+Write-Host "  Proxy       : ${PH}:${PP}$(if ($PU) { " (${PU}:********)" })"
 Write-Host "  Kill-Switch : $(if ($ENABLE_KS -eq '1') { 'ENABLED (Fail-Closed Full IPv4+IPv6)' } else { 'DISABLED' })"
+Write-Host "  Mode App    : Official Windows EarnApp (sdk-win + luminati_net_updater_win_earnapp_com)"
+Write-Host "  Auto-Link   : $(if ($EarnAppToken) { 'ENABLED (via active SOCKS5 proxy, memory-only)' } else { 'Manual / earnapp-link' })"
 HR
 
 # ------------------------------------------------------------------------------
-# STEP 2 - Stop tunnel lama & ambil IP asli (baseline) + RDP admin IP
+# STEP 2 - Stop tunnel/services lama & ambil IP asli (baseline) + RDP admin IP
 # ------------------------------------------------------------------------------
-LOG "Menghentikan tunnel lama sementara agar baseline IP & download lancar..."
-foreach ($s in @("EarnAppTunnel", "EarnAppTun2Socks", "EarnAppSDK", "EarnAppSupervisor")) {
+LOG "Menghentikan tunnel & service lama sementara agar baseline IP & download lancar..."
+foreach ($s in @("EarnAppTunnel", "EarnAppTun2Socks", "EarnAppSDK", "EarnAppSupervisor", "luminati_net_updater_win_earnapp_com")) {
     Stop-Service $s -Force -EA SilentlyContinue
 }
-Get-Process -Name "tun2socks", "distributed_compute_sdk" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
+Get-Process -Name "tun2socks", "distributed_compute_sdk", "earnapp", "net_updater32" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
 Remove-NetFirewallRule -Group $FW_GROUP -EA SilentlyContinue | Out-Null
 Get-NetFirewallRule -EA SilentlyContinue | Where-Object { $_.DisplayName -match 'EarnApp' } | Remove-NetFirewallRule -EA SilentlyContinue | Out-Null
 route delete 0.0.0.0   mask 128.0.0.0 2>$null | Out-Null
 route delete 128.0.0.0 mask 128.0.0.0 2>$null | Out-Null
 Start-Sleep -Seconds 2
+
+# Hapus uuid.txt lama jika masih format Linux (sdk-node-...)
+if (Test-Path $UUID_F) {
+    $oldU = (Get-Content $UUID_F -EA SilentlyContinue | Out-String).Trim()
+    if ($oldU -match '^sdk-node-') {
+        Remove-Item $UUID_F -Force -EA SilentlyContinue
+        WARN "UUID lama format Linux ($oldU) dibersihkan -> akan diganti sdk-win-... asli Windows."
+    }
+}
 
 # Detect active RDP client IP (if running on Windows VPS over RDP)
 $RDP_ADMIN_IP = ""
@@ -181,12 +209,12 @@ if ($ORIGINAL_IP -notmatch '^\d{1,3}(\.\d{1,3}){3}$') {
 OK "IP asli (direct): $ORIGINAL_IP"
 
 # ------------------------------------------------------------------------------
-# STEP 3 - Siapkan binaries (NSSM, tun2socks, wintun, EarnApp SDK)
+# STEP 3 - Siapkan binaries (NSSM, tun2socks, wintun, official earnapp-setup.exe)
 # ------------------------------------------------------------------------------
 LOG "Memeriksa & menyiapkan binaries (direct sebelum kill-switch)..."
 
 function Download-FileSafe([string]$url, [string]$dest, [string]$name) {
-    if (Test-Path $dest) { OK "$name sudah ada di cache."; return }
+    if ((Test-Path $dest) -and (Get-Item $dest).Length -gt 1024) { OK "$name sudah ada di cache."; return }
     LOG "Downloading $name ..."
     try {
         if (Test-Path $curlExe) {
@@ -274,7 +302,7 @@ if (-not (Test-Path $WINTUN)) {
     OK "wintun sudah ada."
 }
 
-# 3.4 Deteksi versi EarnApp Windows terbaru (untuk registrasi API & auto-download SDK)
+# 3.4 Official EarnApp Windows installer (earnapp-setup-<VER>.exe)
 $WIN_VER = "1.764.57"
 try {
     $dlJson = Invoke-RestMethod -Uri "https://earnapp.com/dashboard/api/downloads" -TimeoutSec 10 -EA SilentlyContinue
@@ -282,68 +310,25 @@ try {
         $WIN_VER = [string]$dlJson.win.version
     }
 } catch {}
-OK "Versi EarnApp Windows: $WIN_VER"
+OK "Versi resmi EarnApp Windows: $WIN_VER"
 
-# 3.5 EarnApp SDK (pakai lokal jika ada, atau auto-download + extract dari CDN resmi BrightData)
-$sdkCandidate = @(
-    "$scriptDir\extracted\distributed_compute_sdk.exe",
-    "$scriptDir\EarnApp-Service\distributed_compute_sdk.exe",
-    "e:\Project\REA-Earnapp\extracted\distributed_compute_sdk.exe",
-    $SDK
-) | Where-Object { Test-Path $_ } | Select-Object -First 1
-
-if ($sdkCandidate -and $sdkCandidate -ne $SDK) {
-    Copy-Item $sdkCandidate $SDK -Force
-    OK "SDK disalin dari lokal: $([Math]::Round((Get-Item $SDK).Length / 1MB, 1)) MB"
-} elseif (Test-Path $SDK) {
-    OK "SDK sudah ada: $([Math]::Round((Get-Item $SDK).Length / 1MB, 1)) MB"
-} else {
-    LOG "SDK tidak ditemukan lokal -- mengunduh EarnApp Windows installer resmi ($WIN_VER)..."
-    $setupExe = "$env:TEMP\earnapp-setup-$WIN_VER.exe"
+if (-not ((Test-Path $SETUP_EXE) -and (Get-Item $SETUP_EXE).Length -gt 5000000)) {
     $downloadedSetup = $false
     foreach ($verTry in @($WIN_VER, "1.764.57", "1.761.692")) {
         try {
             $urlTry = "https://brightdata.com/static/earnapp-setup-$verTry.exe"
-            Download-FileSafe $urlTry $setupExe "earnapp-setup-$verTry.exe"
-            if ((Test-Path $setupExe) -and (Get-Item $setupExe).Length -gt 5000000) {
+            Download-FileSafe $urlTry $SETUP_EXE "earnapp-setup-$verTry.exe"
+            if ((Test-Path $SETUP_EXE) -and (Get-Item $SETUP_EXE).Length -gt 5000000) {
                 $WIN_VER = $verTry
                 $downloadedSetup = $true
                 break
             }
-            Remove-Item $setupExe -Force -EA SilentlyContinue
+            Remove-Item $SETUP_EXE -Force -EA SilentlyContinue
         } catch {}
     }
-    if (-not $downloadedSetup) { ERR "Gagal mengunduh EarnApp installer resmi dari BrightData CDN." }
-
-    # Cari 7z.exe lokal atau siapkan 7z portable di TEMP untuk extract NSIS
-    $sevenZ = @(
-        "C:\Program Files\7-Zip\7z.exe",
-        "C:\Program Files (x86)\7-Zip\7z.exe"
-    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
-
-    $temp7zDir = "$env:TEMP\ea_7z_portable"
-    if (-not $sevenZ) {
-        LOG "Menyiapkan 7-Zip portable untuk mengekstrak distributed_compute_sdk.exe..."
-        New-Item -ItemType Directory -Force -Path $temp7zDir | Out-Null
-        $sevenZr = "$temp7zDir\7zr.exe"
-        $sevenZPkg = "$temp7zDir\7z2301-x64.exe"
-        Download-FileSafe "https://www.7-zip.org/a/7zr.exe" $sevenZr "7zr.exe"
-        Download-FileSafe "https://www.7-zip.org/a/7z2301-x64.exe" $sevenZPkg "7z2301-x64.exe"
-        & $sevenZr x $sevenZPkg "-o$temp7zDir" 7z.exe 7z.dll -y 2>&1 | Out-Null
-        $sevenZ = "$temp7zDir\7z.exe"
-    }
-    if (-not (Test-Path $sevenZ)) { ERR "7z.exe tidak tersedia untuk ekstraksi SDK." }
-
-    $exDir = "$env:TEMP\ea_sdk_extract"
-    Remove-Item $exDir -Recurse -Force -EA SilentlyContinue
-    New-Item -ItemType Directory -Force -Path $exDir | Out-Null
-    LOG "Mengekstrak distributed_compute_sdk.exe dari installer..."
-    & $sevenZ x $setupExe "-o$exDir" distributed_compute_sdk.exe -y 2>&1 | Out-Null
-    $extractedSdk = Get-ChildItem $exDir -Recurse -Filter "distributed_compute_sdk.exe" | Select-Object -First 1
-    if (-not $extractedSdk) { ERR "distributed_compute_sdk.exe tidak ditemukan di dalam installer." }
-    Copy-Item $extractedSdk.FullName $SDK -Force
-    Remove-Item $exDir, $setupExe, $temp7zDir -Recurse -Force -EA SilentlyContinue
-    OK "SDK berhasil diekstrak: $([Math]::Round((Get-Item $SDK).Length / 1MB, 1)) MB"
+    if (-not $downloadedSetup) { ERR "Gagal mengunduh EarnApp Windows installer resmi dari BrightData CDN." }
+} else {
+    OK "earnapp-setup.exe sudah ada di cache ($([Math]::Round((Get-Item $SETUP_EXE).Length / 1MB, 1)) MB)."
 }
 
 # ------------------------------------------------------------------------------
@@ -861,29 +846,44 @@ function Stop-Tun2Socks {
     $script:T2S_PROC = $null
 }
 
+function Get-EarnAppServices {
+    $names = @("luminati_net_updater_win_earnapp_com", "EarnAppSDK")
+    $list = @()
+    foreach ($n in $names) {
+        $s = Get-Service $n -EA SilentlyContinue
+        if ($s) { $list += $s }
+    }
+    return $list
+}
+
 function Stop-EarnAppSDK {
-    $svc = Get-Service "EarnAppSDK" -EA SilentlyContinue
-    if ($svc -and $svc.Status -ne "Stopped") {
-        Stop-Service "EarnAppSDK" -Force -EA SilentlyContinue
-        WL "[EARNAPP] EarnAppSDK dihentikan (tunnel belum aktif)."
+    foreach ($svc in (Get-EarnAppServices)) {
+        if ($svc.Status -ne "Stopped") {
+            Stop-Service $svc.Name -Force -EA SilentlyContinue
+            WL "[EARNAPP] $($svc.Name) dihentikan (tunnel belum aktif)."
+        }
     }
 }
 
 function Ensure-EarnAppSDK {
-    $svc = Get-Service "EarnAppSDK" -EA SilentlyContinue
-    if (-not $svc) { return }
-    if ($script:NEEDS_EA) {
-        if ($svc.Status -eq "Running") {
-            Restart-Service "EarnAppSDK" -Force -EA SilentlyContinue
-        } else {
-            Start-Service "EarnAppSDK" -EA SilentlyContinue
+    $svcs = Get-EarnAppServices
+    if ($svcs.Count -eq 0) { return }
+    $restartedAny = $false
+    foreach ($svc in $svcs) {
+        if ($script:NEEDS_EA) {
+            if ($svc.Status -eq "Running") {
+                Restart-Service $svc.Name -Force -EA SilentlyContinue
+            } else {
+                Start-Service $svc.Name -EA SilentlyContinue
+            }
+            $restartedAny = $true
+            WL "[EARNAPP] $($svc.Name) di-restart via tunnel."
+        } elseif ($svc.Status -ne "Running") {
+            Start-Service $svc.Name -EA SilentlyContinue
+            WL "[EARNAPP] $($svc.Name) dijalankan."
         }
-        $script:NEEDS_EA = $false
-        WL "[EARNAPP] EarnAppSDK di-restart via tunnel."
-    } elseif ($svc.Status -ne "Running") {
-        Start-Service "EarnAppSDK" -EA SilentlyContinue
-        WL "[EARNAPP] EarnAppSDK dijalankan."
     }
+    if ($restartedAny) { $script:NEEDS_EA = $false }
 }
 
 function Cleanup {
@@ -1113,8 +1113,12 @@ try {
 
             $eip = Check-Egress
             if ($eip -and (-not $EXPECTED_IP -or $eip -ne $EXPECTED_IP)) {
-                $sdkSt = (Get-Service "EarnAppSDK" -EA SilentlyContinue).Status
-                WL "[ONLINE] Tunnel aktif | Egress: $eip | SDK: $sdkSt"
+                $bwSvc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
+                $bwSt  = if ($bwSvc) { "BW:$($bwSvc.Status)" } else {
+                    $legSvc = Get-Service "EarnAppSDK" -EA SilentlyContinue
+                    if ($legSvc) { "SDK:$($legSvc.Status)" } else { "BW:NotInstalled" }
+                }
+                WL "[ONLINE] Tunnel aktif | Egress: $eip | $bwSt"
                 $eip | Set-Content $TARGET_IP_FILE -Encoding ASCII -EA SilentlyContinue
                 Remove-Item $DOWN_FLAG_FILE -Force -EA SilentlyContinue
                 $fail = 0
@@ -1148,7 +1152,6 @@ try {
     Cleanup
 }
 '@
-
 [System.IO.File]::WriteAllText("$BASE\proxy-supervisor.ps1", ($supervisorScript -replace "`r`n", "`n"), $utf8NoBom)
 
 $proxyChangeScript = @'
@@ -1301,115 +1304,407 @@ if ($verifiedIp) {
 Write-Host "    Live log: Get-Content `"$LOG_DIR\supervisor.log`" -Tail 20 -Wait" -ForegroundColor DarkGray
 Write-Host ""
 '@
-
 [System.IO.File]::WriteAllText("$BASE\proxy-change.ps1", ($proxyChangeScript -replace "`r`n", "`n"), $utf8NoBom)
 "@echo off`r`npowershell -NoProfile -ExecutionPolicy Bypass -File `"$BASE\proxy-change.ps1`" %*`r`n" |
     Set-Content "C:\Windows\System32\proxy-change.bat" -Encoding ASCII
 
 $statusScript = @'
-$BASE        = "C:\ProgramData\EarnAppTunnel"
-$CONFIG_PATH = "$BASE\proxy.conf"
-$LOG_DIR     = "$BASE\logs"
-$TUN_NAME    = "EarnAppTun0"
+﻿# EarnApp Tunnel & Official Windows Bandwidth Status
+$BASE_DIR  = "C:\ProgramData\EarnAppTunnel"
+$CFG_FILE  = "$BASE_DIR\proxy.conf"
+$UUID_FILE = "$BASE_DIR\uuid.txt"
+$LOG_FILE  = "$BASE_DIR\logs\supervisor.log"
+$TUN_NAME  = "EarnAppTun0"
+$FW_GROUP  = "EarnAppKillSwitch"
 
-$cfg = @{}
-if (Test-Path $CONFIG_PATH) {
-    Get-Content -Path $CONFIG_PATH -Encoding UTF8 -EA SilentlyContinue | ForEach-Object {
-        $line = $_.TrimStart([char]0xFEFF).TrimEnd("`r")
-        if ($line -match '^(\w+)=(.*)$') { $cfg[$Matches[1]] = $Matches[2] }
+function Find-RealEarnAppUuid {
+    $searchDirs = @(
+        "C:\Program Files (x86)\EarnApp",
+        "C:\Program Files\EarnApp",
+        "C:\ProgramData\EarnApp",
+        "$env:APPDATA\EarnApp",
+        "$env:LOCALAPPDATA\EarnApp",
+        "C:\Windows\System32\config\systemprofile\AppData\Local\EarnApp",
+        "C:\Windows\SysWOW64\config\systemprofile\AppData\Local\EarnApp"
+    )
+    foreach ($d in $searchDirs) {
+        if (Test-Path $d) {
+            $jf = Get-ChildItem -Path $d -Recurse -File -Filter "*jscid*" -EA SilentlyContinue | Select-Object -First 3
+            foreach ($f in $jf) {
+                $txt = Get-Content -Path $f.FullName -Raw -EA SilentlyContinue
+                if ($txt -match '(sdk-win-[0-9a-fA-F]{32})') { return $Matches[1].ToLower() }
+            }
+        }
+    }
+    foreach ($rk in @("HKLM:\SOFTWARE\EarnApp", "HKLM:\SOFTWARE\WOW6432Node\EarnApp", "HKCU:\SOFTWARE\EarnApp")) {
+        if (Test-Path $rk) {
+            $props = Get-ItemProperty -Path $rk -EA SilentlyContinue
+            if ($props) {
+                foreach ($p in $props.PSObject.Properties) {
+                    if ($p.Value -and ([string]$p.Value) -match '(sdk-win-[0-9a-fA-F]{32})') {
+                        return $Matches[1].ToLower()
+                    }
+                }
+            }
+        }
+    }
+    if (Test-Path $UUID_FILE) {
+        $u = (Get-Content $UUID_FILE -EA SilentlyContinue | Out-String).Trim()
+        if ($u) { return $u }
+    }
+    return ""
+}
+
+Write-Host ""
+Write-Host "==============================================================" -ForegroundColor Cyan
+Write-Host " EARNAPP WINDOWS TUNNEL STATUS" -ForegroundColor Cyan
+Write-Host "==============================================================" -ForegroundColor Cyan
+
+$s1  = Get-Service "EarnAppTunnel" -EA SilentlyContinue
+$bw  = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
+$t2s = Get-Process -Name "tun2socks" -EA SilentlyContinue | Select-Object -First 1
+$nu  = Get-Process -Name "net_updater32" -EA SilentlyContinue | Select-Object -First 1
+$ea  = Get-Process -Name "earnapp" -EA SilentlyContinue | Select-Object -First 1
+$tun = Get-NetAdapter -Name $TUN_NAME -EA SilentlyContinue
+$ks  = @(Get-NetFirewallRule -Group $FW_GROUP -EA SilentlyContinue)
+
+$c1  = if ($s1 -and $s1.Status -eq "Running") { "Green" } else { "Red" }
+$cbw = if ($bw -and $bw.Status -eq "Running") { "Green" } else { "Red" }
+Write-Host ("  EarnAppTunnel    : {0}" -f $(if ($s1) { $s1.Status } else { "Not Installed" })) -ForegroundColor $c1
+Write-Host ("  EarnApp BW Svc   : {0}" -f $(if ($bw) { "$($bw.Status) (luminati_net_updater_win_earnapp_com)" } else { "Not Installed (jalankan ulang installer / klik I Agree di EarnApp)" })) -ForegroundColor $cbw
+Write-Host ("  tun2socks        : {0}" -f $(if ($t2s) { "PID $($t2s.Id) | $([Math]::Round($t2s.WorkingSet64/1MB,1)) MB" } else { "Stopped" })) -ForegroundColor $(if ($t2s) { "Green" } else { "Red" })
+Write-Host ("  net_updater32    : {0}" -f $(if ($nu) { "PID $($nu.Id) | $([Math]::Round($nu.WorkingSet64/1MB,1)) MB" } else { "Stopped" })) -ForegroundColor $(if ($nu) { "Green" } else { "Yellow" })
+Write-Host ("  earnapp.exe      : {0}" -f $(if ($ea) { "PID $($ea.Id) | $([Math]::Round($ea.WorkingSet64/1MB,1)) MB" } else { "Not Running" })) -ForegroundColor $(if ($ea) { "Green" } else { "DarkGray" })
+
+$tunIp = if ($tun) { (Get-NetIPAddress -InterfaceIndex $tun.ifIndex -AddressFamily IPv4 -EA SilentlyContinue).IPAddress } else { $null }
+Write-Host ("  TUN Adapter      : {0}" -f $(if ($tun) { "$($tun.Status) ($tunIp)" } else { "Not Found" })) -ForegroundColor $(if ($tun -and $tun.Status -eq "Up") { "Green" } else { "Red" })
+Write-Host ("  Kill-Switch      : {0}" -f $(if ($ks.Count -gt 0) { "ACTIVE Fail-Closed ($($ks.Count) rules)" } else { "INACTIVE" })) -ForegroundColor $(if ($ks.Count -gt 0) { "Green" } else { "Yellow" })
+
+$directIp = ""
+if (Test-Path $CFG_FILE) {
+    $cfg = @{}
+    Get-Content $CFG_FILE -Encoding UTF8 -EA SilentlyContinue | ForEach-Object {
+        $l = $_.TrimStart([char]0xFEFF).TrimEnd("`r")
+        if ($l -match '^(\w+)=(.*)$') { $cfg[$Matches[1]] = $Matches[2] }
+    }
+    $directIp = $cfg["EXPECTED_DIRECT_IP"]
+    Write-Host ""
+    Write-Host ("  Proxy            : {0}:{1}" -f $cfg["PROXY_HOST"], $cfg["PROXY_PORT"]) -ForegroundColor White
+    if ($cfg["PROXY_USER"]) { Write-Host ("  Auth User        : {0}" -f $cfg["PROXY_USER"]) -ForegroundColor DarkGray }
+    if ($directIp) { Write-Host ("  Direct IP        : {0}" -f $directIp) -ForegroundColor Yellow }
+}
+
+$curlExe = "$env:SystemRoot\System32\curl.exe"
+$liveIp = ""
+foreach ($ep in @("https://api.ipify.org", "https://icanhazip.com", "https://checkip.amazonaws.com")) {
+    if (Test-Path $curlExe) {
+        $raw = "noproxy = `"*`"" | & $curlExe -4 -fsS --connect-timeout 5 --max-time 8 -K - $ep 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            $cand = ($raw | Out-String).Trim()
+            if ($cand -match '^\d{1,3}(\.\d{1,3}){3}$') { $liveIp = $cand; break }
+        }
     }
 }
-
-Write-Host ""
-Write-Host ("=" * 58) -ForegroundColor Cyan
-Write-Host "  EARNAPP TUNNEL STATUS" -ForegroundColor Cyan
-Write-Host ("=" * 58) -ForegroundColor Cyan
-
-foreach ($svcName in @("EarnAppTunnel", "EarnAppSDK")) {
-    $s   = Get-Service $svcName -EA SilentlyContinue
-    $st  = if ($s) { [string]$s.Status } else { "NOT INSTALLED" }
-    $col = if ($st -eq "Running") { "Green" } else { "Red" }
-    Write-Host ("  {0,-16}: {1}" -f $svcName, $st) -ForegroundColor $col
-}
-
-$t2s = Get-Process -Name "tun2socks" -EA SilentlyContinue | Select-Object -First 1
-if ($t2s) {
-    Write-Host ("  {0,-16}: PID {1} | {2} MB" -f "tun2socks", $t2s.Id, [Math]::Round($t2s.WorkingSet64 / 1MB, 1)) -ForegroundColor Green
-} else {
-    Write-Host ("  {0,-16}: Stopped" -f "tun2socks") -ForegroundColor Yellow
-}
-
-$sdk = Get-Process -Name "distributed_compute_sdk" -EA SilentlyContinue | Select-Object -First 1
-if ($sdk) {
-    Write-Host ("  {0,-16}: PID {1} | {2} MB" -f "SDK Process", $sdk.Id, [Math]::Round($sdk.WorkingSet64 / 1MB, 1)) -ForegroundColor Green
-} else {
-    Write-Host ("  {0,-16}: Stopped" -f "SDK Process") -ForegroundColor Yellow
-}
-
-$tun = Get-NetAdapter -Name $TUN_NAME -EA SilentlyContinue
-$tunIp = if ($tun) { (Get-NetIPAddress -InterfaceIndex $tun.ifIndex -AddressFamily IPv4 -EA SilentlyContinue | Select-Object -First 1).IPAddress } else { "" }
-if ($tun -and $tun.Status -eq "Up") {
-    Write-Host ("  {0,-16}: Up ({1})" -f "TUN Adapter", $(if ($tunIp) { $tunIp } else { "no IP" })) -ForegroundColor Green
-} elseif ($tun) {
-    Write-Host ("  {0,-16}: $($tun.Status)" -f "TUN Adapter") -ForegroundColor Yellow
-} else {
-    Write-Host ("  {0,-16}: DOWN" -f "TUN Adapter") -ForegroundColor Red
-}
-
-$ksRules = @(Get-NetFirewallRule -Group "EarnAppKillSwitch" -EA SilentlyContinue)
-$ksLabel = if ($ksRules.Count -gt 0) { "ACTIVE Fail-Closed ($($ksRules.Count) rules)" } else { "INACTIVE" }
-Write-Host ("  {0,-16}: {1}" -f "Kill-Switch", $ksLabel) -ForegroundColor $(if ($ksRules.Count -gt 0) { "Green" } else { "Yellow" })
-
-Write-Host ""
-if ($cfg["PROXY_HOST"]) {
-    Write-Host ("  {0,-16}: {1}:{2}" -f "Proxy", $cfg["PROXY_HOST"], $cfg["PROXY_PORT"]) -ForegroundColor Cyan
-    if ($cfg["PROXY_USER"]) { Write-Host ("  {0,-16}: {1}" -f "Auth User", $cfg["PROXY_USER"]) -ForegroundColor Cyan }
-}
-$directIp = if ($cfg["EXPECTED_DIRECT_IP"]) { $cfg["EXPECTED_DIRECT_IP"] } else { "unknown" }
-Write-Host ("  {0,-16}: {1}" -f "Direct IP", $directIp) -ForegroundColor Yellow
-
-$tgtIp = if (Test-Path "$BASE\target_ip.txt") { (Get-Content "$BASE\target_ip.txt" -EA SilentlyContinue | Out-String).Trim() } else { "" }
-$liveIp = ""
-$curlExe = "$env:SystemRoot\System32\curl.exe"
-if (Test-Path $curlExe) {
-    $raw = "noproxy = `"*`"" | & $curlExe -4 -fsS --connect-timeout 3 --max-time 5 -K - "https://api.ipify.org" 2>$null
-    if ($LASTEXITCODE -eq 0) { $liveIp = ($raw | Out-String).Trim() }
-}
 if ($liveIp) {
-    $masked = ($directIp -ne "unknown" -and $liveIp -ne $directIp -and $tun)
-    $col = if ($masked) { "Green" } elseif ($liveIp -eq $directIp) { "Yellow" } else { "Cyan" }
-    $note = if ($masked) { " (MASKED via SOCKS5)" } elseif ($liveIp -eq $directIp) { " (DIRECT - not tunneled)" } else { "" }
-    Write-Host ("  {0,-16}: {1}{2}" -f "Live Egress IP", $liveIp, $note) -ForegroundColor $col
-} elseif ($tgtIp) {
-    Write-Host ("  {0,-16}: {1} (cached)" -f "Tunnel IP", $tgtIp) -ForegroundColor Cyan
+    if (-not $tun -or $tun.Status -ne "Up") {
+        Write-Host ("  Live Egress IP   : {0} (DIRECT - tunnel tidak aktif)" -f $liveIp) -ForegroundColor Yellow
+    } elseif ($directIp -and $liveIp -eq $directIp) {
+        Write-Host ("  Live Egress IP   : {0}  [!! LEAK - DIRECT IP !!]" -f $liveIp) -ForegroundColor Red
+    } else {
+        Write-Host ("  Live Egress IP   : {0} (MASKED via SOCKS5)" -f $liveIp) -ForegroundColor Green
+    }
 } else {
-    Write-Host ("  {0,-16}: blocked/offline (kill-switch)" -f "Live Egress IP") -ForegroundColor Yellow
+    Write-Host "  Live Egress IP   : (blocked / offline)" -ForegroundColor Red
 }
 
-if (Test-Path "$BASE\proxy_down.txt") {
-    $downReason = (Get-Content "$BASE\proxy_down.txt" -EA SilentlyContinue | Out-String).Trim()
-    Write-Host "  [!] Tunnel Alert  : $downReason" -ForegroundColor Red
+$uuid = Find-RealEarnAppUuid
+if ($uuid) {
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    if ($uuid -match '^sdk-win-') {
+        [System.IO.File]::WriteAllText($UUID_FILE, "$uuid`n", $utf8NoBom)
+    }
+    Write-Host ""
+    Write-Host ("  UUID             : {0}" -f $uuid) -ForegroundColor Cyan
+    Write-Host ("  Register URL     : https://earnapp.com/r/{0}" -f $uuid) -ForegroundColor Green
+} else {
+    Write-Host ""
+    Write-Host "  UUID             : (belum terbaca — pastikan EarnApp sudah di-I Agree)" -ForegroundColor Yellow
 }
 
-$uuid = if (Test-Path "$BASE\uuid.txt") { (Get-Content "$BASE\uuid.txt" -EA SilentlyContinue | Out-String).Trim() } else { "unknown" }
-Write-Host ""
-Write-Host ("  {0,-16}: {1}" -f "UUID", $uuid) -ForegroundColor Cyan
-Write-Host ("  {0,-16}: https://earnapp.com/r/{1}" -f "Register URL", $uuid) -ForegroundColor Green
-
-if (Test-Path "$LOG_DIR\supervisor.log") {
+if (Test-Path $LOG_FILE) {
     Write-Host ""
     Write-Host "  --- Supervisor Log (last 6) ---" -ForegroundColor DarkGray
-    Get-Content "$LOG_DIR\supervisor.log" -Tail 6 -EA SilentlyContinue | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
+    Get-Content $LOG_FILE -Tail 6 -EA SilentlyContinue | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
 }
 
 Write-Host ""
-Write-Host "  Commands: proxy-change | earnapp-status | earnapp-new-node | proxy-killswitch-disable" -ForegroundColor DarkGray
+Write-Host "  Commands: proxy-change | earnapp-status | earnapp-link | earnapp-new-node | proxy-killswitch-disable" -ForegroundColor DarkGray
 Write-Host ""
 '@
-
 [System.IO.File]::WriteAllText("$BASE\earnapp-status.ps1", ($statusScript -replace "`r`n", "`n"), $utf8NoBom)
 "@echo off`r`npowershell -NoProfile -ExecutionPolicy Bypass -File `"$BASE\earnapp-status.ps1`"`r`npause`r`n" |
     Set-Content "C:\Windows\System32\earnapp-status.bat" -Encoding ASCII
+
+$linkScript = @'
+#Requires -RunAsAdministrator
+# EarnApp Auto-Link Device Utility (100% via active SOCKS5 proxy tunnel, zero disk token storage)
+param(
+    [string]$Token = "",
+    [string]$AuthMethod = "",
+    [string]$Uuid = "",
+    [string]$DeviceName = ""
+)
+
+$ErrorActionPreference = "Continue"
+$BASE_DIR  = "C:\ProgramData\EarnAppTunnel"
+$CFG_FILE  = "$BASE_DIR\proxy.conf"
+$UUID_FILE = "$BASE_DIR\uuid.txt"
+$TUN_NAME  = "EarnAppTun0"
+$CURL_EXE  = "$env:SystemRoot\System32\curl.exe"
+$UA        = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+function Find-RealEarnAppUuid {
+    $searchDirs = @(
+        "C:\Program Files (x86)\EarnApp",
+        "C:\Program Files\EarnApp",
+        "C:\ProgramData\EarnApp",
+        "$env:APPDATA\EarnApp",
+        "$env:LOCALAPPDATA\EarnApp",
+        "C:\Windows\System32\config\systemprofile\AppData\Local\EarnApp",
+        "C:\Windows\SysWOW64\config\systemprofile\AppData\Local\EarnApp"
+    )
+    # 1. net_updater32.exe.jscid (official Windows bandwidth service ID file)
+    foreach ($d in $searchDirs) {
+        if (Test-Path $d) {
+            $jf = Get-ChildItem -Path $d -Recurse -File -Filter "*jscid*" -EA SilentlyContinue | Select-Object -First 3
+            foreach ($f in $jf) {
+                $txt = Get-Content -Path $f.FullName -Raw -EA SilentlyContinue
+                if ($txt -match '(sdk-win-[0-9a-fA-F]{32})') { return $Matches[1].ToLower() }
+            }
+        }
+    }
+    # 2. Registry
+    foreach ($rk in @("HKLM:\SOFTWARE\EarnApp", "HKLM:\SOFTWARE\WOW6432Node\EarnApp", "HKCU:\SOFTWARE\EarnApp")) {
+        if (Test-Path $rk) {
+            $props = Get-ItemProperty -Path $rk -EA SilentlyContinue
+            if ($props) {
+                foreach ($p in $props.PSObject.Properties) {
+                    if ($p.Value -and ([string]$p.Value) -match '(sdk-win-[0-9a-fA-F]{32})') {
+                        return $Matches[1].ToLower()
+                    }
+                }
+            }
+        }
+    }
+    # 3. Settings / logs
+    foreach ($d in @("$env:APPDATA\EarnApp", "$env:LOCALAPPDATA\EarnApp", "C:\ProgramData\EarnApp", "C:\Program Files (x86)\EarnApp")) {
+        if (Test-Path $d) {
+            $files = Get-ChildItem -Path $d -Recurse -File -Include "*.settings","*.init","*.log","*.txt","*.json" -EA SilentlyContinue |
+                     Sort-Object LastWriteTime -Descending | Select-Object -First 15
+            foreach ($f in $files) {
+                $txt = Get-Content -Path $f.FullName -Raw -EA SilentlyContinue
+                if ($txt -match '(sdk-win-[0-9a-fA-F]{32})') { return $Matches[1].ToLower() }
+            }
+        }
+    }
+    # 4. Cached uuid.txt (only accept sdk-win-*)
+    if (Test-Path $UUID_FILE) {
+        $u = (Get-Content $UUID_FILE -EA SilentlyContinue | Out-String).Trim()
+        if ($u -match '^(sdk-win-[0-9a-fA-F]{32})$') { return $Matches[1].ToLower() }
+    }
+    return ""
+}
+
+function Parse-EarnAppAuth([string]$rawInput, [string]$explicitMethod) {
+    $s = $rawInput.Trim()
+    if ($s -match '(?i)^Cookie\s*:\s*(.+)$') { $s = $Matches[1].Trim() }
+    $refresh = ""
+    $method  = if ($explicitMethod) { $explicitMethod.Trim() } else { "" }
+
+    if ($s -match '(?:^|;\s*)oauth-refresh-token=([^;\s]+)') {
+        $refresh = $Matches[1].Trim()
+        if (-not $method -and $s -match '(?:^|;\s*)auth-method=([^;\s]+)') {
+            $method = $Matches[1].Trim()
+        }
+    } else {
+        $refresh = $s.Trim('"', "'", ';')
+    }
+    if (-not $method) { $method = "google" }
+    return @{ RefreshToken = $refresh; AuthMethod = $method }
+}
+
+if (-not (Test-Path $CURL_EXE)) {
+    Write-Host "[!] curl.exe tidak ditemukan di System32." -ForegroundColor Red
+    exit 1
+}
+
+# Verify active SOCKS5 tunnel before sending any EarnApp dashboard request
+$directIp = ""
+if (Test-Path $CFG_FILE) {
+    Get-Content $CFG_FILE -Encoding UTF8 -EA SilentlyContinue | ForEach-Object {
+        $l = $_.TrimStart([char]0xFEFF).TrimEnd("`r")
+        if ($l -match '^EXPECTED_DIRECT_IP=(.*)$') { $directIp = $Matches[1].Trim() }
+    }
+}
+$tun = Get-NetAdapter -Name $TUN_NAME -EA SilentlyContinue | Where-Object { $_.Status -eq "Up" }
+$egress = ""
+foreach ($ep in @("https://api.ipify.org", "https://icanhazip.com", "https://checkip.amazonaws.com")) {
+    $raw = "noproxy = `"*`"" | & $CURL_EXE -4 -fsS --connect-timeout 6 --max-time 10 -K - $ep 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        $cand = ($raw | Out-String).Trim()
+        if ($cand -match '^\d{1,3}(\.\d{1,3}){3}$') { $egress = $cand; break }
+    }
+}
+if (-not $tun -or -not $egress -or ($directIp -and $egress -eq $directIp)) {
+    Write-Host "[!] Tunnel SOCKS5 belum aktif (TUN=$($tun.Status), Egress=$egress, Direct=$directIp)." -ForegroundColor Red
+    Write-Host "    Auto-link dibatalkan agar tidak bocor ke IP asli!" -ForegroundColor Yellow
+    exit 1
+}
+
+if (-not $Uuid) { $Uuid = Find-RealEarnAppUuid }
+if (-not $Uuid) {
+    Write-Host "[!] UUID sdk-win-... belum ditemukan. Pastikan EarnApp Windows sudah berjalan & disetujui (I Agree)." -ForegroundColor Red
+    exit 1
+}
+
+if (-not $Token) {
+    Write-Host ""
+    Write-Host "  Masukkan oauth-refresh-token ATAU full Cookie dari earnapp.com/dashboard:" -ForegroundColor Yellow
+    Write-Host "  (DevTools F12 -> Application -> Cookies -> https://earnapp.com -> oauth-refresh-token)" -ForegroundColor DarkGray
+    $Token = Read-Host "  Token / Cookie"
+}
+if (-not $Token -or -not $Token.Trim()) {
+    Write-Host "[!] Token kosong. Gunakan link manual: https://earnapp.com/r/$Uuid" -ForegroundColor Yellow
+    exit 2
+}
+
+$auth = Parse-EarnAppAuth $Token $AuthMethod
+if (-not $auth.RefreshToken) {
+    Write-Host "[!] Format token/cookie tidak valid." -ForegroundColor Red
+    exit 1
+}
+
+$hdrFile = "$env:TEMP\ea_hdr_$([System.Guid]::NewGuid().ToString('N').Substring(0,8)).txt"
+try {
+    Write-Host "[*] Auto-link device $Uuid via proxy ($egress)..." -ForegroundColor Yellow
+
+    # 1. Rotate XSRF token + get Cloudflare __cf_bm cookie
+    $rotCfg = @(
+        'noproxy = "*"',
+        "user-agent = `"$UA`" ",
+        'header = "Accept: application/json, text/plain, */*"',
+        'header = "Origin: https://earnapp.com"',
+        'header = "Referer: https://earnapp.com/dashboard"',
+        'connect-timeout = 10',
+        'max-time = 20'
+    ) -join "`n"
+    $rotCfg | & $CURL_EXE -4 -sS -D $hdrFile -o NUL -K - "https://earnapp.com/dashboard/api/sec/rotate_xsrf?appid=earnapp" 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $hdrFile)) {
+        Write-Host "[!] Gagal menghubungi earnapp.com/dashboard/api/sec/rotate_xsrf (curl exit $LASTEXITCODE)." -ForegroundColor Red
+        exit 1
+    }
+
+    $hdrText = Get-Content -Path $hdrFile -Raw -EA SilentlyContinue
+    $xsrf = ""
+    $cfBm = ""
+    if ($hdrText -match '(?im)^Set-Cookie:\s*xsrf-token=([^;\r\n]+)') { $xsrf = $Matches[1].Trim() }
+    if ($hdrText -match '(?im)^Set-Cookie:\s*__cf_bm=([^;\r\n]+)')    { $cfBm = $Matches[1].Trim() }
+
+    if (-not $xsrf) {
+        Write-Host "[!] Gagal mendapatkan xsrf-token (kemungkinan terblokir Cloudflare pada IP proxy ini)." -ForegroundColor Yellow
+        Write-Host "    Fallback link manual: https://earnapp.com/r/$Uuid" -ForegroundColor Cyan
+        exit 1
+    }
+
+    $cookieStr = "xsrf-token=$xsrf; auth-method=$($auth.AuthMethod); oauth-refresh-token=$($auth.RefreshToken)"
+    if ($cfBm) { $cookieStr = "$cookieStr; __cf_bm=$cfBm" }
+
+    function Invoke-EarnAppDashboardApi([string]$method, [string]$endpoint, [string]$jsonBody = "") {
+        $escCookie = $cookieStr.Replace('\', '\\').Replace('"', '\"')
+        $cfgLines = @(
+            'noproxy = "*"',
+            "user-agent = `"$UA`"",
+            'header = "Accept: application/json, text/plain, */*"',
+            'header = "Origin: https://earnapp.com"',
+            'header = "Referer: https://earnapp.com/dashboard"',
+            "header = `"xsrf-token: $xsrf`"",
+            "header = `"Cookie: $escCookie`"",
+            'connect-timeout = 10',
+            'max-time = 25'
+        )
+        if ($jsonBody) {
+            $cfgLines += 'header = "Content-Type: application/json"'
+        }
+        $url = "https://earnapp.com/dashboard/api/$endpoint"
+        $args = @("-4", "-sS", "-w", "`nHTTP_STATUS:%{http_code}", "-X", $method, "-K", "-")
+        if ($jsonBody) { $args += @("--data-raw", $jsonBody) }
+        $args += $url
+        $out = ($cfgLines -join "`n") | & $CURL_EXE @args 2>&1
+        $txt = ($out | Out-String)
+        $code = 0
+        $body = $txt
+        if ($txt -match '(?s)(.*)\r?\nHTTP_STATUS:(\d{3})\s*$') {
+            $body = $Matches[1].Trim()
+            $code = [int]$Matches[2]
+        }
+        return @{ Code = $code; Body = $body }
+    }
+
+    # 2. Verify account login
+    $uResp = Invoke-EarnAppDashboardApi "GET" "user_data?appid=earnapp"
+    if ($uResp.Code -ne 200) {
+        Write-Host "[!] Login akun EarnApp gagal (HTTP $($uResp.Code)). Pastikan oauth-refresh-token benar & belum expired." -ForegroundColor Red
+        if ($uResp.Body -and $uResp.Body.Length -lt 300) { Write-Host "    Detail: $($uResp.Body)" -ForegroundColor DarkGray }
+        Write-Host "    Fallback link manual: https://earnapp.com/r/$Uuid" -ForegroundColor Cyan
+        exit 1
+    }
+    $acctEmail = "(verified)"
+    try {
+        $uj = $uResp.Body | ConvertFrom-Json
+        if ($uj.email) { $acctEmail = $uj.email }
+    } catch {}
+    Write-Host "[+] Akun EarnApp terverifikasi: $acctEmail" -ForegroundColor Green
+
+    # 3. Link device
+    $linkBody = "{`"uuid`":`"$Uuid`"}"
+    $lResp = Invoke-EarnAppDashboardApi "POST" "link_device?appid=earnapp" $linkBody
+    if ($lResp.Code -eq 200) {
+        $okLinked = $true
+        $msg = $lResp.Body
+        try {
+            $lj = $lResp.Body | ConvertFrom-Json
+            if ($lj.error) { $okLinked = $false; $msg = [string]$lj.error }
+            elseif ($lj.status) { $msg = [string]$lj.status }
+        } catch {}
+        if ($okLinked) {
+            Write-Host "[+] AUTO-LINK BERHASIL! Device $Uuid ditambahkan ke akun $acctEmail ($msg)." -ForegroundColor Green
+        } else {
+            Write-Host "[!] Respon link_device: $msg" -ForegroundColor Yellow
+        }
+    } else {
+        Write-Host "[!] link_device mengembalikan HTTP $($lResp.Code): $($lResp.Body)" -ForegroundColor Yellow
+        Write-Host "    Fallback link manual: https://earnapp.com/r/$Uuid" -ForegroundColor Cyan
+        exit 1
+    }
+
+    # 4. Optional auto-rename device on dashboard
+    if ($DeviceName -and $DeviceName.Trim()) {
+        $safeName = $DeviceName.Trim().Replace('\', '\\').Replace('"', '\"')
+        $rResp = Invoke-EarnAppDashboardApi "PUT" "edit_device/$Uuid`?appid=earnapp" "{`"name`":`"$safeName`"}"
+        if ($rResp.Code -eq 200) {
+            Write-Host "[+] Nama device di dashboard diubah menjadi: $($DeviceName.Trim())" -ForegroundColor Green
+        } else {
+            Write-Host "[!] Gagal rename device (HTTP $($rResp.Code)), tapi device sudah ter-link." -ForegroundColor DarkGray
+        }
+    }
+    exit 0
+} finally {
+    Remove-Item -Path $hdrFile -Force -EA SilentlyContinue
+}
+'@
+[System.IO.File]::WriteAllText("$BASE\earnapp-link.ps1", ($linkScript -replace "`r`n", "`n"), $utf8NoBom)
+"@echo off`r`npowershell -NoProfile -ExecutionPolicy Bypass -File `"$BASE\earnapp-link.ps1`" %*`r`n" |
+    Set-Content "C:\Windows\System32\earnapp-link.bat" -Encoding ASCII
 
 $ksDisableScript = @'
 #Requires -RunAsAdministrator
@@ -1453,9 +1748,10 @@ if (Test-Path $CONFIG_PATH) {
     [System.IO.File]::WriteAllText($RELOAD_FLAG, "reload`n", $utf8NoBom)
 }
 
+Stop-Service "luminati_net_updater_win_earnapp_com" -Force -EA SilentlyContinue
 Stop-Service "EarnAppSDK" -Force -EA SilentlyContinue
 Stop-Service "EarnAppTunnel" -Force -EA SilentlyContinue
-Get-Process -Name "tun2socks" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
+Get-Process -Name "tun2socks","earnapp","net_updater32" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
 route delete 0.0.0.0   mask 128.0.0.0 2>$null | Out-Null
 route delete 128.0.0.0 mask 128.0.0.0 2>$null | Out-Null
 Remove-NetFirewallRule -Group $FW_GROUP -EA SilentlyContinue | Out-Null
@@ -1484,92 +1780,138 @@ Write-Host "[+] Kill-switch dinonaktifkan. Koneksi direct internet aktif kembali
 Write-Host "    Untuk mengaktifkan tunnel lagi, jalankan: proxy-change (atau set ENABLE_KILL_SWITCH=1)" -ForegroundColor Cyan
 Write-Host ""
 '@
-
 [System.IO.File]::WriteAllText("$BASE\proxy-killswitch-disable.ps1", ($ksDisableScript -replace "`r`n", "`n"), $utf8NoBom)
 "@echo off`r`npowershell -NoProfile -ExecutionPolicy Bypass -File `"$BASE\proxy-killswitch-disable.ps1`" %*`r`n" |
     Set-Content "C:\Windows\System32\proxy-killswitch-disable.bat" -Encoding ASCII
 
 $newNodeScript = @'
 #Requires -RunAsAdministrator
-# Generate & register a brand-new EarnApp SDK node UUID THROUGH the active SOCKS5 tunnel
+# Generate new official Windows sdk-win-... UUID through active SOCKS5 tunnel (+ optional auto-link)
+param(
+    [string]$Token = "",
+    [string]$DeviceName = ""
+)
 
-$BASE        = "C:\ProgramData\EarnAppTunnel"
-$CONFIG_PATH = "$BASE\proxy.conf"
-$UUID_FILE   = "$BASE\uuid.txt"
-$NSSM        = "$BASE\bin\nssm.exe"
-$SDATA       = "$env:LOCALAPPDATA\EarnApp\data"
-$TUN_NAME    = "EarnAppTun0"
+$ErrorActionPreference = "Continue"
+$BASE_DIR  = "C:\ProgramData\EarnAppTunnel"
+$CFG_FILE  = "$BASE_DIR\proxy.conf"
+$UUID_FILE = "$BASE_DIR\uuid.txt"
+$TUN_NAME  = "EarnAppTun0"
+$CURL_EXE  = "$env:SystemRoot\System32\curl.exe"
 
-$cfg = @{}
-if (Test-Path $CONFIG_PATH) {
-    Get-Content -Path $CONFIG_PATH -Encoding UTF8 -EA SilentlyContinue | ForEach-Object {
-        $line = $_.TrimStart([char]0xFEFF).TrimEnd("`r")
-        if ($line -match '^(\w+)=(.*)$') { $cfg[$Matches[1]] = $Matches[2] }
+Write-Host ""
+Write-Host "==============================================================" -ForegroundColor Cyan
+Write-Host " EARNAPP NEW WINDOWS NODE (sdk-win-...) VIA ACTIVE PROXY" -ForegroundColor Cyan
+Write-Host "==============================================================" -ForegroundColor Cyan
+
+# Verify active tunnel first (zero leak!)
+$directIp = ""
+if (Test-Path $CFG_FILE) {
+    Get-Content $CFG_FILE -Encoding UTF8 -EA SilentlyContinue | ForEach-Object {
+        $l = $_.TrimStart([char]0xFEFF).TrimEnd("`r")
+        if ($l -match '^EXPECTED_DIRECT_IP=(.*)$') { $directIp = $Matches[1].Trim() }
     }
 }
-$directIp = if ($cfg['EXPECTED_DIRECT_IP']) { $cfg['EXPECTED_DIRECT_IP'].Trim() } else { "" }
-
-# Verify tunnel is active before registering new node (zero direct IP leak!)
-$tun = Get-NetAdapter -Name $TUN_NAME -EA SilentlyContinue
-$curlExe = "$env:SystemRoot\System32\curl.exe"
+$tun = Get-NetAdapter -Name $TUN_NAME -EA SilentlyContinue | Where-Object { $_.Status -eq "Up" }
 $egress = ""
-if (Test-Path $curlExe) {
-    $raw = "noproxy = `"*`"" | & $curlExe -4 -fsS --connect-timeout 5 --max-time 8 -K - "https://api.ipify.org" 2>$null
-    if ($LASTEXITCODE -eq 0) { $egress = ($raw | Out-String).Trim() }
+foreach ($ep in @("https://api.ipify.org", "https://icanhazip.com", "https://checkip.amazonaws.com")) {
+    if (Test-Path $CURL_EXE) {
+        $raw = "noproxy = `"*`"" | & $CURL_EXE -4 -fsS --connect-timeout 5 --max-time 8 -K - $ep 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            $cand = ($raw | Out-String).Trim()
+            if ($cand -match '^\d{1,3}(\.\d{1,3}){3}$') { $egress = $cand; break }
+        }
+    }
 }
 
 if (-not $tun -or -not $egress -or ($directIp -and $egress -eq $directIp)) {
     Write-Host "[!] Tunnel SOCKS5 belum aktif (TUN=$($tun.Status), Egress=$egress, Direct=$directIp)." -ForegroundColor Red
-    Write-Host "    Registrasi dibatalkan agar tidak bocor ke IP asli! Pastikan proxy aktif (proxy-change)." -ForegroundColor Yellow
+    Write-Host "    Reset node dibatalkan agar tidak bocor ke IP asli! Pastikan proxy aktif (proxy-change)." -ForegroundColor Yellow
     exit 1
 }
 
-$newUuid = "sdk-node-" + [System.Guid]::NewGuid().ToString("N")
+Write-Host "[*] Menghentikan service EarnApp Windows sementara..." -ForegroundColor Yellow
+Stop-Service "luminati_net_updater_win_earnapp_com" -Force -EA SilentlyContinue
+Get-Process -Name "earnapp","net_updater32","distributed_compute_sdk" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
+Start-Sleep -Seconds 2
+
+$searchDirs = @(
+    "C:\Program Files (x86)\EarnApp",
+    "C:\Program Files\EarnApp",
+    "C:\ProgramData\EarnApp",
+    "$env:APPDATA\EarnApp",
+    "$env:LOCALAPPDATA\EarnApp",
+    "C:\Windows\System32\config\systemprofile\AppData\Local\EarnApp",
+    "C:\Windows\SysWOW64\config\systemprofile\AppData\Local\EarnApp"
+)
+
+Write-Host "[*] Menghapus file UUID lama (*jscid* & uuid.txt)..." -ForegroundColor Yellow
+foreach ($d in $searchDirs) {
+    if (Test-Path $d) {
+        Get-ChildItem -Path $d -Recurse -File -Filter "*jscid*" -EA SilentlyContinue | Remove-Item -Force -EA SilentlyContinue
+    }
+}
+Remove-Item -Path $UUID_FILE -Force -EA SilentlyContinue
+
+Write-Host "[*] Menyalakan ulang EarnApp Windows melalui tunnel proxy ($egress)..." -ForegroundColor Yellow
+Start-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
+$eaExe = @(
+    "C:\Program Files (x86)\EarnApp\earnapp.exe",
+    "C:\Program Files\EarnApp\earnapp.exe",
+    "$env:LOCALAPPDATA\EarnApp\earnapp.exe"
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($eaExe) {
+    Start-Process -FilePath $eaExe -EA SilentlyContinue | Out-Null
+}
+
+Write-Host "[*] Menunggu net_updater32 menghasilkan UUID sdk-win-... baru (maks 90 detik)..." -ForegroundColor Yellow
+$newUuid = ""
+for ($i = 0; $i -lt 45; $i++) {
+    Start-Sleep -Seconds 2
+    foreach ($d in $searchDirs) {
+        if (Test-Path $d) {
+            $jf = Get-ChildItem -Path $d -Recurse -File -Filter "*jscid*" -EA SilentlyContinue | Select-Object -First 3
+            foreach ($f in $jf) {
+                $txt = Get-Content -Path $f.FullName -Raw -EA SilentlyContinue
+                if ($txt -match '(sdk-win-[0-9a-fA-F]{32})') { $newUuid = $Matches[1].ToLower(); break }
+            }
+        }
+        if ($newUuid) { break }
+    }
+    if ($newUuid) { break }
+}
+
+if (-not $newUuid) {
+    Write-Host "[!] UUID sdk-win-... baru belum muncul dalam 90 detik." -ForegroundColor Yellow
+    Write-Host "    Cek jendela EarnApp di tray atau jalankan 'earnapp-status' beberapa saat lagi." -ForegroundColor Yellow
+    exit 1
+}
+
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText($UUID_FILE, "$newUuid`n", $utf8NoBom)
-Write-Host "[+] UUID baru dibuat: $newUuid" -ForegroundColor Green
-
-# Register via EarnApp API through active proxy tunnel
-$sha = [System.Security.Cryptography.SHA1]::Create()
-$serial = (($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($newUuid)) | ForEach-Object { $_.ToString("x2") }) -join "")
-$ver = "1.764.57"
-$url = "https://client.earnapp.com/install_device?uuid=$newUuid&version=$ver&arch=x64&appid=node_earnapp.com&os=windows"
-$body = "{`"serial`":`"$serial`"}"
-
-Write-Host "[*] Mendaftarkan node baru ke EarnApp API melalui proxy ($egress)..." -ForegroundColor Yellow
-try {
-    $resp = Invoke-WebRequest -Uri $url -Method POST -Body $body `
-        -ContentType "application/json" -Headers @{ "User-Agent" = "axios/0.32.0" } `
-        -UseBasicParsing -TimeoutSec 20
-    Write-Host "[+] Registrasi API berhasil (HTTP $($resp.StatusCode))" -ForegroundColor Green
-} catch {
-    Write-Host "[!] Info registrasi API: $($_.Exception.Message)" -ForegroundColor Yellow
-}
-
-if (Test-Path $NSSM) {
-    Stop-Service "EarnAppSDK" -Force -EA SilentlyContinue
-    & $NSSM set EarnAppSDK AppParameters "--uuid $newUuid --data-dir `"$SDATA`"" | Out-Null
-    Start-Service "EarnAppSDK" -EA SilentlyContinue
-    Write-Host "[+] Service EarnAppSDK diperbarui & dijalankan dengan UUID baru." -ForegroundColor Green
-}
 
 Write-Host ""
 Write-Host "  UUID Baru : $newUuid" -ForegroundColor Cyan
 Write-Host "  Proxy IP  : $egress" -ForegroundColor Green
 Write-Host "  Link URL  : https://earnapp.com/r/$newUuid" -ForegroundColor Green
 Write-Host ""
-'@
 
+if ($Token) {
+    & "$BASE_DIR\earnapp-link.ps1" -Token $Token -Uuid $newUuid -DeviceName $DeviceName
+} else {
+    Write-Host "  Ingin auto-link sekarang tanpa browser? Jalankan: earnapp-link" -ForegroundColor DarkGray
+}
+'@
 [System.IO.File]::WriteAllText("$BASE\earnapp-new-node.ps1", ($newNodeScript -replace "`r`n", "`n"), $utf8NoBom)
 "@echo off`r`npowershell -NoProfile -ExecutionPolicy Bypass -File `"$BASE\earnapp-new-node.ps1`" %*`r`n" |
     Set-Content "C:\Windows\System32\earnapp-new-node.bat" -Encoding ASCII
 
-OK "Commands global terdaftar: proxy-change | earnapp-status | earnapp-new-node | proxy-killswitch-disable"
+OK "Commands global terdaftar: proxy-change | earnapp-status | earnapp-link | earnapp-new-node | proxy-killswitch-disable"
 
 # ------------------------------------------------------------------------------
-# STEP 6 - Install & jalankan EarnAppTunnel service (sebelum registrasi & SDK)
+# STEP 6 - Hapus service lama (termasuk EarnAppSDK v1 Linux) & install EarnAppTunnel
 # ------------------------------------------------------------------------------
-LOG "Membersihkan services lama..."
+LOG "Membersihkan services tunnel/SDK lama..."
 foreach ($s in @("EarnAppTunnel", "EarnAppTun2Socks", "EarnAppSDK", "EarnAppSupervisor")) {
     Stop-Service $s -Force -EA SilentlyContinue
     & $NSSM remove $s confirm 2>$null | Out-Null
@@ -1578,26 +1920,26 @@ foreach ($s in @("EarnAppTunnel", "EarnAppTun2Socks", "EarnAppSDK", "EarnAppSupe
 Start-Sleep -Seconds 2
 
 LOG "Menginstall EarnAppTunnel service (proxy supervisor + kill-switch)..."
-& $NSSM install EarnAppTunnel "$PS_EXE"
-& $NSSM set EarnAppTunnel Application     "$PS_EXE"
-& $NSSM set EarnAppTunnel AppParameters   "-NoProfile -ExecutionPolicy Bypass -File `"$BASE\proxy-supervisor.ps1`""
-& $NSSM set EarnAppTunnel DisplayName     "EarnApp Tunnel Supervisor"
-& $NSSM set EarnAppTunnel Description     "Full SOCKS5 TUN tunnel dengan auto-reconnect & fail-closed kill switch"
-& $NSSM set EarnAppTunnel Start           SERVICE_AUTO_START
-& $NSSM set EarnAppTunnel AppDirectory    "$BASE"
-& $NSSM set EarnAppTunnel AppStdout       "$LOGS\supervisor.log"
-& $NSSM set EarnAppTunnel AppStderr       "$LOGS\supervisor_err.log"
-& $NSSM set EarnAppTunnel AppRotateFiles  1
-& $NSSM set EarnAppTunnel AppRotateBytes  10485760
-& $NSSM set EarnAppTunnel AppExit         Default Restart
-& $NSSM set EarnAppTunnel AppRestartDelay 5000
+& $NSSM install EarnAppTunnel "$PS_EXE" | Out-Null
+& $NSSM set EarnAppTunnel Application     "$PS_EXE" | Out-Null
+& $NSSM set EarnAppTunnel AppParameters   "-NoProfile -ExecutionPolicy Bypass -File `"$BASE\proxy-supervisor.ps1`"" | Out-Null
+& $NSSM set EarnAppTunnel DisplayName     "EarnApp Tunnel Supervisor" | Out-Null
+& $NSSM set EarnAppTunnel Description     "Full SOCKS5 TUN tunnel dengan auto-reconnect & fail-closed kill switch" | Out-Null
+& $NSSM set EarnAppTunnel Start           SERVICE_AUTO_START | Out-Null
+& $NSSM set EarnAppTunnel AppDirectory    "$BASE" | Out-Null
+& $NSSM set EarnAppTunnel AppStdout       "$LOGS\supervisor.log" | Out-Null
+& $NSSM set EarnAppTunnel AppStderr       "$LOGS\supervisor_err.log" | Out-Null
+& $NSSM set EarnAppTunnel AppRotateFiles  1 | Out-Null
+& $NSSM set EarnAppTunnel AppRotateBytes  10485760 | Out-Null
+& $NSSM set EarnAppTunnel AppExit         Default Restart | Out-Null
+& $NSSM set EarnAppTunnel AppRestartDelay 5000 | Out-Null
 OK "EarnAppTunnel service installed."
 
 LOG "Menjalankan EarnAppTunnel..."
-& $NSSM start EarnAppTunnel
+& $NSSM start EarnAppTunnel | Out-Null
 
 # ------------------------------------------------------------------------------
-# STEP 7 - Tunggu tunnel aktif & terverifikasi (ZERO LEAK sebelum registrasi SDK)
+# STEP 7 - Tunggu tunnel aktif & terverifikasi (ZERO LEAK sebelum install EarnApp)
 # ------------------------------------------------------------------------------
 LOG "Menunggu tunnel SOCKS5 aktif & terverifikasi (polling maks 120 detik)..."
 $TUNNEL_READY = $false
@@ -1625,7 +1967,7 @@ Write-Host ""
 if (-not $TUNNEL_READY) {
     WARN "Tunnel belum terverifikasi setelah 120 detik (service tetap aktif & fail-closed)."
     WARN "Jika proxy mati/habis, buka CMD Admin lain lalu ketik: proxy-change"
-    LOG "Installer terus menunggu tunnel aktif agar pendaftaran SDK node tidak bocor ke IP asli (Ctrl+C untuk keluar)..."
+    LOG "Installer terus menunggu tunnel aktif agar EarnApp tidak bocor ke IP asli (Ctrl+C untuk keluar)..."
     while (-not $TUNNEL_READY) {
         Start-Sleep -Seconds 5
         $cand = ""
@@ -1645,80 +1987,183 @@ if (-not $TUNNEL_READY) {
 OK "Tunnel SOCKS5 AKTIF! Egress IP: $TEST_IP (IP asli: $ORIGINAL_IP)"
 
 # ------------------------------------------------------------------------------
-# STEP 8 - Buat UUID & Daftarkan SDK Node Baru ke EarnApp API (VIA PROXY!)
+# STEP 8 - Install & jalankan Official Windows EarnApp DI DALAM Tunnel SOCKS5
 # ------------------------------------------------------------------------------
-if ((Test-Path $UUID_F) -and -not $NewNode) {
-    $UUID = (Get-Content $UUID_F -EA SilentlyContinue | Out-String).Trim()
-    OK "UUID existing: $UUID (pakai perintah 'earnapp-new-node' jika ingin buat node baru)"
+$eaSearchDirs = @(
+    "C:\Program Files (x86)\EarnApp",
+    "C:\Program Files\EarnApp",
+    "C:\ProgramData\EarnApp",
+    "$env:APPDATA\EarnApp",
+    "$env:LOCALAPPDATA\EarnApp",
+    "C:\Windows\System32\config\systemprofile\AppData\Local\EarnApp",
+    "C:\Windows\SysWOW64\config\systemprofile\AppData\Local\EarnApp"
+)
+
+function Find-RealSdkWinUuid {
+    foreach ($d in $eaSearchDirs) {
+        if (Test-Path $d) {
+            $jf = Get-ChildItem -Path $d -Recurse -File -Filter "*jscid*" -EA SilentlyContinue | Select-Object -First 3
+            foreach ($f in $jf) {
+                $txt = Get-Content -Path $f.FullName -Raw -EA SilentlyContinue
+                if ($txt -match '(sdk-win-[0-9a-fA-F]{32})') { return $Matches[1].ToLower() }
+            }
+        }
+    }
+    foreach ($rk in @("HKLM:\SOFTWARE\EarnApp", "HKLM:\SOFTWARE\WOW6432Node\EarnApp", "HKCU:\SOFTWARE\EarnApp")) {
+        if (Test-Path $rk) {
+            $props = Get-ItemProperty -Path $rk -EA SilentlyContinue
+            if ($props) {
+                foreach ($p in $props.PSObject.Properties) {
+                    if ($p.Value -and ([string]$p.Value) -match '(sdk-win-[0-9a-fA-F]{32})') {
+                        return $Matches[1].ToLower()
+                    }
+                }
+            }
+        }
+    }
+    foreach ($d in @("$env:APPDATA\EarnApp", "$env:LOCALAPPDATA\EarnApp", "C:\ProgramData\EarnApp", "C:\Program Files (x86)\EarnApp")) {
+        if (Test-Path $d) {
+            $files = Get-ChildItem -Path $d -Recurse -File -Include "*.settings","*.init","*.log","*.txt","*.json" -EA SilentlyContinue |
+                     Sort-Object LastWriteTime -Descending | Select-Object -First 15
+            foreach ($f in $files) {
+                $txt = Get-Content -Path $f.FullName -Raw -EA SilentlyContinue
+                if ($txt -match '(sdk-win-[0-9a-fA-F]{32})') { return $Matches[1].ToLower() }
+            }
+        }
+    }
+    return ""
+}
+
+if ($NewNode) {
+    LOG "Flag -NewNode aktif: membersihkan file *jscid* lama agar dibuat UUID sdk-win baru..."
+    foreach ($d in $eaSearchDirs) {
+        if (Test-Path $d) {
+            Get-ChildItem -Path $d -Recurse -File -Filter "*jscid*" -EA SilentlyContinue | Remove-Item -Force -EA SilentlyContinue
+        }
+    }
+    Remove-Item $UUID_F -Force -EA SilentlyContinue
+}
+
+$eaExe = @(
+    "C:\Program Files (x86)\EarnApp\earnapp.exe",
+    "C:\Program Files\EarnApp\earnapp.exe",
+    "$env:LOCALAPPDATA\EarnApp\earnapp.exe"
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+if (-not $eaExe) {
+    LOG "Menginstall EarnApp Windows resmi (silent /S) di dalam tunnel SOCKS5..."
+    $pInst = Start-Process -FilePath $SETUP_EXE -ArgumentList "/S" -PassThru
+    $pInst.WaitForExit(90000) | Out-Null
+    Start-Sleep -Seconds 3
+    $eaExe = @(
+        "C:\Program Files (x86)\EarnApp\earnapp.exe",
+        "C:\Program Files\EarnApp\earnapp.exe",
+        "$env:LOCALAPPDATA\EarnApp\earnapp.exe"
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($eaExe) {
+        OK "EarnApp Windows resmi terpasang: $eaExe"
+    } else {
+        WARN "earnapp.exe belum terlihat setelah /S -- mencoba menjalankan installer normal..."
+        Start-Process -FilePath $SETUP_EXE -EA SilentlyContinue | Out-Null
+        Start-Sleep -Seconds 5
+    }
 } else {
-    $UUID = "sdk-node-" + [System.Guid]::NewGuid().ToString("N")
+    OK "EarnApp Windows resmi sudah terpasang: $eaExe"
+}
+
+# Pastikan earnapp.exe dan service luminati_net_updater_win_earnapp_com berjalan di dalam tunnel
+$bwSvc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
+if ($bwSvc -and $bwSvc.Status -ne "Running") {
+    Start-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
+}
+if ($eaExe -and -not (Get-Process -Name "earnapp" -EA SilentlyContinue)) {
+    LOG "Menjalankan earnapp.exe di dalam tunnel SOCKS5 ($TEST_IP)..."
+    Start-Process -FilePath $eaExe -EA SilentlyContinue | Out-Null
+}
+
+LOG "Menunggu EarnApp Windows resmi menghasilkan UUID sdk-win-... (maks 180 detik)..."
+$UUID = ""
+$hintShown = $false
+$waitDeadline = (Get-Date).AddSeconds(180)
+$waitStart = Get-Date
+
+while ((Get-Date) -lt $waitDeadline) {
+    $UUID = Find-RealSdkWinUuid
+    $bwSvc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
+    if ($bwSvc -and $bwSvc.Status -ne "Running") {
+        Start-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
+    }
+    if ($UUID) { break }
+
+    $el = [int]((Get-Date) - $waitStart).TotalSeconds
+    if (-not $hintShown -and $el -ge 10) {
+        Write-Host ""
+        WARN "Jika muncul jendela EarnApp di layar / system tray, klik 'I Agree' (1 kali saja)"
+        WARN "agar service bandwidth resmi (luminati_net_updater_win_earnapp_com) aktif & membuat UUID sdk-win-..."
+        $hintShown = $true
+    }
+    $bwLabel = if ($bwSvc) { $bwSvc.Status } else { "menunggu I Agree / download lum_sdk" }
+    Write-Host ("`r  [{0,3}s] Menunggu sdk-win-... | BW Service: {1}                    " -f $el, $bwLabel) -NoNewline
+    Start-Sleep -Seconds 2
+}
+Write-Host ""
+
+if ($UUID) {
     [System.IO.File]::WriteAllText($UUID_F, "$UUID`n", $utf8NoBom)
-    OK "UUID node baru dibuat: $UUID"
-}
-
-LOG "Mendaftarkan perangkat SDK node ke EarnApp API melalui proxy ($TEST_IP)..."
-try {
-    $sha = [System.Security.Cryptography.SHA1]::Create()
-    $serial = (($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($UUID)) | ForEach-Object { $_.ToString("x2") }) -join "")
-    $regUrl = "https://client.earnapp.com/install_device?uuid=$UUID&version=$WIN_VER&arch=x64&appid=node_earnapp.com&os=windows"
-    $regBody = "{`"serial`":`"$serial`"}"
-    $regResp = Invoke-WebRequest -Uri $regUrl -Method POST -Body $regBody `
-        -ContentType "application/json" -Headers @{ "User-Agent" = "axios/0.32.0" } `
-        -UseBasicParsing -TimeoutSec 25 -ErrorAction Stop
-    OK "Registrasi EarnApp API berhasil (HTTP $($regResp.StatusCode))."
-} catch {
-    WARN "Registrasi API notice (mungkin sudah terdaftar): $($_.Exception.Message)"
+    OK "UUID Windows resmi ditemukan: $UUID"
+} else {
+    WARN "UUID sdk-win-... belum muncul dalam 180 detik."
+    WARN "Klik 'I Agree' pada aplikasi EarnApp di desktop/tray, lalu jalankan: earnapp-status atau earnapp-link"
 }
 
 # ------------------------------------------------------------------------------
-# STEP 9 - Install & Start EarnAppSDK Service
+# STEP 9 - Auto-Link ke Akun EarnApp via Active SOCKS5 Tunnel (Opsional)
 # ------------------------------------------------------------------------------
-LOG "Menginstall EarnAppSDK service..."
-& $NSSM install EarnAppSDK "$SDK"
-& $NSSM set EarnAppSDK Application          "$SDK"
-& $NSSM set EarnAppSDK AppParameters        "--uuid $UUID --data-dir `"$SDATA`""
-& $NSSM set EarnAppSDK DisplayName          "EarnApp SDK"
-& $NSSM set EarnAppSDK Description          "EarnApp distributed compute SDK (tunneled via SOCKS5)"
-& $NSSM set EarnAppSDK Start                SERVICE_AUTO_START
-& $NSSM set EarnAppSDK AppDirectory         "$SDATA"
-& $NSSM set EarnAppSDK AppStdout            "$LOGS\sdk.log"
-& $NSSM set EarnAppSDK AppStderr            "$LOGS\sdk_err.log"
-& $NSSM set EarnAppSDK AppRotateFiles       1
-& $NSSM set EarnAppSDK AppRotateBytes       10485760
-& $NSSM set EarnAppSDK AppExit              Default Restart
-& $NSSM set EarnAppSDK AppRestartDelay      10000
-& $NSSM set EarnAppSDK AppEnvironmentExtra  "DCMP_GPU_BOOTSTRAP=0"
-OK "EarnAppSDK service installed."
-
-LOG "Menjalankan EarnAppSDK melalui tunnel SOCKS5..."
-& $NSSM start EarnAppSDK
-Start-Sleep -Seconds 5
+$AUTO_LINK_STATUS = "Manual (buka Link URL atau jalankan 'earnapp-link')"
+if ($UUID -and $EarnAppToken) {
+    LOG "Menjalankan AUTO-LINK ke akun EarnApp melalui tunnel proxy ($TEST_IP)..."
+    $linkArgs = @("-Token", $EarnAppToken, "-Uuid", $UUID)
+    if ($AuthMethod) { $linkArgs += @("-AuthMethod", $AuthMethod) }
+    if ($DeviceName) { $linkArgs += @("-DeviceName", $DeviceName) }
+    & "$BASE\earnapp-link.ps1" @linkArgs
+    if ($LASTEXITCODE -eq 0) {
+        $AUTO_LINK_STATUS = "TERHUBUNG OTOMATIS (via proxy $TEST_IP)"
+    } else {
+        $AUTO_LINK_STATUS = "Gagal auto-link -- pakai Link URL manual atau 'earnapp-link'"
+    }
+}
 
 # ------------------------------------------------------------------------------
 # STEP 10 - Ringkasan Akhir
 # ------------------------------------------------------------------------------
 Write-Host ""
 HR
-Write-Host "             INSTALASI SELESAI" -ForegroundColor Green
+Write-Host "             INSTALASI SELESAI (WINDOWS OFFICIAL v2)" -ForegroundColor Green
 HR
 Write-Host ""
-Write-Host "  UUID        : $UUID" -ForegroundColor Green
-Write-Host "  Link URL    : https://earnapp.com/r/$UUID" -ForegroundColor Green
+Write-Host "  UUID        : $(if ($UUID) { $UUID } else { '(menunggu klik I Agree di EarnApp)' })" -ForegroundColor Green
+if ($UUID) {
+    Write-Host "  Link URL    : https://earnapp.com/r/$UUID" -ForegroundColor Green
+}
+Write-Host "  Auto-Link   : $AUTO_LINK_STATUS" -ForegroundColor Cyan
 Write-Host "  Proxy IP    : $TEST_IP" -ForegroundColor Green
 Write-Host "  Direct IP   : $ORIGINAL_IP" -ForegroundColor Yellow
 Write-Host "  Kill-Switch : $(if ($ENABLE_KS -eq '1') { 'AKTIF (Fail-Closed IPv4+IPv6)' } else { 'NONAKTIF' })" -ForegroundColor Cyan
 Write-Host ""
-Get-Service "EarnAppTunnel", "EarnAppSDK" -EA SilentlyContinue |
+Get-Service "EarnAppTunnel", "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue |
     Select-Object Name, Status | Format-Table -AutoSize
 HR
 Write-Host "  Perintah CMD / PowerShell (Run as Administrator):" -ForegroundColor Cyan
 Write-Host "    proxy-change               -- ganti proxy SOCKS5 kapan saja" -ForegroundColor White
-Write-Host "    earnapp-status             -- cek status tunnel, IP, & SDK" -ForegroundColor White
-Write-Host "    earnapp-new-node           -- buat & daftar UUID node baru" -ForegroundColor White
+Write-Host "    earnapp-status             -- cek status tunnel, IP, BW service, & UUID" -ForegroundColor White
+Write-Host "    earnapp-link               -- auto-link device ke akun pakai token/cookie" -ForegroundColor White
+Write-Host "    earnapp-new-node           -- reset & buat UUID sdk-win baru via proxy" -ForegroundColor White
 Write-Host "    proxy-killswitch-disable   -- darurat: matikan kill-switch" -ForegroundColor Yellow
 Write-Host "    Get-Content $LOGS\supervisor.log -Tail 30 -Wait" -ForegroundColor DarkGray
-Write-Host ""
-Write-Host "  Buka URL ini di browser untuk menghubungkan akun EarnApp:" -ForegroundColor Green
-Write-Host "  https://earnapp.com/r/$UUID" -ForegroundColor Cyan
+if ($UUID) {
+    Write-Host ""
+    Write-Host "  URL Klaim Manual (jika belum auto-link):" -ForegroundColor Green
+    Write-Host "  https://earnapp.com/r/$UUID" -ForegroundColor Cyan
+}
 Write-Host ""
 HR
