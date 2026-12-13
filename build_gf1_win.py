@@ -95,6 +95,7 @@ try {
 Write-Host "[*] Menjalankan installer..." -ForegroundColor Yellow
 Write-Host ""
 
+$ErrorActionPreference = "Continue"
 try {
     $fwd = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $tmp)
     if ($ProxyInput)       { $fwd += @("-ProxyInput", $ProxyInput) }

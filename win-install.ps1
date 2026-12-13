@@ -15,7 +15,7 @@ param(
     [switch]$NoKillSwitch
 )
 
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Continue"
 $ProgressPreference    = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
@@ -193,7 +193,7 @@ function Download-FileSafe([string]$url, [string]$dest, [string]$name) {
             & $curlExe -fL --retry 3 --connect-timeout 15 --max-time 240 -sS $url -o $dest
             if ($LASTEXITCODE -ne 0) { throw "curl exit $LASTEXITCODE" }
         } else {
-            Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing -TimeoutSec 240
+            Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing -TimeoutSec 240 -ErrorAction Stop
         }
         OK "$name downloaded."
     } catch {
@@ -215,7 +215,7 @@ if (-not (Test-Path $NSSM)) {
         OK "nssm disalin dari lokal."
     } else {
         Download-FileSafe "https://nssm.cc/ci/nssm-2.24-101-g897c7ad.zip" "$env:TEMP\nssm.zip" "nssm"
-        Expand-Archive "$env:TEMP\nssm.zip" "$env:TEMP\nssm_ex" -Force
+        Expand-Archive "$env:TEMP\nssm.zip" "$env:TEMP\nssm_ex" -Force -ErrorAction Stop
         $nb = Get-ChildItem "$env:TEMP\nssm_ex" -Recurse -Filter "nssm.exe" |
               Where-Object { $_.FullName -match 'win64' } | Select-Object -First 1
         if (-not $nb) { $nb = Get-ChildItem "$env:TEMP\nssm_ex" -Recurse -Filter "nssm.exe" | Select-Object -First 1 }
@@ -239,7 +239,7 @@ if (-not (Test-Path $T2S)) {
         OK "tun2socks disalin dari lokal."
     } else {
         Download-FileSafe "https://github.com/xjasonlyu/tun2socks/releases/latest/download/tun2socks-windows-amd64.zip" "$env:TEMP\tun2socks.zip" "tun2socks"
-        Expand-Archive "$env:TEMP\tun2socks.zip" "$env:TEMP\t2s_ex" -Force
+        Expand-Archive "$env:TEMP\tun2socks.zip" "$env:TEMP\t2s_ex" -Force -ErrorAction Stop
         $tb = Get-ChildItem "$env:TEMP\t2s_ex" -Recurse -Filter "tun2socks*.exe" | Select-Object -First 1
         if (-not $tb) { ERR "Binary tun2socks tidak ditemukan dalam zip." }
         Copy-Item $tb.FullName $T2S -Force
@@ -259,7 +259,7 @@ if (-not (Test-Path $WINTUN)) {
         OK "wintun disalin dari lokal."
     } else {
         Download-FileSafe "https://www.wintun.net/builds/wintun-0.14.1.zip" "$env:TEMP\wintun.zip" "wintun"
-        Expand-Archive "$env:TEMP\wintun.zip" "$env:TEMP\wt_ex" -Force
+        Expand-Archive "$env:TEMP\wintun.zip" "$env:TEMP\wt_ex" -Force -ErrorAction Stop
         $wb = Get-ChildItem "$env:TEMP\wt_ex" -Recurse -Filter "wintun.dll" |
               Where-Object { $_.FullName -match 'amd64' } | Select-Object -First 1
         if (-not $wb) { $wb = Get-ChildItem "$env:TEMP\wt_ex" -Recurse -Filter "wintun.dll" | Select-Object -First 1 }
@@ -1664,7 +1664,7 @@ try {
     $regBody = "{`"serial`":`"$serial`"}"
     $regResp = Invoke-WebRequest -Uri $regUrl -Method POST -Body $regBody `
         -ContentType "application/json" -Headers @{ "User-Agent" = "axios/0.32.0" } `
-        -UseBasicParsing -TimeoutSec 25
+        -UseBasicParsing -TimeoutSec 25 -ErrorAction Stop
     OK "Registrasi EarnApp API berhasil (HTTP $($regResp.StatusCode))."
 } catch {
     WARN "Registrasi API notice (mungkin sudah terdaftar): $($_.Exception.Message)"
