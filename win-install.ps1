@@ -844,6 +844,17 @@ function Test-TcpPort([string]$hostOrIp, [int]$port, [int]$timeoutMs = 4000) {
     }
 }
 
+function Wait-RetryOrReload([int]$seconds, $cfgMtime = $null) {
+    for ($s = 0; $s -lt $seconds; $s++) {
+        if (Test-Path $RELOAD_FLAG) { return }
+        if ($cfgMtime) {
+            $curM = (Get-Item $CONFIG_PATH -EA SilentlyContinue).LastWriteTimeUtc
+            if ($curM -and $curM -ne $cfgMtime) { return }
+        }
+        Start-Sleep -Seconds 1
+    }
+}
+
 function Test-Proxy([string]$ip, [string]$port, [string]$u, [string]$pw) {
     if (-not (Test-TcpPort $ip ([int]$port) 4000)) {
         $script:LAST_TEST_ERR = "TCP unreachable (${ip}:${port})"
@@ -855,13 +866,17 @@ function Test-Proxy([string]$ip, [string]$port, [string]$u, [string]$pw) {
 
     $proxyCfgUrl = Make-ProxyUrl $ip $port $u $pw "socks5h"
     foreach ($ep in @("https://api.ipify.org", "https://icanhazip.com", "https://checkip.amazonaws.com")) {
+        if (Test-Path $RELOAD_FLAG) {
+            $script:LAST_TEST_ERR = "reloading config baru"
+            return $null
+        }
         $cfgLines = @(
             "ipv4",
             "silent",
             "show-error",
             "fail",
-            "connect-timeout = 6",
-            "max-time = 10",
+            "connect-timeout = 4",
+            "max-time = 7",
             "proxy = `"$proxyCfgUrl`"",
             "url = `"$ep`""
         )
@@ -876,7 +891,11 @@ function Test-Proxy([string]$ip, [string]$port, [string]$u, [string]$pw) {
                 $script:LAST_TEST_ERR = ""
                 return $Matches[1]
             }
-            $script:LAST_TEST_ERR = "curl($rc): $out"
+            if ($rc -eq 35 -or $rc -eq 52) {
+                $script:LAST_TEST_ERR = "Proxy mati/kuota habis (upstream drop curl($rc): $out)"
+            } else {
+                $script:LAST_TEST_ERR = "curl($rc): $out"
+            }
         } catch {
             $script:LAST_TEST_ERR = "exception: $_"
         }
@@ -1057,6 +1076,7 @@ try {
 
         Apply-KillSwitch $PROXY_IP $PP $ENABLE_KS $RDP_IP
 
+        $cfgMtimePre = (Get-Item $CONFIG_PATH -EA SilentlyContinue).LastWriteTimeUtc
         WL "[TEST] Menguji proxy ${PH}:${PP} ($PROXY_IP)..."
         $PROXY_TEST = Test-Proxy $PROXY_IP $PP $PU $PW
         if (-not $PROXY_TEST) {
@@ -1065,7 +1085,7 @@ try {
             Remove-Item $TARGET_IP_FILE -Force -EA SilentlyContinue
             "PROXY_DOWN: $($script:LAST_TEST_ERR)" | Set-Content $DOWN_FLAG_FILE -Encoding UTF8 -EA SilentlyContinue
             WL "[AUTO-RECONNECT] Proxy tidak aktif ($($script:LAST_TEST_ERR)). Retry ${RETRY_DELAY}s..."
-            Start-Sleep -Seconds $RETRY_DELAY
+            Wait-RetryOrReload $RETRY_DELAY $cfgMtimePre
             continue
         }
         WL "[OK] Proxy SOCKS5 aktif! Egress IP via proxy: $PROXY_TEST"
@@ -1231,7 +1251,7 @@ try {
         Clear-TunRoutes
         $script:NEEDS_EA = $true
         WL "[AUTO-RECONNECT] Reconnect dalam ${RETRY_DELAY}s..."
-        Start-Sleep -Seconds $RETRY_DELAY
+        Wait-RetryOrReload $RETRY_DELAY $cfgMtime
     }
 } finally {
     Cleanup
@@ -1375,11 +1395,19 @@ for ($sec = 1; $sec -le 35; $sec++) {
 
 Write-Host ""
 if ($verifiedIp) {
-    $sdkSt = (Get-Service "EarnAppSDK" -EA SilentlyContinue).Status
-    Write-Host "[+] SUKSES! Tunnel aktif dengan proxy baru!" -ForegroundColor Green
-    Write-Host "    Proxy     : ${h}:${p}" -ForegroundColor Cyan
-    Write-Host "    Egress IP : $verifiedIp (Direct: $(if ($expectedDirect) { $expectedDirect } else { 'unknown' }))" -ForegroundColor Green
-    Write-Host "    EarnAppSDK: $sdkSt" -ForegroundColor Green
+    $bwSvc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
+    if ($bwSvc) {
+        Write-Host "[+] SUKSES! Tunnel aktif dengan proxy baru!" -ForegroundColor Green
+        Write-Host "    Proxy      : ${h}:${p}" -ForegroundColor Cyan
+        Write-Host "    Egress IP  : $verifiedIp (Direct: $(if ($expectedDirect) { $expectedDirect } else { 'unknown' }))" -ForegroundColor Green
+        Write-Host "    BW Service : $($bwSvc.Status) (luminati_net_updater_win_earnapp_com)" -ForegroundColor Green
+    } else {
+        $sdkSt = (Get-Service "EarnAppSDK" -EA SilentlyContinue).Status
+        Write-Host "[+] SUKSES! Tunnel aktif dengan proxy baru!" -ForegroundColor Green
+        Write-Host "    Proxy     : ${h}:${p}" -ForegroundColor Cyan
+        Write-Host "    Egress IP : $verifiedIp (Direct: $(if ($expectedDirect) { $expectedDirect } else { 'unknown' }))" -ForegroundColor Green
+        if ($sdkSt) { Write-Host "    EarnAppSDK: $sdkSt" -ForegroundColor Green }
+    }
 } else {
     Write-Host "[!] Proxy baru belum terverifikasi dalam 35 detik." -ForegroundColor Yellow
     if ($lastAlert) { Write-Host "    Status: $lastAlert" -ForegroundColor Red }
@@ -1513,6 +1541,11 @@ if ($liveIp) {
     } else {
         Write-Host ("  Live Egress IP   : {0} (MASKED via SOCKS5)" -f $liveIp) -ForegroundColor Green
     }
+} elseif ($ks.Count -gt 0 -and (Test-Path "$BASE_DIR\proxy_down.txt")) {
+    $downReason = (Get-Content "$BASE_DIR\proxy_down.txt" -EA SilentlyContinue | Out-String).Trim()
+    Write-Host "  Live Egress IP   : (DIBLOKIR AMAN - Kill-Switch aktif, IP asli tidak bocor!)" -ForegroundColor Yellow
+    if ($downReason) { Write-Host ("  Proxy Alert      : {0}" -f $downReason) -ForegroundColor Red }
+    Write-Host "  Solusi           : Proxy mati/habis -> jalankan 'proxy-change' & masukkan proxy baru" -ForegroundColor Cyan
 } else {
     Write-Host "  Live Egress IP   : (blocked / offline)" -ForegroundColor Red
 }
@@ -2421,7 +2454,7 @@ while ((Get-Date) -lt $waitDeadline) {
             Write-Host ""
             LOG "Memasang service bandwidth langsung melalui net_updater32.exe (--opt-in + --install)..."
             try {
-                $pOpt = Start-Process -FilePath $nuExe -WorkingDirectory $eaDir -ArgumentList "--opt-in" -PassThru -WindowStyle Hidden
+                $pOpt = Start-Process -FilePath $nuExe -WorkingDirectory $eaDir -ArgumentList "--opt-in", "win_earnapp.com" -PassThru -WindowStyle Hidden
                 $pOpt.WaitForExit(15000) | Out-Null
             } catch {}
             try {

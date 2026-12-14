@@ -452,6 +452,17 @@ function Test-TcpPort([string]$hostOrIp, [int]$port, [int]$timeoutMs = 4000) {
     }
 }
 
+function Wait-RetryOrReload([int]$seconds, $cfgMtime = $null) {
+    for ($s = 0; $s -lt $seconds; $s++) {
+        if (Test-Path $RELOAD_FLAG) { return }
+        if ($cfgMtime) {
+            $curM = (Get-Item $CONFIG_PATH -EA SilentlyContinue).LastWriteTimeUtc
+            if ($curM -and $curM -ne $cfgMtime) { return }
+        }
+        Start-Sleep -Seconds 1
+    }
+}
+
 function Test-Proxy([string]$ip, [string]$port, [string]$u, [string]$pw) {
     if (-not (Test-TcpPort $ip ([int]$port) 4000)) {
         $script:LAST_TEST_ERR = "TCP unreachable (${ip}:${port})"
@@ -463,13 +474,17 @@ function Test-Proxy([string]$ip, [string]$port, [string]$u, [string]$pw) {
 
     $proxyCfgUrl = Make-ProxyUrl $ip $port $u $pw "socks5h"
     foreach ($ep in @("https://api.ipify.org", "https://icanhazip.com", "https://checkip.amazonaws.com")) {
+        if (Test-Path $RELOAD_FLAG) {
+            $script:LAST_TEST_ERR = "reloading config baru"
+            return $null
+        }
         $cfgLines = @(
             "ipv4",
             "silent",
             "show-error",
             "fail",
-            "connect-timeout = 6",
-            "max-time = 10",
+            "connect-timeout = 4",
+            "max-time = 7",
             "proxy = `"$proxyCfgUrl`"",
             "url = `"$ep`""
         )
@@ -484,7 +499,11 @@ function Test-Proxy([string]$ip, [string]$port, [string]$u, [string]$pw) {
                 $script:LAST_TEST_ERR = ""
                 return $Matches[1]
             }
-            $script:LAST_TEST_ERR = "curl($rc): $out"
+            if ($rc -eq 35 -or $rc -eq 52) {
+                $script:LAST_TEST_ERR = "Proxy mati/kuota habis (upstream drop curl($rc): $out)"
+            } else {
+                $script:LAST_TEST_ERR = "curl($rc): $out"
+            }
         } catch {
             $script:LAST_TEST_ERR = "exception: $_"
         }
@@ -665,6 +684,7 @@ try {
 
         Apply-KillSwitch $PROXY_IP $PP $ENABLE_KS $RDP_IP
 
+        $cfgMtimePre = (Get-Item $CONFIG_PATH -EA SilentlyContinue).LastWriteTimeUtc
         WL "[TEST] Menguji proxy ${PH}:${PP} ($PROXY_IP)..."
         $PROXY_TEST = Test-Proxy $PROXY_IP $PP $PU $PW
         if (-not $PROXY_TEST) {
@@ -673,7 +693,7 @@ try {
             Remove-Item $TARGET_IP_FILE -Force -EA SilentlyContinue
             "PROXY_DOWN: $($script:LAST_TEST_ERR)" | Set-Content $DOWN_FLAG_FILE -Encoding UTF8 -EA SilentlyContinue
             WL "[AUTO-RECONNECT] Proxy tidak aktif ($($script:LAST_TEST_ERR)). Retry ${RETRY_DELAY}s..."
-            Start-Sleep -Seconds $RETRY_DELAY
+            Wait-RetryOrReload $RETRY_DELAY $cfgMtimePre
             continue
         }
         WL "[OK] Proxy SOCKS5 aktif! Egress IP via proxy: $PROXY_TEST"
@@ -839,7 +859,7 @@ try {
         Clear-TunRoutes
         $script:NEEDS_EA = $true
         WL "[AUTO-RECONNECT] Reconnect dalam ${RETRY_DELAY}s..."
-        Start-Sleep -Seconds $RETRY_DELAY
+        Wait-RetryOrReload $RETRY_DELAY $cfgMtime
     }
 } finally {
     Cleanup
