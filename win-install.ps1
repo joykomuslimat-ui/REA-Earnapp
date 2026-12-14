@@ -384,14 +384,14 @@ while ($true) {
             break
         }
         if ($pf.BlockRedirect) {
-            WARN "PeerJS SNI Test : DIBLOKIR ISP/ROUTER EXIT! ($($pf.BlockRedirect))"
-            WARN "Penyebab : IP residensial keluar ($($pf.OrgName)) memakai filter keamanan / CUJO AI Security Shield yang memblokir domain *.l-conn.net!"
+            WARN "PeerJS SNI Test : DIBLOKIR ROUTER EXIT ($($pf.BlockRedirect))"
+            WARN "Penyebab : Router rumah di IP ini (bukan seluruh ISP $($pf.OrgName)) mengaktifkan Security Shield / CUJO AI yang memblokir domain *.l-conn.net! IP lain di ISP yang sama tetap bisa lolos bila Security Shield-nya mati."
             if ($pf.CtrlBrightSdkOk) {
                 WARN "Bukti    : IP BrightData yang sama (3.93.139.27:443) SUKSES untuk proxyjs.bright-sdk.com, tapi di-reset + redirect Security Shield untuk p.l-conn.net."
             }
         } elseif ($pf.PeerCurlCode -eq 35 -and $pf.CtrlBrightSdkOk) {
             WARN "PeerJS SNI Test : DIBLOKIR FILTER SNI (p.l-conn.net:443 direset TLS / curl 35, sedangkan proxyjs.bright-sdk.com:443 di IP yg sama OK!)."
-            WARN "Penyebab : Exit node / ISP ($($pf.OrgName)) memfilter SNI *.l-conn.net -- EarnApp akan tetap Offline pada IP ini."
+            WARN "Penyebab : Router/gateway IP keluar ($($pf.OrgName)) memfilter SNI *.l-conn.net -- ganti ke session/IP keluar lain (ISP sama tetap bisa lolos bila filter mati)."
         } else {
             WARN "PeerJS SNI Test : Gagal menghubungi p.l-conn.net via proxy (curl exit $($pf.PeerCurlCode))."
         }
@@ -399,7 +399,7 @@ while ($true) {
             WARN "Mode non-interaktif (-ProxyInput): tetap lanjut install (ganti session nanti via 'proxy-change')."
             break
         }
-        $ansPf = Read-Host "  Disarankan ganti session/proxy non-Charter sekarang! [R] Ganti proxy | [L] Tetap lanjut [R/l]"
+        $ansPf = Read-Host "  Ganti ke session/proxy lain sekarang (ISP sama tetap bisa lolos bila router bebas filter)? [R] Ganti | [L] Lanjut [R/l]"
         if ($ansPf -match '^[Ll]') { break }
     }
     $newRaw = Read-Host "  Masukkan proxy SOCKS5 baru"
@@ -1733,14 +1733,15 @@ while ($true) {
             break
         }
         if ($pj.BlockUrl) {
-            Write-Host "    [!] PeerJS SNI : DIBLOKIR ISP EXIT ($($pj.BlockUrl))!" -ForegroundColor Red
-            Write-Host "        IP residensial ($($pj.Org)) memakai Security Shield / CUJO AI terhadap *.l-conn.net." -ForegroundColor Yellow
+            Write-Host "    [!] PeerJS SNI : DIBLOKIR ROUTER EXIT ($($pj.BlockUrl))!" -ForegroundColor Red
+            Write-Host "        Router rumah di IP ini (bukan seluruh ISP $($pj.Org)) mengaktifkan Security Shield / CUJO AI untuk *.l-conn.net." -ForegroundColor Yellow
+            Write-Host "        IP lain dengan ISP sama tetap bisa lolos jika router pemiliknya tidak mengaktifkan filter tersebut." -ForegroundColor Yellow
             if ($pj.CtrlOk) {
-                Write-Host "        (proxyjs.bright-sdk.com:443 di IP yg sama OK -> hanya domain *.l-conn.net yg diblokir ISP!)" -ForegroundColor DarkGray
+                Write-Host "        (proxyjs.bright-sdk.com:443 di IP yg sama OK -> hanya domain *.l-conn.net yg diblokir router exit)" -ForegroundColor DarkGray
             }
         } elseif ($pj.CurlCode -eq 35 -and $pj.CtrlOk) {
             Write-Host "    [!] PeerJS SNI : DIBLOKIR FILTER SNI (p.l-conn.net direset TLS / curl 35, proxyjs.bright-sdk.com OK)!" -ForegroundColor Red
-            Write-Host "        ISP / exit node ini memfilter domain PeerJS EarnApp -- ganti ke session/provider non-Charter." -ForegroundColor Yellow
+            Write-Host "        Router/gateway IP keluar ini memfilter *.l-conn.net -- ganti session/IP lain (ISP sama tetap bisa lolos)." -ForegroundColor Yellow
         } else {
             Write-Host "    [!] PeerJS SNI (p.l-conn.net) gagal via proxy (curl exit $($pj.CurlCode)) -- cek 'earnapp-status' beberapa saat lagi." -ForegroundColor Yellow
         }
@@ -1843,8 +1844,8 @@ $ks  = @(Get-NetFirewallRule -Group $FW_GROUP -EA SilentlyContinue)
 
 $c1  = if ($s1 -and $s1.Status -eq "Running") { "Green" } else { "Red" }
 $cbw = if ($bw -and $bw.Status -eq "Running") { "Green" } else { "Red" }
-$nuConns = if ($nu) { @(Get-NetTCPConnection -OwningProcess $nu.Id -State Established -EA SilentlyContinue) } else { @() }
-$nuTcp = $nuConns.Count
+$nuConns = @(if ($nu) { Get-NetTCPConnection -OwningProcess $nu.Id -State Established -EA SilentlyContinue })
+$nuTcp = [int]$nuConns.Count
 Write-Host ("  EarnAppTunnel    : {0}" -f $(if ($s1) { $s1.Status } else { "Not Installed" })) -ForegroundColor $c1
 Write-Host ("  EarnApp BW Svc   : {0}" -f $(if ($bw) { "$($bw.Status) (luminati_net_updater_win_earnapp_com)" } else { "Not Installed (jalankan ulang installer / klik I Agree di EarnApp)" })) -ForegroundColor $cbw
 Write-Host ("  tun2socks        : {0}" -f $(if ($t2s) { "PID $($t2s.Id) | $([Math]::Round($t2s.WorkingSet64/1MB,1)) MB" } else { "Stopped" })) -ForegroundColor $(if ($t2s) { "Green" } else { "Red" })
@@ -1918,8 +1919,8 @@ if ($tun -and $tun.Status -eq "Up" -and (-not $jscidVal) -and (Test-Path "$env:S
                 }
             }
             if ($blkUrl) {
-                Write-Host "  PeerJS SNI Test  : DIBLOKIR ISP EXIT ($blkUrl)" -ForegroundColor Red
-                Write-Host ("  PeerJS Analisis  : Router/ISP pemilik IP keluar memblokir *.l-conn.net (Security Shield / CUJO AI){0} -> ganti session/IP via 'proxy-change'" -f $(if ($ctrlOk) { "; proxyjs.bright-sdk.com di IP sama OK" } else { "" })) -ForegroundColor Yellow
+                Write-Host "  PeerJS SNI Test  : DIBLOKIR ROUTER EXIT ($blkUrl)" -ForegroundColor Red
+                Write-Host ("  PeerJS Analisis  : Router pemilik IP ini (bukan seluruh ISP) mengaktifkan Security Shield / CUJO AI pada *.l-conn.net{0} -> ganti session/IP lain via 'proxy-change' (ISP sama tetap bisa lolos bila filter mati)" -f $(if ($ctrlOk) { "; proxyjs.bright-sdk.com di IP sama OK" } else { "" })) -ForegroundColor Yellow
             } elseif ($plRc -eq 35 -and $ctrlOk) {
                 Write-Host "  PeerJS SNI Test  : DIBLOKIR FILTER SNI (p.l-conn.net direset TLS / curl 35, sedangkan proxyjs.bright-sdk.com:443 OK -> ganti IP/session via 'proxy-change')" -ForegroundColor Red
             } elseif ($plRc -eq 35) {
@@ -3005,11 +3006,11 @@ if ($bwReady) {
         WARN "net_updater32 belum menghasilkan JSCID (PeerJS ready) dalam 45 detik."
         $s8 = Test-EarnAppProxyHealth $PH $PP $PU $PW
         if ($s8.BlockRedirect) {
-            WARN "TERDETEKSI: Exit ISP/Router ($($s8.OrgName)) memblokir domain *.l-conn.net via Security Shield ($($s8.BlockRedirect))!"
-            WARN "Bukti: IP BrightData (3.93.139.27:443) SUKSES untuk proxyjs.bright-sdk.com, namun p.l-conn.net diblokir CUJO/Security Shield. Ganti session via: proxy-change"
+            WARN "TERDETEKSI: Router/gateway di IP keluar ($($s8.OrgName)) memblokir *.l-conn.net via Security Shield ($($s8.BlockRedirect))!"
+            WARN "Catatan: Bukan seluruh ISP terblokir -- hanya rumah/router di IP ini yg menyalakan CUJO AI (IP lain di ISP sama tetap bisa lolos). Bukti 3.93.139.27:443 proxyjs.bright-sdk.com OK. Ganti session via: proxy-change"
         } elseif ($s8.PeerCurlCode -eq 35 -and $s8.CtrlBrightSdkOk) {
-            WARN "TERDETEKSI: Exit ISP ($($s8.OrgName)) memfilter TLS SNI 'p.l-conn.net' (curl exit 35, sedangkan proxyjs.bright-sdk.com:443 OK)!"
-            WARN "Jika JSCID tetap kosong di 'earnapp-status', ganti session/IP keluar non-Charter dengan: proxy-change"
+            WARN "TERDETEKSI: Router/gateway IP keluar ($($s8.OrgName)) memfilter TLS SNI 'p.l-conn.net' (curl exit 35, sedangkan proxyjs.bright-sdk.com:443 OK)!"
+            WARN "Jika JSCID tetap kosong di 'earnapp-status', ganti ke session/IP lain (ISP sama tetap bisa lolos bila Security Shield OFF) dengan: proxy-change"
         } elseif ($s8.PeerCurlCode -eq 35) {
             WARN "TERDETEKSI: Proxy/exit ini mereset TLS SNI 'p.l-conn.net' (curl exit 35) -> ganti session/provider dengan: proxy-change"
         } elseif (-not $s8.PeerJsOk) {
