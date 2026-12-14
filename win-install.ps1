@@ -1509,12 +1509,14 @@ if ($verifiedIp) {
     }
     $curlExe = "$env:SystemRoot\System32\curl.exe"
     if (Test-Path $curlExe) {
-        "noproxy = `"*`"" | & $curlExe -4 -fsSI --connect-timeout 4 --max-time 6 --resolve "p.l-conn.net:443:3.93.139.27" -K - "https://p.l-conn.net" >$null 2>&1
+        # Test SNI lewat proxy (bukan noproxy) -- yang penting proxy forward TLS SNI p.l-conn.net
+        $proxyCfgSni = if ($u) { "proxy = `"socks5h://$(URLEncode $u):$(URLEncode $pw)@${h}:${p}`"" } else { "proxy = `"socks5h://${h}:${p}`"" }
+        "$proxyCfgSni`nconnect-timeout = 4`nmax-time = 8" | & $curlExe -4 -fsSI --resolve "p.l-conn.net:443:3.93.139.27" -K - "https://p.l-conn.net" >$null 2>&1
         if ($LASTEXITCODE -eq 0) {
-            Write-Host "    PeerJS SNI : OK (p.l-conn.net diizinkan proxy)" -ForegroundColor Green
+            Write-Host "    PeerJS SNI : OK (p.l-conn.net via proxy lancar)" -ForegroundColor Green
         } else {
-            Write-Host "    [!] PeerJS SNI (p.l-conn.net) DIRESET/DIBLOKIR oleh proxy ini (curl exit $LASTEXITCODE)!" -ForegroundColor Yellow
-            Write-Host "        Jika 'earnapp-status' menunjukkan JSCID kosong / ga_failed / ip_failed, ganti session/provider proxy lain." -ForegroundColor Yellow
+            Write-Host "    [!] PeerJS SNI (p.l-conn.net) via proxy exit $LASTEXITCODE -- mungkin perlu ganti session proxy." -ForegroundColor Yellow
+            Write-Host "        Cek 'earnapp-status' beberapa menit lagi; JSCID mungkin muncul setelah BrightData assign node." -ForegroundColor Yellow
         }
     }
 } else {
@@ -1641,11 +1643,28 @@ if ($t2sUdpErr) {
     Write-Host "  TUN UDP Health   : ERROR (listen udp :0 invalid argument - jalankan ulang installer v4.2)" -ForegroundColor Red
 }
 if ($tun -and $tun.Status -eq "Up" -and (-not $jscidVal) -and (Test-Path "$env:SystemRoot\System32\curl.exe")) {
-    "noproxy = `"*`"" | & "$env:SystemRoot\System32\curl.exe" -4 -fsSI --connect-timeout 4 --max-time 6 --resolve "p.l-conn.net:443:3.93.139.27" -K - "https://p.l-conn.net" >$null 2>&1
-    if ($LASTEXITCODE -eq 0) {
-        Write-Host "  PeerJS SNI Test  : OK (p.l-conn.net via tunnel lancar)" -ForegroundColor Green
-    } else {
-        Write-Host "  PeerJS SNI Test  : DIBLOKIR PROXY (p.l-conn.net curl exit $LASTEXITCODE -> ganti proxy/provider via 'proxy-change')" -ForegroundColor Red
+    # Test SNI via proxy (bukan noproxy) -- baca config proxy dulu
+    $sniCfg = @{}
+    if (Test-Path $CFG_FILE) {
+        Get-Content $CFG_FILE -Encoding UTF8 -EA SilentlyContinue | ForEach-Object {
+            $l = $_.TrimStart([char]0xFEFF).TrimEnd("`r")
+            if ($l -match '^(\w+)=(.*)$') { $sniCfg[$Matches[1]] = $Matches[2] }
+        }
+    }
+    $sniPH = $sniCfg["PROXY_HOST"]; $sniPP = $sniCfg["PROXY_PORT"]
+    $sniPU = $sniCfg["PROXY_USER"]; $sniPW = $sniCfg["PROXY_PASS"]
+    if ($sniPH -and $sniPP) {
+        $sniProxyUrl = if ($sniPU) {
+            $euSni = [uri]::EscapeDataString($sniPU); $epSni = [uri]::EscapeDataString($sniPW)
+            "socks5h://${euSni}:${epSni}@${sniPH}:${sniPP}"
+        } else { "socks5h://${sniPH}:${sniPP}" }
+        "proxy = `"$sniProxyUrl`"`nconnect-timeout = 4`nmax-time = 8" | & "$env:SystemRoot\System32\curl.exe" -4 -fsSI --resolve "p.l-conn.net:443:3.93.139.27" -K - "https://p.l-conn.net" >$null 2>&1
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host "  PeerJS SNI Test  : OK (p.l-conn.net via proxy tunnel lancar)" -ForegroundColor Green
+        } else {
+            Write-Host "  PeerJS SNI Test  : Tidak bisa akses p.l-conn.net via proxy (exit $LASTEXITCODE)" -ForegroundColor Yellow
+            Write-Host "                     Cek 5-10 menit lagi via earnapp-status -- bisa jadi BrightData belum assign node." -ForegroundColor DarkGray
+        }
     }
 }
 
@@ -2714,10 +2733,12 @@ if ($bwReady) {
     if (-not $peerOk) {
         WARN "net_updater32 belum menghasilkan JSCID (PeerJS ready) dalam 45 detik."
         if (Test-Path $curlExe) {
-            "noproxy = `"*`"" | & $curlExe -4 -fsSI --connect-timeout 4 --max-time 6 --resolve "p.l-conn.net:443:3.93.139.27" -K - "https://p.l-conn.net" >$null 2>&1
+            # Test via proxy -- bukan noproxy (fix false positive SNI blocked)
+            $sniProxyUrl2 = if ($PU) { "socks5h://$(Encode-UriPart $PU):$(Encode-UriPart $PW)@${PROXY_IP}:${PP}" } else { "socks5h://${PROXY_IP}:${PP}" }
+            "proxy = `"$sniProxyUrl2`"`nconnect-timeout = 4`nmax-time = 8" | & $curlExe -4 -fsSI --resolve "p.l-conn.net:443:3.93.139.27" -K - "https://p.l-conn.net" >$null 2>&1
             if ($LASTEXITCODE -ne 0) {
-                WARN "TERDETEKSI: Proxy SOCKS5 ini memblokir/mereset TLS SNI 'p.l-conn.net' (curl exit $LASTEXITCODE)!"
-                WARN "Jika JSCID tetap kosong di 'earnapp-status', ganti session/provider proxy dengan: proxy-change"
+                WARN "p.l-conn.net tidak bisa diakses via proxy (curl exit $LASTEXITCODE) -- mungkin perlu ganti session proxy."
+                WARN "Cek berkala via 'earnapp-status'; JSCID akan muncul setelah BrightData assign node ke proxy ini."
             } else {
                 WARN "Tunnel PeerJS masih diproses / menunggu server BrightData (cek berkala via 'earnapp-status')."
             }
