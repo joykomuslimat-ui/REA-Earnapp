@@ -1,4 +1,4 @@
-#Requires -RunAsAdministrator
+﻿#Requires -RunAsAdministrator
 # ==============================================================================
 #  EarnApp Windows Full SOCKS5 Tunnel + Official Windows Bandwidth Engine (v2)
 #  - Full SOCKS5 TUN tunnel (tun2socks + WinTun)
@@ -2628,6 +2628,55 @@ while ($sw8.Elapsed.TotalSeconds -lt 180) {
     Start-Sleep -Seconds 2
 }
 Write-Host ""
+
+# ── FIX: Extra wait jika UUID sudah ada tapi BW service belum register ──────
+# Race condition: lum_sdk.dll masih download via proxy saat loop 180s habis.
+# Solusi: tunggu hingga 300 detik tambahan, agresif retry earnapp.exe & net_updater32.
+if ($UUID -and -not $bwReady) {
+    LOG "UUID didapat tapi BW service belum register (lum_sdk masih download via proxy). Menunggu ekstra maks 300 detik..."
+    $swExtra = [System.Diagnostics.Stopwatch]::StartNew()
+    $extraKick = 0
+    while ($swExtra.Elapsed.TotalSeconds -lt 300) {
+        $bwSvc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
+        if ($bwSvc) {
+            Set-Service "luminati_net_updater_win_earnapp_com" -StartupType Automatic -EA SilentlyContinue
+            if ($bwSvc.Status -ne "Running") {
+                Start-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
+                Start-Sleep -Seconds 2
+                $bwSvc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
+            }
+            if ($bwSvc.Status -eq "Running") {
+                $bwReady = $true
+                OK "BW service terdaftar & running!"
+                break
+            }
+        } else {
+            # Setiap 30 detik: kick earnapp.exe lagi agar net_updater32 terus download
+            if ($extraKick -eq 0 -or ($swExtra.Elapsed.TotalSeconds % 30) -lt 3) {
+                if ($eaExe -and -not (Get-Process -Name "earnapp" -EA SilentlyContinue)) {
+                    Start-Process -FilePath $eaExe -WorkingDirectory $eaDir -WindowStyle Minimized -EA SilentlyContinue | Out-Null
+                }
+                # Setelah 60 detik masih belum ada, coba fallback install manual
+                if (-not $nuFallbackTried -and $swExtra.Elapsed.TotalSeconds -ge 60 -and (Test-Path $nuExe)) {
+                    $nuFallbackTried = $true
+                    Write-Host ""
+                    Install-EarnAppBwService
+                }
+                $extraKick++
+            }
+        }
+        $el2 = [int]$swExtra.Elapsed.TotalSeconds
+        $bwLabel2 = if ($bwSvc) { $bwSvc.Status } else { "menunggu lum_sdk selesai download..." }
+        Write-Host ("`r  [+{0,3}s] BW Service={1}                    " -f $el2, $bwLabel2) -NoNewline
+        Start-Sleep -Seconds 3
+    }
+    Write-Host ""
+    if (-not $bwReady) {
+        WARN "BW service belum terdaftar setelah 480 detik total."
+        WARN "Kemungkinan proxy tidak support download CDN BrightData."
+        WARN "Coba jalankan ulang: earnapp-status (cek 5-10 menit lagi) atau ganti proxy: proxy-change"
+    }
+}
 
 if ($UUID) {
     [System.IO.File]::WriteAllText($UUID_F, "$UUID`n", $utf8NoBom)
