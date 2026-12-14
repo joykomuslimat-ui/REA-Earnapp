@@ -176,6 +176,24 @@ Remove-NetFirewallRule -Group $FW_GROUP -EA SilentlyContinue | Out-Null
 Get-NetFirewallRule -EA SilentlyContinue | Where-Object { $_.DisplayName -match 'EarnApp' } | Remove-NetFirewallRule -EA SilentlyContinue | Out-Null
 route delete 0.0.0.0   mask 128.0.0.0 2>$null | Out-Null
 route delete 128.0.0.0 mask 128.0.0.0 2>$null | Out-Null
+$bkDns = "$BASE\dns_backup.json"
+if (Test-Path $bkDns) {
+    try {
+        $items = Get-Content $bkDns -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($it in @($items)) {
+            if ($it.IsDhcp) {
+                Set-DnsClientServerAddress -InterfaceIndex ([int]$it.IfIndex) -ResetServerAddresses -EA SilentlyContinue
+            } elseif ($it.Servers) {
+                Set-DnsClientServerAddress -InterfaceIndex ([int]$it.IfIndex) -ServerAddresses @($it.Servers) -EA SilentlyContinue
+            }
+            if ($it.Name -and ($null -eq $it.Ipv6Enabled -or $it.Ipv6Enabled)) {
+                Enable-NetAdapterBinding -Name $it.Name -ComponentID ms_tcpip6 -Confirm:$false -EA SilentlyContinue | Out-Null
+            }
+        }
+        Remove-Item $bkDns -Force -EA SilentlyContinue
+    } catch {}
+}
+ipconfig /flushdns 2>$null | Out-Null
 Start-Sleep -Seconds 1
 
 # Hapus uuid.txt lama jika masih format Linux (sdk-node-...)
@@ -228,21 +246,33 @@ OK "IP asli (direct): $ORIGINAL_IP"
 # ------------------------------------------------------------------------------
 LOG "Memeriksa & menyiapkan binaries (direct sebelum kill-switch)..."
 
-function Download-FileSafe([string]$url, [string]$dest, [string]$name) {
+function Download-FileSafe([string[]]$urls, [string]$dest, [string]$name) {
     if ((Test-Path $dest) -and (Get-Item $dest).Length -gt 1024) { OK "$name sudah ada di cache."; return }
     LOG "Downloading $name ..."
-    try {
-        if (Test-Path $curlExe) {
-            & $curlExe -fL --retry 3 --connect-timeout 15 --max-time 240 -sS $url -o $dest
-            if ($LASTEXITCODE -ne 0) { throw "curl exit $LASTEXITCODE" }
-        } else {
-            Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing -TimeoutSec 240 -ErrorAction Stop
+    $lastErr = ""
+    foreach ($url in $urls) {
+        try {
+            Remove-Item $dest -Force -EA SilentlyContinue
+            if (Test-Path $curlExe) {
+                $curlErr = & $curlExe -fL --retry 5 --retry-delay 2 --connect-timeout 15 --max-time 240 -sS $url -o $dest 2>&1
+                if ($LASTEXITCODE -eq 0 -and (Test-Path $dest) -and (Get-Item $dest).Length -gt 1024) {
+                    OK "$name downloaded."
+                    return
+                }
+                $lastErr = "curl exit $LASTEXITCODE ($curlErr)"
+            } else {
+                Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing -TimeoutSec 240 -ErrorAction Stop
+                if ((Test-Path $dest) -and (Get-Item $dest).Length -gt 1024) {
+                    OK "$name downloaded."
+                    return
+                }
+            }
+        } catch {
+            $lastErr = "$_"
         }
-        OK "$name downloaded."
-    } catch {
-        Remove-Item $dest -Force -EA SilentlyContinue
-        ERR "Gagal download ${name}: $_"
     }
+    Remove-Item $dest -Force -EA SilentlyContinue
+    ERR "Gagal download ${name}: $lastErr"
 }
 
 $scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -257,7 +287,7 @@ if (-not (Test-Path $NSSM)) {
         Copy-Item $localNssm $NSSM -Force
         OK "nssm disalin dari lokal."
     } else {
-        Download-FileSafe "https://nssm.cc/ci/nssm-2.24-101-g897c7ad.zip" "$env:TEMP\nssm.zip" "nssm"
+        Download-FileSafe @("https://nssm.cc/ci/nssm-2.24-101-g897c7ad.zip", "https://nssm.cc/release/nssm-2.24.zip") "$env:TEMP\nssm.zip" "nssm"
         Expand-Archive "$env:TEMP\nssm.zip" "$env:TEMP\nssm_ex" -Force -ErrorAction Stop
         $nb = Get-ChildItem "$env:TEMP\nssm_ex" -Recurse -Filter "nssm.exe" |
               Where-Object { $_.FullName -match 'win64' } | Select-Object -First 1
@@ -581,11 +611,14 @@ function Save-DnsBackup {
                 $staticNs = (Get-ItemProperty -Path $regPath -Name "NameServer" -EA SilentlyContinue).NameServer
             }
             $curDns = @((Get-DnsClientServerAddress -InterfaceIndex $_.ifIndex -AddressFamily IPv4 -EA SilentlyContinue).ServerAddresses)
+            $v6Bind = Get-NetAdapterBinding -Name $_.Name -ComponentID ms_tcpip6 -EA SilentlyContinue | Select-Object -First 1
+            $v6En   = if ($v6Bind) { [bool]$v6Bind.Enabled } else { $true }
             $items += @{
-                IfIndex = [int]$_.ifIndex
-                Name    = $_.Name
-                IsDhcp  = [string]::IsNullOrWhiteSpace($staticNs)
-                Servers = $curDns
+                IfIndex     = [int]$_.ifIndex
+                Name        = $_.Name
+                IsDhcp      = [string]::IsNullOrWhiteSpace($staticNs)
+                Servers     = $curDns
+                Ipv6Enabled = $v6En
             }
         }
         $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -596,9 +629,28 @@ function Save-DnsBackup {
 
 function Lock-DNS {
     Save-DnsBackup
+    $hasV6Rdp = $false
+    try {
+        $hasV6Rdp = [bool](Get-NetTCPConnection -LocalPort 3389 -State Established -EA SilentlyContinue |
+            Where-Object { $_.RemoteAddress -match ':' -and $_.RemoteAddress -notmatch '^::1$' } | Select-Object -First 1)
+    } catch {}
+    $changed = $false
     Get-NetAdapter -EA SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and $_.Name -ne $TUN_NAME } | ForEach-Object {
-        Set-DnsClientServerAddress -InterfaceIndex $_.ifIndex -ServerAddresses $DNS_SERVERS -EA SilentlyContinue
+        $curV4 = @((Get-DnsClientServerAddress -InterfaceIndex $_.ifIndex -AddressFamily IPv4 -EA SilentlyContinue).ServerAddresses)
+        if (($curV4 -join ',') -ne ($DNS_SERVERS -join ',')) {
+            Set-DnsClientServerAddress -InterfaceIndex $_.ifIndex -ServerAddresses $DNS_SERVERS -EA SilentlyContinue
+            $changed = $true
+        }
+        netsh interface ipv6 delete dnsservers "$($_.Name)" all 2>$null | Out-Null
+        if (-not $hasV6Rdp) {
+            $b = Get-NetAdapterBinding -Name $_.Name -ComponentID ms_tcpip6 -EA SilentlyContinue | Select-Object -First 1
+            if ($b -and $b.Enabled) {
+                Disable-NetAdapterBinding -Name $_.Name -ComponentID ms_tcpip6 -Confirm:$false -EA SilentlyContinue | Out-Null
+                $changed = $true
+            }
+        }
     }
+    if ($changed) { ipconfig /flushdns 2>$null | Out-Null }
 }
 
 function Restore-DNS {
@@ -614,6 +666,9 @@ function Restore-DNS {
                     Set-DnsClientServerAddress -InterfaceIndex $idx -ResetServerAddresses -EA SilentlyContinue
                 } elseif ($item.Servers -and $item.Servers.Count -gt 0) {
                     Set-DnsClientServerAddress -InterfaceIndex $idx -ServerAddresses @($item.Servers) -EA SilentlyContinue
+                }
+                if ($item.Name -and ($null -eq $item.Ipv6Enabled -or $item.Ipv6Enabled)) {
+                    Enable-NetAdapterBinding -Name $item.Name -ComponentID ms_tcpip6 -Confirm:$false -EA SilentlyContinue | Out-Null
                 }
             }
         }
@@ -1079,8 +1134,10 @@ try {
             continue
         }
 
+        Disable-NetAdapterBinding -Name $TUN_NAME -ComponentID ms_tcpip6 -Confirm:$false -EA SilentlyContinue | Out-Null
         Set-NetIPInterface -InterfaceIndex $tunIfIndex -InterfaceMetric 5 -EA SilentlyContinue
         Set-DnsClientServerAddress -InterfaceIndex $tunIfIndex -ServerAddresses $DNS_SERVERS -EA SilentlyContinue
+        netsh interface ipv6 delete dnsservers "$TUN_NAME" all 2>$null | Out-Null
 
         if (-not (Set-TunRoutes $tunIfIndex)) {
             WL "[WARN] Gagal pasang TUN routes 0/1+128/1, retry..."
@@ -1933,12 +1990,16 @@ if (Test-Path $DNS_BACKUP_PATH) {
             } elseif ($it.Servers) {
                 Set-DnsClientServerAddress -InterfaceIndex ([int]$it.IfIndex) -ServerAddresses @($it.Servers) -EA SilentlyContinue
             }
+            if ($it.Name -and ($null -eq $it.Ipv6Enabled -or $it.Ipv6Enabled)) {
+                Enable-NetAdapterBinding -Name $it.Name -ComponentID ms_tcpip6 -Confirm:$false -EA SilentlyContinue | Out-Null
+            }
         }
         Remove-Item $DNS_BACKUP_PATH -Force -EA SilentlyContinue
     } catch {}
 } else {
     Get-NetAdapter -EA SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and $_.Name -ne 'EarnAppTun0' } | ForEach-Object {
         Set-DnsClientServerAddress -InterfaceIndex $_.ifIndex -ResetServerAddresses -EA SilentlyContinue
+        Enable-NetAdapterBinding -Name $_.Name -ComponentID ms_tcpip6 -Confirm:$false -EA SilentlyContinue | Out-Null
     }
 }
 ipconfig /flushdns 2>$null | Out-Null
@@ -2302,17 +2363,19 @@ if (-not $eaExe) {
     OK "EarnApp Windows resmi sudah terpasang: $eaExe"
 }
 
-# Pastikan lum_sdk.dll & net_updater32.exe terpasang (hentikan earnapp.exe dulu agar nanti boot ulang & langsung deteksi lum_sdk!)
-$eaDir = if ($eaExe) { Split-Path -Parent $eaExe } else { "C:\Program Files (x86)\EarnApp" }
+# Pastikan lum_sdk.dll, lum_sdk32.dll, & net_updater32.exe terpasang lengkap (hentikan earnapp.exe dulu agar tidak race!)
+$eaDir     = if ($eaExe) { Split-Path -Parent $eaExe } else { "C:\Program Files (x86)\EarnApp" }
 $eaUpdater = Join-Path $eaDir "EarnAppUpdater.exe"
 $nuExe     = Join-Path $eaDir "net_updater32.exe"
-if ((Test-Path $eaUpdater) -and -not (Test-Path $nuExe)) {
+$sdkMissing = (-not (Test-Path $nuExe)) -or (-not (Test-Path (Join-Path $eaDir "lum_sdk.dll"))) -or (-not (Test-Path (Join-Path $eaDir "lum_sdk32.dll")))
+if ((Test-Path $eaUpdater) -and $sdkMissing) {
     Get-Process -Name "earnapp" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
     Start-Sleep -Seconds 2
     LOG "Mengunduh & memasang lum_sdk.dll + net_updater32.exe melalui tunnel SOCKS5..."
-    $pUpd = Start-Process -FilePath $eaUpdater -ArgumentList "--sdk", "bright_sdk_win-1.677.512-cert-1247088720.zip" -PassThru
-    $pUpd.WaitForExit(120000) | Out-Null
-    if (Test-Path $nuExe) {
+    $pUpd = Start-Process -FilePath $eaUpdater -WorkingDirectory $eaDir -ArgumentList "--sdk", "bright_sdk_win-1.677.512-cert-1247088720.zip" -PassThru -WindowStyle Hidden
+    $pUpd.WaitForExit(150000) | Out-Null
+    $sdkStillMissing = (-not (Test-Path $nuExe)) -or (-not (Test-Path (Join-Path $eaDir "lum_sdk.dll"))) -or (-not (Test-Path (Join-Path $eaDir "lum_sdk32.dll")))
+    if (-not $sdkStillMissing) {
         OK "lum_sdk.dll & net_updater32.exe terpasang via EarnAppUpdater."
     } else {
         WARN "EarnAppUpdater selesai (exit $($pUpd.ExitCode)), earnapp.exe akan melanjutkan otomatis."
@@ -2331,12 +2394,13 @@ if ($bwSvc) {
 }
 if ($eaExe -and -not (Get-Process -Name "earnapp" -EA SilentlyContinue)) {
     LOG "Menjalankan earnapp.exe (minimized) di dalam tunnel SOCKS5 ($TEST_IP)..."
-    Start-Process -FilePath $eaExe -WindowStyle Minimized -EA SilentlyContinue | Out-Null
+    Start-Process -FilePath $eaExe -WorkingDirectory $eaDir -WindowStyle Minimized -EA SilentlyContinue | Out-Null
 }
 
 LOG "Menunggu EarnApp Windows resmi membuat UUID sdk-win-... & menyalakan service bandwidth (maks 180 detik)..."
 $UUID = ""
 $bwReady = $false
+$nuFallbackTried = $false
 $waitDeadline = (Get-Date).AddSeconds(180)
 $waitStart = Get-Date
 
@@ -2350,8 +2414,28 @@ while ((Get-Date) -lt $waitDeadline) {
             $bwSvc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
         }
         if ($bwSvc -and $bwSvc.Status -eq "Running") { $bwReady = $true }
-    } elseif ($eaExe -and -not (Get-Process -Name "earnapp" -EA SilentlyContinue)) {
-        Start-Process -FilePath $eaExe -WindowStyle Minimized -EA SilentlyContinue | Out-Null
+    } else {
+        $elNow = [int]((Get-Date) - $waitStart).TotalSeconds
+        if (-not $nuFallbackTried -and $elNow -ge 40 -and (Test-Path $nuExe)) {
+            $nuFallbackTried = $true
+            Write-Host ""
+            LOG "Memasang service bandwidth langsung melalui net_updater32.exe (--opt-in + --install)..."
+            try {
+                $pOpt = Start-Process -FilePath $nuExe -WorkingDirectory $eaDir -ArgumentList "--opt-in" -PassThru -WindowStyle Hidden
+                $pOpt.WaitForExit(15000) | Out-Null
+            } catch {}
+            try {
+                $pSvc = Start-Process -FilePath $nuExe -WorkingDirectory $eaDir -ArgumentList "--install", "win_earnapp.com", "--no-cleanup" -PassThru -WindowStyle Hidden
+                $pSvc.WaitForExit(45000) | Out-Null
+            } catch {}
+            try {
+                $pSt = Start-Process -FilePath $nuExe -WorkingDirectory $eaDir -ArgumentList "--start-service", "win_earnapp.com" -PassThru -WindowStyle Hidden
+                $pSt.WaitForExit(20000) | Out-Null
+            } catch {}
+            Start-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
+        } elseif ($eaExe -and -not (Get-Process -Name "earnapp" -EA SilentlyContinue)) {
+            Start-Process -FilePath $eaExe -WorkingDirectory $eaDir -WindowStyle Minimized -EA SilentlyContinue | Out-Null
+        }
     }
     if ($UUID -and $bwReady) { break }
 

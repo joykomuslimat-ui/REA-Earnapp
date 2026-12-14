@@ -219,11 +219,14 @@ function Save-DnsBackup {
                 $staticNs = (Get-ItemProperty -Path $regPath -Name "NameServer" -EA SilentlyContinue).NameServer
             }
             $curDns = @((Get-DnsClientServerAddress -InterfaceIndex $_.ifIndex -AddressFamily IPv4 -EA SilentlyContinue).ServerAddresses)
+            $v6Bind = Get-NetAdapterBinding -Name $_.Name -ComponentID ms_tcpip6 -EA SilentlyContinue | Select-Object -First 1
+            $v6En   = if ($v6Bind) { [bool]$v6Bind.Enabled } else { $true }
             $items += @{
-                IfIndex = [int]$_.ifIndex
-                Name    = $_.Name
-                IsDhcp  = [string]::IsNullOrWhiteSpace($staticNs)
-                Servers = $curDns
+                IfIndex     = [int]$_.ifIndex
+                Name        = $_.Name
+                IsDhcp      = [string]::IsNullOrWhiteSpace($staticNs)
+                Servers     = $curDns
+                Ipv6Enabled = $v6En
             }
         }
         $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -234,9 +237,28 @@ function Save-DnsBackup {
 
 function Lock-DNS {
     Save-DnsBackup
+    $hasV6Rdp = $false
+    try {
+        $hasV6Rdp = [bool](Get-NetTCPConnection -LocalPort 3389 -State Established -EA SilentlyContinue |
+            Where-Object { $_.RemoteAddress -match ':' -and $_.RemoteAddress -notmatch '^::1$' } | Select-Object -First 1)
+    } catch {}
+    $changed = $false
     Get-NetAdapter -EA SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and $_.Name -ne $TUN_NAME } | ForEach-Object {
-        Set-DnsClientServerAddress -InterfaceIndex $_.ifIndex -ServerAddresses $DNS_SERVERS -EA SilentlyContinue
+        $curV4 = @((Get-DnsClientServerAddress -InterfaceIndex $_.ifIndex -AddressFamily IPv4 -EA SilentlyContinue).ServerAddresses)
+        if (($curV4 -join ',') -ne ($DNS_SERVERS -join ',')) {
+            Set-DnsClientServerAddress -InterfaceIndex $_.ifIndex -ServerAddresses $DNS_SERVERS -EA SilentlyContinue
+            $changed = $true
+        }
+        netsh interface ipv6 delete dnsservers "$($_.Name)" all 2>$null | Out-Null
+        if (-not $hasV6Rdp) {
+            $b = Get-NetAdapterBinding -Name $_.Name -ComponentID ms_tcpip6 -EA SilentlyContinue | Select-Object -First 1
+            if ($b -and $b.Enabled) {
+                Disable-NetAdapterBinding -Name $_.Name -ComponentID ms_tcpip6 -Confirm:$false -EA SilentlyContinue | Out-Null
+                $changed = $true
+            }
+        }
     }
+    if ($changed) { ipconfig /flushdns 2>$null | Out-Null }
 }
 
 function Restore-DNS {
@@ -252,6 +274,9 @@ function Restore-DNS {
                     Set-DnsClientServerAddress -InterfaceIndex $idx -ResetServerAddresses -EA SilentlyContinue
                 } elseif ($item.Servers -and $item.Servers.Count -gt 0) {
                     Set-DnsClientServerAddress -InterfaceIndex $idx -ServerAddresses @($item.Servers) -EA SilentlyContinue
+                }
+                if ($item.Name -and ($null -eq $item.Ipv6Enabled -or $item.Ipv6Enabled)) {
+                    Enable-NetAdapterBinding -Name $item.Name -ComponentID ms_tcpip6 -Confirm:$false -EA SilentlyContinue | Out-Null
                 }
             }
         }
@@ -717,8 +742,10 @@ try {
             continue
         }
 
+        Disable-NetAdapterBinding -Name $TUN_NAME -ComponentID ms_tcpip6 -Confirm:$false -EA SilentlyContinue | Out-Null
         Set-NetIPInterface -InterfaceIndex $tunIfIndex -InterfaceMetric 5 -EA SilentlyContinue
         Set-DnsClientServerAddress -InterfaceIndex $tunIfIndex -ServerAddresses $DNS_SERVERS -EA SilentlyContinue
+        netsh interface ipv6 delete dnsservers "$TUN_NAME" all 2>$null | Out-Null
 
         if (-not (Set-TunRoutes $tunIfIndex)) {
             WL "[WARN] Gagal pasang TUN routes 0/1+128/1, retry..."
