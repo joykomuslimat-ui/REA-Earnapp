@@ -155,7 +155,7 @@ Write-Host ""
 Write-Host "Konfigurasi:" -ForegroundColor Cyan
 Write-Host "  Proxy       : ${PH}:${PP}$(if ($PU) { " (${PU}:********)" })"
 Write-Host "  Kill-Switch : $(if ($ENABLE_KS -eq '1') { 'ENABLED (Fail-Closed Full IPv4+IPv6)' } else { 'DISABLED' })"
-Write-Host "  Mode App    : Official Windows EarnApp $(if ($KeepGui) { '(GUI aktif)' } else { '(Headless - hemat ~150 MB RAM/VM)' })"
+Write-Host "  Mode App    : Official Windows EarnApp $(if ($Headless -and -not $KeepGui) { '(Headless - hemat ~150 MB RAM/VM)' } else { '(GUI minimized - menjaga status Online)' })"
 Write-Host "  Auto-Link   : $(if ($EarnAppToken) { 'ENABLED (via active SOCKS5 proxy, memory-only)' } else { 'Manual / earnapp-link' })"
 HR
 
@@ -193,6 +193,12 @@ if (Test-Path $bkDns) {
         }
         Remove-Item $bkDns -Force -EA SilentlyContinue
     } catch {}
+}
+Get-NetAdapter -EA SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and $_.Name -ne $TUN_NAME } | ForEach-Object {
+    $b6 = Get-NetAdapterBinding -Name $_.Name -ComponentID ms_tcpip6 -EA SilentlyContinue | Select-Object -First 1
+    if ($b6 -and (-not $b6.Enabled)) {
+        Enable-NetAdapterBinding -Name $_.Name -ComponentID ms_tcpip6 -Confirm:$false -EA SilentlyContinue | Out-Null
+    }
 }
 ipconfig /flushdns 2>$null | Out-Null
 Start-Sleep -Seconds 1
@@ -632,11 +638,6 @@ function Save-DnsBackup {
 
 function Lock-DNS {
     Save-DnsBackup
-    $hasV6Rdp = $false
-    try {
-        $hasV6Rdp = [bool](Get-NetTCPConnection -LocalPort 3389 -State Established -EA SilentlyContinue |
-            Where-Object { $_.RemoteAddress -match ':' -and $_.RemoteAddress -notmatch '^::1$' } | Select-Object -First 1)
-    } catch {}
     $changed = $false
     Get-NetAdapter -EA SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and $_.Name -ne $TUN_NAME } | ForEach-Object {
         $curV4 = @((Get-DnsClientServerAddress -InterfaceIndex $_.ifIndex -AddressFamily IPv4 -EA SilentlyContinue).ServerAddresses)
@@ -645,12 +646,11 @@ function Lock-DNS {
             $changed = $true
         }
         netsh interface ipv6 delete dnsservers "$($_.Name)" all 2>$null | Out-Null
-        if (-not $hasV6Rdp) {
-            $b = Get-NetAdapterBinding -Name $_.Name -ComponentID ms_tcpip6 -EA SilentlyContinue | Select-Object -First 1
-            if ($b -and $b.Enabled) {
-                Disable-NetAdapterBinding -Name $_.Name -ComponentID ms_tcpip6 -Confirm:$false -EA SilentlyContinue | Out-Null
-                $changed = $true
-            }
+        # Pastikan ms_tcpip6 aktif di NIC fisik agar tun2socks --interface dual-stack UDP :0 tidak gagal WSAEINVAL
+        $b = Get-NetAdapterBinding -Name $_.Name -ComponentID ms_tcpip6 -EA SilentlyContinue | Select-Object -First 1
+        if ($b -and (-not $b.Enabled)) {
+            Enable-NetAdapterBinding -Name $_.Name -ComponentID ms_tcpip6 -Confirm:$false -EA SilentlyContinue | Out-Null
+            $changed = $true
         }
     }
     if ($changed) { ipconfig /flushdns 2>$null | Out-Null }
@@ -794,7 +794,7 @@ function Apply-KillSwitch([string]$proxyIP, [string]$proxyPort, [bool]$enableKs,
     New-NetFirewallRule -DisplayName "EarnApp-KS-Allow-LAN" -Group $FW_GROUP `
         -Direction Outbound -Action Allow -RemoteAddress $lanCidrs -EA SilentlyContinue | Out-Null
     New-NetFirewallRule -DisplayName "EarnApp-KS-Allow-DHCP" -Group $FW_GROUP `
-        -Direction Outbound -Action Allow -Protocol UDP -RemotePort @("67", "68") -EA SilentlyContinue | Out-Null
+        -Direction Outbound -Action Allow -Protocol UDP -RemoteAddress "0.0.0.0/0" -RemotePort @("67", "68") -EA SilentlyContinue | Out-Null
 
     # 5. ALLOW RDP (port lokal 3389 + IP admin RDP jika terdeteksi)
     New-NetFirewallRule -DisplayName "EarnApp-KS-Allow-RDP-Port" -Group $FW_GROUP `
@@ -817,9 +817,9 @@ function Apply-KillSwitch([string]$proxyIP, [string]$proxyPort, [bool]$enableKs,
             -Direction Outbound -Action Allow -Protocol TCP -RemoteAddress "$proxyIP/32" -RemotePort $proxyPort -EA SilentlyContinue | Out-Null
     }
 
-    # 8. ALLOW KHUSUS tun2socks.exe untuk SOCKS5 UDP ASSOCIATE relay (provider proxy sering memberi IP:port UDP relay berbeda!)
+    # 8. ALLOW KHUSUS tun2socks.exe untuk SOCKS5 UDP ASSOCIATE relay (IPv4-only agar IPv6 tetap 100% diblokir!)
     New-NetFirewallRule -DisplayName "EarnApp-KS-Allow-Tun2Socks-UDP" -Group $FW_GROUP `
-        -Direction Outbound -Action Allow -Program $T2S_EXE -Protocol UDP -EA SilentlyContinue | Out-Null
+        -Direction Outbound -Action Allow -Program $T2S_EXE -Protocol UDP -RemoteAddress "0.0.0.0/0" -EA SilentlyContinue | Out-Null
 
     # 9. Aktifkan Fail-Closed DefaultOutboundAction = Block di semua profil (blokir total semua trafik lain IPv4 + IPv6!)
     Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled True -DefaultOutboundAction Block -EA SilentlyContinue
@@ -1314,10 +1314,10 @@ try {
                 }
                 if ($bwSvc -and $bwSvc.Status -eq "Running" -and $nuTcp -eq 0) {
                     $script:ZERO_TCP_COUNT++
-                    if ($script:ZERO_TCP_COUNT -ge 6) {
+                    if ($script:ZERO_TCP_COUNT -ge 12) {
                         $script:ZERO_TCP_COUNT = 0
                         $script:NEEDS_EA = $true
-                        WL "[EARNAPP] net_updater32 TCP_EST=0 selama 60s -- menjadwalkan restart bersih..."
+                        WL "[EARNAPP] net_updater32 TCP_EST=0 selama 120s -- menjadwalkan restart bersih..."
                     }
                 } else {
                     $script:ZERO_TCP_COUNT = 0
@@ -1507,6 +1507,16 @@ if ($verifiedIp) {
         Write-Host "    Egress IP : $verifiedIp (Direct: $(if ($expectedDirect) { $expectedDirect } else { 'unknown' }))" -ForegroundColor Green
         if ($sdkSt) { Write-Host "    EarnAppSDK: $sdkSt" -ForegroundColor Green }
     }
+    $curlExe = "$env:SystemRoot\System32\curl.exe"
+    if (Test-Path $curlExe) {
+        "noproxy = `"*`"" | & $curlExe -4 -fsSI --connect-timeout 4 --max-time 6 --resolve "p.l-conn.net:443:3.93.139.27" -K - "https://p.l-conn.net" >$null 2>&1
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host "    PeerJS SNI : OK (p.l-conn.net diizinkan proxy)" -ForegroundColor Green
+        } else {
+            Write-Host "    [!] PeerJS SNI (p.l-conn.net) DIRESET/DIBLOKIR oleh proxy ini (curl exit $LASTEXITCODE)!" -ForegroundColor Yellow
+            Write-Host "        Jika 'earnapp-status' menunjukkan JSCID kosong / ga_failed / ip_failed, ganti session/provider proxy lain." -ForegroundColor Yellow
+        }
+    }
 } else {
     Write-Host "[!] Proxy baru belum terverifikasi dalam 35 detik." -ForegroundColor Yellow
     if ($lastAlert) { Write-Host "    Status: $lastAlert" -ForegroundColor Red }
@@ -1613,11 +1623,29 @@ $dnsOk = try { @((Resolve-DnsName "earnapp.com" -Type A -DnsOnly -EA Stop).IPAdd
 Write-Host ("  VM Clock / TZ    : {0} ({1})" -f $vmUtc, $vmTz) -ForegroundColor Gray
 Write-Host ("  DNS Resolve Test : {0}" -f $(if ($dnsOk) { "OK ($dnsOk)" } else { "TIMEOUT / FAILED" })) -ForegroundColor $(if ($dnsOk) { "Green" } else { "Red" })
 $bdDir = (Get-ChildItem "C:\ProgramData\BrightData" -Directory -EA SilentlyContinue | Select-Object -First 1).FullName
+$jscidVal = ""
+$lastPerrName = ""
 if ($bdDir) {
+    $jf = Get-ChildItem $bdDir -File -Filter "*.jscid" -EA SilentlyContinue | Select-Object -First 1
+    if ($jf) { $jscidVal = (Get-Content $jf.FullName -Raw -EA SilentlyContinue | Out-String).Trim() }
+    Write-Host ("  Peer JSCID       : {0}" -f $(if ($jscidVal) { "$jscidVal (ONLINE READY)" } else { "(kosong - belum terhubung ke PeerJS)" })) -ForegroundColor $(if ($jscidVal) { "Green" } else { "Yellow" })
     $lastPerr = Get-ChildItem $bdDir -File -Filter "*perr*" -EA SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($lastPerr) {
+        $lastPerrName = $lastPerr.Name
         $pCol = if ($lastPerr.Name -match 'peer_tun_ready|ip_success|peer_connected') { "Green" } elseif ($lastPerr.Name -match 'fail|no_progress') { "Red" } else { "Yellow" }
         Write-Host ("  BrightData Event : {0} ({1})" -f $lastPerr.Name, $lastPerr.LastWriteTime.ToString("HH:mm:ss")) -ForegroundColor $pCol
+    }
+}
+$t2sUdpErr = Select-String -Path "$BASE_DIR\logs\tun2socks_err.log" -Pattern 'listen udp :0:.*invalid argument' -EA SilentlyContinue | Select-Object -Last 1
+if ($t2sUdpErr) {
+    Write-Host "  TUN UDP Health   : ERROR (listen udp :0 invalid argument - jalankan ulang installer v4.2)" -ForegroundColor Red
+}
+if ($tun -and $tun.Status -eq "Up" -and (-not $jscidVal) -and (Test-Path "$env:SystemRoot\System32\curl.exe")) {
+    "noproxy = `"*`"" | & "$env:SystemRoot\System32\curl.exe" -4 -fsSI --connect-timeout 4 --max-time 6 --resolve "p.l-conn.net:443:3.93.139.27" -K - "https://p.l-conn.net" >$null 2>&1
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "  PeerJS SNI Test  : OK (p.l-conn.net via tunnel lancar)" -ForegroundColor Green
+    } else {
+        Write-Host "  PeerJS SNI Test  : DIBLOKIR PROXY (p.l-conn.net curl exit $LASTEXITCODE -> ganti proxy/provider via 'proxy-change')" -ForegroundColor Red
     }
 }
 
@@ -2609,21 +2637,24 @@ if ($UUID) {
     WARN "Jalankan 'earnapp-status' beberapa saat lagi atau jalankan 'earnapp-link'."
 }
 
-# Tunggu net_updater32 benar-benar membuka koneksi TCP peer via tunnel SOCKS5 (maks 45 detik)
+# Tunggu net_updater32 benar-benar membuka tunnel PeerJS & mengisi JSCID via tunnel SOCKS5 (maks 45 detik)
 if ($bwReady) {
-    LOG "Memverifikasi koneksi peer net_updater32 via tunnel SOCKS5 (maks 45 detik)..."
+    LOG "Memverifikasi koneksi peer net_updater32 & PeerJS via tunnel SOCKS5 (maks 45 detik)..."
     $peerOk = $false
+    $jscidOk = ""
     $nuKicked = $false
     $swPeer = [System.Diagnostics.Stopwatch]::StartNew()
     while ($swPeer.Elapsed.TotalSeconds -lt 45) {
-        $nuP = Get-Process -Name "net_updater32" -EA SilentlyContinue | Select-Object -First 1
-        $tcpEst = if ($nuP) { @(Get-NetTCPConnection -OwningProcess $nuP.Id -State Established -EA SilentlyContinue).Count } else { 0 }
-        if ($tcpEst -gt 0) {
+        $jf = Get-ChildItem "C:\ProgramData\BrightData" -Recurse -File -Filter "*.jscid" -EA SilentlyContinue | Select-Object -First 1
+        if ($jf) { $jscidOk = (Get-Content $jf.FullName -Raw -EA SilentlyContinue | Out-String).Trim() }
+        if ($jscidOk) {
             $peerOk = $true
-            OK "net_updater32 tersambung ke peer network (TCP_EST=$tcpEst) via proxy $TEST_IP!"
+            OK "PeerJS ONLINE & TERVERIFIKASI via proxy $TEST_IP! (JSCID: $jscidOk)"
             break
         }
-        if (-not $nuKicked -and $swPeer.Elapsed.TotalSeconds -ge 20) {
+        $nuP = Get-Process -Name "net_updater32" -EA SilentlyContinue | Select-Object -First 1
+        $tcpEst = if ($nuP) { @(Get-NetTCPConnection -OwningProcess $nuP.Id -State Established -EA SilentlyContinue).Count } else { 0 }
+        if (-not $nuKicked -and $swPeer.Elapsed.TotalSeconds -ge 20 -and $tcpEst -eq 0) {
             $nuKicked = $true
             Get-Process -Name "net_updater32" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
             Start-Sleep -Seconds 2
@@ -2632,7 +2663,16 @@ if ($bwReady) {
         Start-Sleep -Seconds 2
     }
     if (-not $peerOk) {
-        WARN "net_updater32 belum mencapai TCP_EST>0 dalam 45 detik (supervisor akan auto-retry di background)."
+        WARN "net_updater32 belum menghasilkan JSCID (PeerJS ready) dalam 45 detik."
+        if (Test-Path $curlExe) {
+            "noproxy = `"*`"" | & $curlExe -4 -fsSI --connect-timeout 4 --max-time 6 --resolve "p.l-conn.net:443:3.93.139.27" -K - "https://p.l-conn.net" >$null 2>&1
+            if ($LASTEXITCODE -ne 0) {
+                WARN "TERDETEKSI: Proxy SOCKS5 ini memblokir/mereset TLS SNI 'p.l-conn.net' (curl exit $LASTEXITCODE)!"
+                WARN "Jika JSCID tetap kosong di 'earnapp-status', ganti session/provider proxy dengan: proxy-change"
+            } else {
+                WARN "Tunnel PeerJS masih diproses / menunggu server BrightData (cek berkala via 'earnapp-status')."
+            }
+        }
     }
 }
 

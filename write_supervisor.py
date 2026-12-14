@@ -239,11 +239,6 @@ function Save-DnsBackup {
 
 function Lock-DNS {
     Save-DnsBackup
-    $hasV6Rdp = $false
-    try {
-        $hasV6Rdp = [bool](Get-NetTCPConnection -LocalPort 3389 -State Established -EA SilentlyContinue |
-            Where-Object { $_.RemoteAddress -match ':' -and $_.RemoteAddress -notmatch '^::1$' } | Select-Object -First 1)
-    } catch {}
     $changed = $false
     Get-NetAdapter -EA SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and $_.Name -ne $TUN_NAME } | ForEach-Object {
         $curV4 = @((Get-DnsClientServerAddress -InterfaceIndex $_.ifIndex -AddressFamily IPv4 -EA SilentlyContinue).ServerAddresses)
@@ -252,12 +247,11 @@ function Lock-DNS {
             $changed = $true
         }
         netsh interface ipv6 delete dnsservers "$($_.Name)" all 2>$null | Out-Null
-        if (-not $hasV6Rdp) {
-            $b = Get-NetAdapterBinding -Name $_.Name -ComponentID ms_tcpip6 -EA SilentlyContinue | Select-Object -First 1
-            if ($b -and $b.Enabled) {
-                Disable-NetAdapterBinding -Name $_.Name -ComponentID ms_tcpip6 -Confirm:$false -EA SilentlyContinue | Out-Null
-                $changed = $true
-            }
+        # Pastikan ms_tcpip6 aktif di NIC fisik agar tun2socks --interface dual-stack UDP :0 tidak gagal WSAEINVAL
+        $b = Get-NetAdapterBinding -Name $_.Name -ComponentID ms_tcpip6 -EA SilentlyContinue | Select-Object -First 1
+        if ($b -and (-not $b.Enabled)) {
+            Enable-NetAdapterBinding -Name $_.Name -ComponentID ms_tcpip6 -Confirm:$false -EA SilentlyContinue | Out-Null
+            $changed = $true
         }
     }
     if ($changed) { ipconfig /flushdns 2>$null | Out-Null }
@@ -401,7 +395,7 @@ function Apply-KillSwitch([string]$proxyIP, [string]$proxyPort, [bool]$enableKs,
     New-NetFirewallRule -DisplayName "EarnApp-KS-Allow-LAN" -Group $FW_GROUP `
         -Direction Outbound -Action Allow -RemoteAddress $lanCidrs -EA SilentlyContinue | Out-Null
     New-NetFirewallRule -DisplayName "EarnApp-KS-Allow-DHCP" -Group $FW_GROUP `
-        -Direction Outbound -Action Allow -Protocol UDP -RemotePort @("67", "68") -EA SilentlyContinue | Out-Null
+        -Direction Outbound -Action Allow -Protocol UDP -RemoteAddress "0.0.0.0/0" -RemotePort @("67", "68") -EA SilentlyContinue | Out-Null
 
     # 5. ALLOW RDP (port lokal 3389 + IP admin RDP jika terdeteksi)
     New-NetFirewallRule -DisplayName "EarnApp-KS-Allow-RDP-Port" -Group $FW_GROUP `
@@ -424,9 +418,9 @@ function Apply-KillSwitch([string]$proxyIP, [string]$proxyPort, [bool]$enableKs,
             -Direction Outbound -Action Allow -Protocol TCP -RemoteAddress "$proxyIP/32" -RemotePort $proxyPort -EA SilentlyContinue | Out-Null
     }
 
-    # 8. ALLOW KHUSUS tun2socks.exe untuk SOCKS5 UDP ASSOCIATE relay (provider proxy sering memberi IP:port UDP relay berbeda!)
+    # 8. ALLOW KHUSUS tun2socks.exe untuk SOCKS5 UDP ASSOCIATE relay (IPv4-only agar IPv6 tetap 100% diblokir!)
     New-NetFirewallRule -DisplayName "EarnApp-KS-Allow-Tun2Socks-UDP" -Group $FW_GROUP `
-        -Direction Outbound -Action Allow -Program $T2S_EXE -Protocol UDP -EA SilentlyContinue | Out-Null
+        -Direction Outbound -Action Allow -Program $T2S_EXE -Protocol UDP -RemoteAddress "0.0.0.0/0" -EA SilentlyContinue | Out-Null
 
     # 9. Aktifkan Fail-Closed DefaultOutboundAction = Block di semua profil (blokir total semua trafik lain IPv4 + IPv6!)
     Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled True -DefaultOutboundAction Block -EA SilentlyContinue
@@ -921,10 +915,10 @@ try {
                 }
                 if ($bwSvc -and $bwSvc.Status -eq "Running" -and $nuTcp -eq 0) {
                     $script:ZERO_TCP_COUNT++
-                    if ($script:ZERO_TCP_COUNT -ge 6) {
+                    if ($script:ZERO_TCP_COUNT -ge 12) {
                         $script:ZERO_TCP_COUNT = 0
                         $script:NEEDS_EA = $true
-                        WL "[EARNAPP] net_updater32 TCP_EST=0 selama 60s -- menjadwalkan restart bersih..."
+                        WL "[EARNAPP] net_updater32 TCP_EST=0 selama 120s -- menjadwalkan restart bersih..."
                     }
                 } else {
                     $script:ZERO_TCP_COUNT = 0
