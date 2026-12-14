@@ -73,6 +73,138 @@ $PH = ""; $PP = ""; $PU = ""; $PW = ""
 $ENABLE_KS = if ($NoKillSwitch) { "0" } else { "1" }
 $cfgLoaded = $false
 
+function Parse-Socks5Spec([string]$rawSpec) {
+    $spec = if ($rawSpec) { $rawSpec.Trim() } else { "" }
+    if (-not $spec) { return @{ Ok = $false; Error = "Input proxy kosong." } }
+    $rh = ""; $rp = ""; $ru = ""; $rpw = ""
+    if ($spec -match '^socks5h?://') {
+        try {
+            $uri = [System.Uri]$spec
+            $rh = $uri.Host
+            $rp = [string]$uri.Port
+            if ($uri.UserInfo) {
+                $ui = $uri.UserInfo -split ':', 2
+                $ru = [uri]::UnescapeDataString($ui[0])
+                $rpw = if ($ui.Count -ge 2) { [uri]::UnescapeDataString($ui[1]) } else { "" }
+            }
+        } catch {
+            return @{ Ok = $false; Error = "Format URL SOCKS5 tidak valid." }
+        }
+    } else {
+        $parts = $spec -split ':', 4
+        $rh = $parts[0]
+        $rp = if ($parts.Count -ge 2) { $parts[1] } else { "" }
+        $ru = if ($parts.Count -ge 3) { $parts[2] } else { "" }
+        $rpw = if ($parts.Count -ge 4) { $parts[3] } else { "" }
+    }
+    if (-not $rh -or $rh -notmatch '^[A-Za-z0-9.\-]+$' -or $rh.StartsWith('.') -or $rh.EndsWith('.')) {
+        return @{ Ok = $false; Error = "Host proxy tidak valid. Gunakan IPv4 atau nama domain." }
+    }
+    if ($rp -notmatch '^\d+$' -or [int]$rp -lt 1 -or [int]$rp -gt 65535) {
+        return @{ Ok = $false; Error = "Port proxy harus angka 1-65535." }
+    }
+    if (($ru -and -not $rpw) -or (-not $ru -and $rpw)) {
+        return @{ Ok = $false; Error = "Username dan password harus diisi berpasangan." }
+    }
+    return @{ Ok = $true; Host = $rh; Port = $rp; User = $ru; Pass = $rpw; Error = "" }
+}
+
+function Test-EarnAppProxyHealth([string]$pHost, [string]$pPort, [string]$pUser, [string]$pPass) {
+    $res = [ordered]@{
+        ProxyAlive      = $false
+        EgressIp        = ""
+        Country         = ""
+        Asn             = ""
+        OrgName         = ""
+        City            = ""
+        Region          = ""
+        PeerJsOk        = $false
+        PeerCurlCode    = -1
+        CtrlBrightSdkOk = $false
+        BlockRedirect   = ""
+    }
+    $cExe = "$env:SystemRoot\System32\curl.exe"
+    if (-not (Test-Path $cExe)) { return $res }
+
+    $targetHost = $pHost
+    try {
+        $af = Get-NetFirewallRule -DisplayName "EarnApp-KS-Allow-Proxy-TCP" -EA SilentlyContinue |
+              Get-NetFirewallAddressFilter -EA SilentlyContinue | Select-Object -First 1
+        if ($af -and $af.RemoteAddress -match '^(\d{1,3}(?:\.\d{1,3}){3})(?:/32)?$') {
+            $targetHost = $Matches[1]
+        }
+    } catch {}
+
+    $authPart = if ($pUser) { "$([uri]::EscapeDataString($pUser)):$([uri]::EscapeDataString($pPass))@" } else { "" }
+    $pxDomUrl = "socks5h://${authPart}${targetHost}:${pPort}"
+    $pxIpUrl  = "socks5://${authPart}${targetHost}:${pPort}"
+
+    foreach ($ep in @("https://api.ipify.org", "https://icanhazip.com", "https://checkip.amazonaws.com")) {
+        $raw = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 5`nmax-time = 8" | & $cExe -4 -fs -K - $ep 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -eq 0 -and $raw -match '^\d{1,3}(\.\d{1,3}){3}$') {
+            $res.ProxyAlive = $true
+            $res.EgressIp = $raw
+            break
+        }
+    }
+    if (-not $res.ProxyAlive) {
+        $rawIpApi = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 5`nmax-time = 8" | & $cExe -4 -fs -K - "http://ip-api.com/json?fields=status,countryCode,regionName,city,isp,org,as,query" 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -eq 0 -and $rawIpApi -match '^\s*\{') {
+            try {
+                $ia = $rawIpApi | ConvertFrom-Json
+                if ($ia.query -match '^\d{1,3}(\.\d{1,3}){3}$') {
+                    $res.ProxyAlive = $true
+                    $res.EgressIp = $ia.query
+                    $res.Country  = [string]$ia.countryCode
+                    $res.OrgName  = if ($ia.isp) { [string]$ia.isp } else { [string]$ia.org }
+                    if ($ia.as -match '^AS(\d+)') { $res.Asn = $Matches[1] }
+                    $res.City     = [string]$ia.city
+                    $res.Region   = [string]$ia.regionName
+                }
+            } catch {}
+        }
+    }
+    if (-not $res.ProxyAlive) { return $res }
+
+    if (-not $res.OrgName) {
+        $rawBrd = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 7" | & $cExe -4 -fs -K - "https://brdtest.com/myip.json" 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -eq 0 -and $rawBrd -match '^\s*\{') {
+            try {
+                $b = $rawBrd | ConvertFrom-Json
+                $res.Country = [string]$b.country
+                if ($b.asn) {
+                    $res.Asn     = [string]$b.asn.asnum
+                    $res.OrgName = [string]$b.asn.org_name
+                }
+                if ($b.geo) {
+                    $res.City   = [string]$b.geo.city
+                    $res.Region = [string]$b.geo.region
+                }
+            } catch {}
+        }
+    }
+
+    # Test PeerJS IP+SNI (socks5:// + --resolve mengirim ATYP=1 IPv4 identik dengan tun2socks)
+    "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 8" | & $cExe -4 -fsI --resolve "p.l-conn.net:443:3.93.139.27" -K - "https://p.l-conn.net" 2>$null | Out-Null
+    $res.PeerCurlCode = $LASTEXITCODE
+    if ($res.PeerCurlCode -eq 0) {
+        $res.PeerJsOk = $true
+        return $res
+    }
+
+    "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 6" | & $cExe -4 -fsI --resolve "proxyjs.bright-sdk.com:443:3.93.139.27" -K - "https://proxyjs.bright-sdk.com" 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) { $res.CtrlBrightSdkOk = $true }
+
+    $httpOut = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 6" | & $cExe -4 -si -H "Host: p.l-conn.net" -K - "http://1.1.1.1" 2>$null | Out-String)
+    if ($httpOut -match '(?im)^Location:\s*(https?://\S+)') {
+        $loc = $Matches[1].Trim()
+        if ($loc -match 'cujo\.io|charter|spectrum|xfinity|comcast|cox\.|opendns|umbrella|cleanbrowsing|adguard|nextdns|block\.|warn\.html|blocked') {
+            $res.BlockRedirect = $loc
+        }
+    }
+    return $res
+}
+
 if ((Test-Path $CFG_FILE) -and -not $ForceReconfigure -and -not $ProxyInput) {
     $raw = @{}
     Get-Content -Path $CFG_FILE -Encoding UTF8 -EA SilentlyContinue | ForEach-Object {
@@ -106,33 +238,12 @@ if (-not $cfgLoaded) {
         Write-Host ""
         $ProxyInput = Read-Host "Masukkan proxy SOCKS5"
     }
-    $ProxyInput = $ProxyInput.Trim()
-    if ($ProxyInput -match '^socks5h?://') {
-        $uri = [System.Uri]$ProxyInput
-        $PH = $uri.Host
-        $PP = [string]$uri.Port
-        if ($uri.UserInfo) {
-            $ui = $uri.UserInfo -split ':', 2
-            $PU = [uri]::UnescapeDataString($ui[0])
-            $PW = if ($ui.Count -ge 2) { [uri]::UnescapeDataString($ui[1]) } else { "" }
-        }
-    } else {
-        $parts = $ProxyInput -split ':', 4
-        $PH = $parts[0]
-        $PP = if ($parts.Count -ge 2) { $parts[1] } else { "" }
-        $PU = if ($parts.Count -ge 3) { $parts[2] } else { "" }
-        $PW = if ($parts.Count -ge 4) { $parts[3] } else { "" }
-    }
-}
-
-if (-not $PH -or $PH -notmatch '^[A-Za-z0-9.\-]+$' -or $PH.StartsWith('.') -or $PH.EndsWith('.')) {
-    ERR "Host proxy tidak valid. Gunakan IPv4 atau nama domain."
-}
-if ($PP -notmatch '^\d+$' -or [int]$PP -lt 1 -or [int]$PP -gt 65535) {
-    ERR "Port proxy harus angka 1-65535."
-}
-if (($PU -and -not $PW) -or (-not $PU -and $PW)) {
-    ERR "Username dan password harus diisi berpasangan."
+    $parsed = Parse-Socks5Spec $ProxyInput
+    if (-not $parsed.Ok) { ERR $parsed.Error }
+    $PH = $parsed.Host; $PP = $parsed.Port; $PU = $parsed.User; $PW = $parsed.Pass
+} else {
+    $parsedCheck = Parse-Socks5Spec $(if ($PU) { "${PH}:${PP}:${PU}:${PW}" } else { "${PH}:${PP}" })
+    if (-not $parsedCheck.Ok) { ERR $parsedCheck.Error }
 }
 
 # Optional interactive auto-link token prompt (only if not passed via CLI & running interactively)
@@ -247,6 +358,59 @@ if ($ORIGINAL_IP -notmatch '^\d{1,3}(\.\d{1,3}){3}$') {
     ERR "Tidak bisa mengambil IP asli. Periksa koneksi internet / DNS."
 }
 OK "IP asli (direct): $ORIGINAL_IP"
+
+# ------------------------------------------------------------------------------
+# STEP 2.5 - Pre-Flight Proxy & PeerJS Compatibility Check (tanpa buang 6 menit)
+# ------------------------------------------------------------------------------
+while ($true) {
+    LOG "Pre-Flight Check: memverifikasi proxy ${PH}:${PP} & akses PeerJS EarnApp..."
+    $pf = Test-EarnAppProxyHealth $PH $PP $PU $PW
+    if (-not $pf.ProxyAlive) {
+        WARN "Proxy ${PH}:${PP} tidak merespons atau auth ditolak saat ini."
+        if ($wasCliProxy) {
+            WARN "Melanjutkan install dengan Fail-Closed Kill-Switch (supervisor akan auto-retry saat proxy aktif)."
+            break
+        }
+        $ansPf = Read-Host "  [R] Ganti proxy baru | [L] Tetap lanjut dengan proxy ini [R/l]"
+        if ($ansPf -match '^[Ll]') { break }
+    } else {
+        $ispInfo = if ($pf.OrgName) { "$($pf.OrgName)$(if ($pf.Asn) { " (AS$($pf.Asn))" })$(if ($pf.Country) { " [$($pf.Country)]" })" } elseif ($pf.Country) { "[$($pf.Country)]" } else { "(ISP tidak terbaca)" }
+        OK "Proxy Egress IP : $($pf.EgressIp) | $ispInfo"
+        if ($pf.EgressIp -eq $ORIGINAL_IP) {
+            WARN "Egress IP proxy SAMA dengan Direct IP ($ORIGINAL_IP)!"
+        }
+        if ($pf.PeerJsOk) {
+            OK "PeerJS SNI Test : OK (p.l-conn.net:443 lancar -- proxy siap Online & Earning!)"
+            break
+        }
+        if ($pf.BlockRedirect) {
+            WARN "PeerJS SNI Test : DIBLOKIR ISP/ROUTER EXIT! ($($pf.BlockRedirect))"
+            WARN "Penyebab : IP residensial keluar ($($pf.OrgName)) memakai filter keamanan / CUJO AI Security Shield yang memblokir domain *.l-conn.net!"
+            if ($pf.CtrlBrightSdkOk) {
+                WARN "Bukti    : IP BrightData yang sama (3.93.139.27:443) SUKSES untuk proxyjs.bright-sdk.com, tapi di-reset + redirect Security Shield untuk p.l-conn.net."
+            }
+        } elseif ($pf.PeerCurlCode -eq 35 -and $pf.CtrlBrightSdkOk) {
+            WARN "PeerJS SNI Test : DIBLOKIR FILTER SNI (p.l-conn.net:443 direset TLS / curl 35, sedangkan proxyjs.bright-sdk.com:443 di IP yg sama OK!)."
+            WARN "Penyebab : Exit node / ISP ($($pf.OrgName)) memfilter SNI *.l-conn.net -- EarnApp akan tetap Offline pada IP ini."
+        } else {
+            WARN "PeerJS SNI Test : Gagal menghubungi p.l-conn.net via proxy (curl exit $($pf.PeerCurlCode))."
+        }
+        if ($wasCliProxy) {
+            WARN "Mode non-interaktif (-ProxyInput): tetap lanjut install (ganti session nanti via 'proxy-change')."
+            break
+        }
+        $ansPf = Read-Host "  Disarankan ganti session/proxy non-Charter sekarang! [R] Ganti proxy | [L] Tetap lanjut [R/l]"
+        if ($ansPf -match '^[Ll]') { break }
+    }
+    $newRaw = Read-Host "  Masukkan proxy SOCKS5 baru"
+    $np = Parse-Socks5Spec $newRaw
+    if (-not $np.Ok) {
+        WARN $np.Error
+        continue
+    }
+    $PH = $np.Host; $PP = $np.Port; $PU = $np.User; $PW = $np.Pass
+    OK "Menguji proxy pengganti: ${PH}:${PP}$(if ($PU) { " ($PU)" })"
+}
 
 # ------------------------------------------------------------------------------
 # STEP 3 - Siapkan binaries (NSSM, tun2socks, wintun, official earnapp-setup.exe)
@@ -1374,166 +1538,227 @@ if (-not (Test-Path $CONFIG_PATH)) {
     exit 1
 }
 
-$old = @{}
-Get-Content -Path $CONFIG_PATH -Encoding UTF8 -EA SilentlyContinue | ForEach-Object {
-    $line = $_.TrimStart([char]0xFEFF).TrimEnd("`r")
-    if ($line -match '^(\w+)=(.*)$') { $old[$Matches[1]] = $Matches[2] }
-}
+function Test-ProxyChangePeerJs([string]$h, [string]$p, [string]$u, [string]$pw) {
+    $res = [ordered]@{ Org = ""; Country = ""; Asn = ""; City = ""; Region = ""; PeerOk = $false; CurlCode = -1; CtrlOk = $false; BlockUrl = "" }
+    $curlExe = "$env:SystemRoot\System32\curl.exe"
+    if (-not (Test-Path $curlExe)) { return $res }
 
-Write-Host ""
-Write-Host "  ================================================" -ForegroundColor Cyan
-Write-Host "    EARNAPP PROXY CHANGE (LIVE RELOAD)" -ForegroundColor Cyan
-Write-Host "  ================================================" -ForegroundColor Cyan
-Write-Host "  Proxy saat ini : $($old['PROXY_HOST']):$($old['PROXY_PORT'])" -ForegroundColor DarkGray
-Write-Host ""
-
-if (-not $Proxy) {
-    Write-Host "  Format yang didukung:" -ForegroundColor Yellow
-    Write-Host "    host:port"
-    Write-Host "    host:port:username:password"
-    Write-Host "    socks5://username:password@host:port"
-    Write-Host ""
-    $Proxy = Read-Host "  Masukkan proxy baru (kosongkan untuk batal)"
-}
-
-$Proxy = $Proxy.Trim()
-if (-not $Proxy) {
-    Write-Host "Dibatalkan." -ForegroundColor Yellow
-    exit 0
-}
-
-$h = ""; $p = ""; $u = ""; $pw = ""
-if ($Proxy -match '^socks5h?://') {
+    $sniHost = $h
     try {
-        $uri = [System.Uri]$Proxy
-        $h = $uri.Host
-        $p = [string]$uri.Port
-        if ($uri.UserInfo) {
-            $ui = $uri.UserInfo -split ':', 2
-            $u  = [uri]::UnescapeDataString($ui[0])
-            $pw = if ($ui.Count -ge 2) { [uri]::UnescapeDataString($ui[1]) } else { "" }
+        $af = Get-NetFirewallRule -DisplayName "EarnApp-KS-Allow-Proxy-TCP" -EA SilentlyContinue | Get-NetFirewallAddressFilter -EA SilentlyContinue | Select-Object -First 1
+        if ($af -and $af.RemoteAddress -match '^(\d{1,3}(?:\.\d{1,3}){3})(?:/32)?$') { $sniHost = $Matches[1] }
+    } catch {}
+
+    $auth = if ($u) { "$([uri]::EscapeDataString($u)):$([uri]::EscapeDataString($pw))@" } else { "" }
+    $pxDomUrl = "socks5h://${auth}${sniHost}:${p}"
+    $pxIpUrl  = "socks5://${auth}${sniHost}:${p}"
+
+    $rawBrd = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 7" | & $curlExe -4 -fs -K - "https://brdtest.com/myip.json" 2>$null | Out-String).Trim()
+    if ($LASTEXITCODE -eq 0 -and $rawBrd -match '^\s*\{') {
+        try {
+            $b = $rawBrd | ConvertFrom-Json
+            $res.Country = [string]$b.country
+            if ($b.asn) { $res.Asn = [string]$b.asn.asnum; $res.Org = [string]$b.asn.org_name }
+            if ($b.geo) { $res.City = [string]$b.geo.city; $res.Region = [string]$b.geo.region }
+        } catch {}
+    }
+
+    "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 8" | & $curlExe -4 -fsI --resolve "p.l-conn.net:443:3.93.139.27" -K - "https://p.l-conn.net" 2>$null | Out-Null
+    $res.CurlCode = $LASTEXITCODE
+    if ($res.CurlCode -eq 0) {
+        $res.PeerOk = $true
+        return $res
+    }
+
+    "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 6" | & $curlExe -4 -fsI --resolve "proxyjs.bright-sdk.com:443:3.93.139.27" -K - "https://proxyjs.bright-sdk.com" 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) { $res.CtrlOk = $true }
+
+    $httpOut = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 6" | & $curlExe -4 -si -H "Host: p.l-conn.net" -K - "http://1.1.1.1" 2>$null | Out-String)
+    if ($httpOut -match '(?im)^Location:\s*(https?://\S+)') {
+        $loc = $Matches[1].Trim()
+        if ($loc -match 'cujo\.io|charter|spectrum|xfinity|comcast|cox\.|opendns|umbrella|cleanbrowsing|adguard|nextdns|block\.|warn\.html|blocked') {
+            $res.BlockUrl = $loc
         }
-    } catch {
-        Write-Host "[ERROR] Format URL SOCKS5 tidak valid." -ForegroundColor Red
+    }
+    return $res
+}
+
+$wasCliNewProxy = [bool]($Proxy -and $Proxy.Trim())
+
+while ($true) {
+    $old = @{}
+    Get-Content -Path $CONFIG_PATH -Encoding UTF8 -EA SilentlyContinue | ForEach-Object {
+        $line = $_.TrimStart([char]0xFEFF).TrimEnd("`r")
+        if ($line -match '^(\w+)=(.*)$') { $old[$Matches[1]] = $Matches[2] }
+    }
+
+    Write-Host ""
+    Write-Host "  ================================================" -ForegroundColor Cyan
+    Write-Host "    EARNAPP PROXY CHANGE (LIVE RELOAD)" -ForegroundColor Cyan
+    Write-Host "  ================================================" -ForegroundColor Cyan
+    Write-Host "  Proxy saat ini : $($old['PROXY_HOST']):$($old['PROXY_PORT'])" -ForegroundColor DarkGray
+    Write-Host ""
+
+    if (-not $Proxy) {
+        Write-Host "  Format yang didukung:" -ForegroundColor Yellow
+        Write-Host "    host:port"
+        Write-Host "    host:port:username:password"
+        Write-Host "    socks5://username:password@host:port"
+        Write-Host ""
+        $Proxy = Read-Host "  Masukkan proxy baru (kosongkan untuk batal)"
+    }
+
+    $Proxy = $Proxy.Trim()
+    if (-not $Proxy) {
+        Write-Host "Dibatalkan." -ForegroundColor Yellow
+        exit 0
+    }
+
+    $h = ""; $p = ""; $u = ""; $pw = ""
+    if ($Proxy -match '^socks5h?://') {
+        try {
+            $uri = [System.Uri]$Proxy
+            $h = $uri.Host
+            $p = [string]$uri.Port
+            if ($uri.UserInfo) {
+                $ui = $uri.UserInfo -split ':', 2
+                $u  = [uri]::UnescapeDataString($ui[0])
+                $pw = if ($ui.Count -ge 2) { [uri]::UnescapeDataString($ui[1]) } else { "" }
+            }
+        } catch {
+            Write-Host "[ERROR] Format URL SOCKS5 tidak valid." -ForegroundColor Red
+            if ($wasCliNewProxy) { exit 1 }
+            $Proxy = ""; continue
+        }
+    } else {
+        $parts = $Proxy -split ':', 4
+        $h  = $parts[0]
+        $p  = if ($parts.Count -ge 2) { $parts[1] } else { "" }
+        $u  = if ($parts.Count -ge 3) { $parts[2] } else { "" }
+        $pw = if ($parts.Count -ge 4) { $parts[3] } else { "" }
+    }
+
+    if (-not $h -or $h -notmatch '^[A-Za-z0-9.\-]+$' -or $h.StartsWith('.') -or $h.EndsWith('.')) {
+        Write-Host "[ERROR] Host tidak valid: $h" -ForegroundColor Red
+        if ($wasCliNewProxy) { exit 1 }
+        $Proxy = ""; continue
+    }
+    if ($p -notmatch '^\d+$' -or [int]$p -lt 1 -or [int]$p -gt 65535) {
+        Write-Host "[ERROR] Port harus angka 1-65535: $p" -ForegroundColor Red
+        if ($wasCliNewProxy) { exit 1 }
+        $Proxy = ""; continue
+    }
+    if (($u -and -not $pw) -or (-not $u -and $pw)) {
+        Write-Host "[ERROR] Username dan password harus diisi berpasangan." -ForegroundColor Red
+        if ($wasCliNewProxy) { exit 1 }
+        $Proxy = ""; continue
+    }
+
+    $expectedDirect = if ($old['EXPECTED_DIRECT_IP']) { $old['EXPECTED_DIRECT_IP'] } else { "" }
+    $enableKs       = if ($old.ContainsKey('ENABLE_KILL_SWITCH')) { $old['ENABLE_KILL_SWITCH'] } else { "1" }
+    $rdpIp          = if ($old['RDP_ADMIN_IP']) { $old['RDP_ADMIN_IP'] } else { "" }
+
+    $outLines = @(
+        "PROXY_HOST=$h",
+        "PROXY_PORT=$p",
+        "PROXY_USER=$u",
+        "PROXY_PASS=$pw",
+        "EXPECTED_DIRECT_IP=$expectedDirect",
+        "ENABLE_KILL_SWITCH=$enableKs"
+    )
+    if ($rdpIp) { $outLines += "RDP_ADMIN_IP=$rdpIp" }
+
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    Remove-Item $TARGET_FILE, $DOWN_FILE -Force -EA SilentlyContinue
+    [System.IO.File]::WriteAllLines($CONFIG_PATH, $outLines, $utf8NoBom)
+    [System.IO.File]::WriteAllText($RELOAD_FLAG, "reload`n", $utf8NoBom)
+
+    Write-Host "[+] Konfigurasi proxy baru tersimpan: ${h}:${p}" -ForegroundColor Green
+
+    $svc = Get-Service "EarnAppTunnel" -EA SilentlyContinue
+    if (-not $svc) {
+        Write-Host "[!] Service EarnAppTunnel belum terinstall. Jalankan win-install.ps1 / SETUP-SERVICES.bat." -ForegroundColor Red
         exit 1
     }
-} else {
-    $parts = $Proxy -split ':', 4
-    $h  = $parts[0]
-    $p  = if ($parts.Count -ge 2) { $parts[1] } else { "" }
-    $u  = if ($parts.Count -ge 3) { $parts[2] } else { "" }
-    $pw = if ($parts.Count -ge 4) { $parts[3] } else { "" }
-}
 
-if (-not $h -or $h -notmatch '^[A-Za-z0-9.\-]+$' -or $h.StartsWith('.') -or $h.EndsWith('.')) {
-    Write-Host "[ERROR] Host tidak valid: $h" -ForegroundColor Red
-    exit 1
-}
-if ($p -notmatch '^\d+$' -or [int]$p -lt 1 -or [int]$p -gt 65535) {
-    Write-Host "[ERROR] Port harus angka 1-65535: $p" -ForegroundColor Red
-    exit 1
-}
-if (($u -and -not $pw) -or (-not $u -and $pw)) {
-    Write-Host "[ERROR] Username dan password harus diisi berpasangan." -ForegroundColor Red
-    exit 1
-}
+    if ($svc.Status -ne 'Running') {
+        Write-Host "[*] Menyalakan service EarnAppTunnel..." -ForegroundColor Yellow
+        Start-Service "EarnAppTunnel" -EA SilentlyContinue
+    } else {
+        Write-Host "[*] Sinyal reload dikirim ke supervisor (kill-switch tetap fail-closed)..." -ForegroundColor Yellow
+    }
 
-$expectedDirect = if ($old['EXPECTED_DIRECT_IP']) { $old['EXPECTED_DIRECT_IP'] } else { "" }
-$enableKs       = if ($old.ContainsKey('ENABLE_KILL_SWITCH')) { $old['ENABLE_KILL_SWITCH'] } else { "1" }
-$rdpIp          = if ($old['RDP_ADMIN_IP']) { $old['RDP_ADMIN_IP'] } else { "" }
+    Write-Host "[*] Memverifikasi tunnel baru secara realtime (maks 35 detik)..." -ForegroundColor Yellow
+    $verifiedIp = ""
+    $lastAlert  = ""
+    for ($sec = 1; $sec -le 35; $sec++) {
+        Start-Sleep -Seconds 1
+        if (Test-Path $TARGET_FILE) {
+            $cand = (Get-Content $TARGET_FILE -EA SilentlyContinue | Out-String).Trim()
+            if ($cand -match '^\d{1,3}(\.\d{1,3}){3}$' -and (-not $expectedDirect -or $cand -ne $expectedDirect)) {
+                $verifiedIp = $cand
+                break
+            }
+        }
+        if (Test-Path $DOWN_FILE) {
+            $lastAlert = (Get-Content $DOWN_FILE -EA SilentlyContinue | Out-String).Trim()
+        }
+        if ($sec % 5 -eq 0) {
+            Write-Host "    [${sec}s] Menunggu tunnel... $(if ($lastAlert) { "($lastAlert)" })" -ForegroundColor DarkGray
+        }
+    }
 
-$outLines = @(
-    "PROXY_HOST=$h",
-    "PROXY_PORT=$p",
-    "PROXY_USER=$u",
-    "PROXY_PASS=$pw",
-    "EXPECTED_DIRECT_IP=$expectedDirect",
-    "ENABLE_KILL_SWITCH=$enableKs"
-)
-if ($rdpIp) { $outLines += "RDP_ADMIN_IP=$rdpIp" }
-
-$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-Remove-Item $TARGET_FILE, $DOWN_FILE -Force -EA SilentlyContinue
-[System.IO.File]::WriteAllLines($CONFIG_PATH, $outLines, $utf8NoBom)
-[System.IO.File]::WriteAllText($RELOAD_FLAG, "reload`n", $utf8NoBom)
-
-Write-Host "[+] Konfigurasi proxy baru tersimpan: ${h}:${p}" -ForegroundColor Green
-
-$svc = Get-Service "EarnAppTunnel" -EA SilentlyContinue
-if (-not $svc) {
-    Write-Host "[!] Service EarnAppTunnel belum terinstall. Jalankan win-install.ps1 / SETUP-SERVICES.bat." -ForegroundColor Red
-    exit 1
-}
-
-if ($svc.Status -ne 'Running') {
-    Write-Host "[*] Menyalakan service EarnAppTunnel..." -ForegroundColor Yellow
-    Start-Service "EarnAppTunnel" -EA SilentlyContinue
-} else {
-    Write-Host "[*] Sinyal reload dikirim ke supervisor (kill-switch tetap fail-closed)..." -ForegroundColor Yellow
-}
-
-Write-Host "[*] Memverifikasi tunnel baru secara realtime (maks 35 detik)..." -ForegroundColor Yellow
-$verifiedIp = ""
-$lastAlert  = ""
-for ($sec = 1; $sec -le 35; $sec++) {
-    Start-Sleep -Seconds 1
-    if (Test-Path $TARGET_FILE) {
-        $cand = (Get-Content $TARGET_FILE -EA SilentlyContinue | Out-String).Trim()
-        if ($cand -match '^\d{1,3}(\.\d{1,3}){3}$' -and (-not $expectedDirect -or $cand -ne $expectedDirect)) {
-            $verifiedIp = $cand
+    Write-Host ""
+    if ($verifiedIp) {
+        $bwSvc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
+        if ($bwSvc) {
+            Write-Host "[+] SUKSES! Tunnel aktif dengan proxy baru!" -ForegroundColor Green
+            Write-Host "    Proxy      : ${h}:${p}" -ForegroundColor Cyan
+            Write-Host "    Egress IP  : $verifiedIp (Direct: $(if ($expectedDirect) { $expectedDirect } else { 'unknown' }))" -ForegroundColor Green
+            Write-Host "    BW Service : $($bwSvc.Status) (luminati_net_updater_win_earnapp_com)" -ForegroundColor Green
+        } else {
+            $sdkSt = (Get-Service "EarnAppSDK" -EA SilentlyContinue).Status
+            Write-Host "[+] SUKSES! Tunnel aktif dengan proxy baru!" -ForegroundColor Green
+            Write-Host "    Proxy     : ${h}:${p}" -ForegroundColor Cyan
+            Write-Host "    Egress IP : $verifiedIp (Direct: $(if ($expectedDirect) { $expectedDirect } else { 'unknown' }))" -ForegroundColor Green
+            if ($sdkSt) { Write-Host "    EarnAppSDK: $sdkSt" -ForegroundColor Green }
+        }
+        $pj = Test-ProxyChangePeerJs $h $p $u $pw
+        if ($pj.Org) {
+            $locTxt = if ($pj.City) { " - $($pj.City)$(if ($pj.Region) { ", $($pj.Region)" })" } else { "" }
+            Write-Host "    Egress ISP : $($pj.Org)$(if ($pj.Asn) { " (AS$($pj.Asn))" }) [$($pj.Country)$locTxt]" -ForegroundColor Cyan
+        }
+        if ($pj.PeerOk) {
+            Write-Host "    PeerJS SNI : OK (p.l-conn.net:443 diizinkan -- siap Online & Earning!)" -ForegroundColor Green
             break
         }
-    }
-    if (Test-Path $DOWN_FILE) {
-        $lastAlert = (Get-Content $DOWN_FILE -EA SilentlyContinue | Out-String).Trim()
-    }
-    if ($sec % 5 -eq 0) {
-        Write-Host "    [${sec}s] Menunggu tunnel... $(if ($lastAlert) { "($lastAlert)" })" -ForegroundColor DarkGray
-    }
-}
-
-Write-Host ""
-if ($verifiedIp) {
-    $bwSvc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
-    if ($bwSvc) {
-        Write-Host "[+] SUKSES! Tunnel aktif dengan proxy baru!" -ForegroundColor Green
-        Write-Host "    Proxy      : ${h}:${p}" -ForegroundColor Cyan
-        Write-Host "    Egress IP  : $verifiedIp (Direct: $(if ($expectedDirect) { $expectedDirect } else { 'unknown' }))" -ForegroundColor Green
-        Write-Host "    BW Service : $($bwSvc.Status) (luminati_net_updater_win_earnapp_com)" -ForegroundColor Green
+        if ($pj.BlockUrl) {
+            Write-Host "    [!] PeerJS SNI : DIBLOKIR ISP EXIT ($($pj.BlockUrl))!" -ForegroundColor Red
+            Write-Host "        IP residensial ($($pj.Org)) memakai Security Shield / CUJO AI terhadap *.l-conn.net." -ForegroundColor Yellow
+            if ($pj.CtrlOk) {
+                Write-Host "        (proxyjs.bright-sdk.com:443 di IP yg sama OK -> hanya domain *.l-conn.net yg diblokir ISP!)" -ForegroundColor DarkGray
+            }
+        } elseif ($pj.CurlCode -eq 35 -and $pj.CtrlOk) {
+            Write-Host "    [!] PeerJS SNI : DIBLOKIR FILTER SNI (p.l-conn.net direset TLS / curl 35, proxyjs.bright-sdk.com OK)!" -ForegroundColor Red
+            Write-Host "        ISP / exit node ini memfilter domain PeerJS EarnApp -- ganti ke session/provider non-Charter." -ForegroundColor Yellow
+        } else {
+            Write-Host "    [!] PeerJS SNI (p.l-conn.net) gagal via proxy (curl exit $($pj.CurlCode)) -- cek 'earnapp-status' beberapa saat lagi." -ForegroundColor Yellow
+        }
+        if (-not $wasCliNewProxy -and ($pj.BlockUrl -or $pj.CurlCode -eq 35)) {
+            $again = Read-Host "  Ganti ke proxy / session lain sekarang? [Y/n]"
+            if ($again -notmatch '^[Nn]') {
+                $Proxy = ""
+                continue
+            }
+        }
+        break
     } else {
-        $sdkSt = (Get-Service "EarnAppSDK" -EA SilentlyContinue).Status
-        Write-Host "[+] SUKSES! Tunnel aktif dengan proxy baru!" -ForegroundColor Green
-        Write-Host "    Proxy     : ${h}:${p}" -ForegroundColor Cyan
-        Write-Host "    Egress IP : $verifiedIp (Direct: $(if ($expectedDirect) { $expectedDirect } else { 'unknown' }))" -ForegroundColor Green
-        if ($sdkSt) { Write-Host "    EarnAppSDK: $sdkSt" -ForegroundColor Green }
+        Write-Host "[!] Proxy baru belum terverifikasi dalam 35 detik." -ForegroundColor Yellow
+        if ($lastAlert) { Write-Host "    Status: $lastAlert" -ForegroundColor Red }
+        Write-Host "    Supervisor tetap auto-retry di background." -ForegroundColor Yellow
+        Write-Host "    Jika proxy mati/habis, jalankan lagi: proxy-change" -ForegroundColor Cyan
+        break
     }
-    $curlExe = "$env:SystemRoot\System32\curl.exe"
-    if (Test-Path $curlExe) {
-        $sniHost = $h
-        try {
-            $af = Get-NetFirewallRule -DisplayName "EarnApp-KS-Allow-Proxy-TCP" -EA SilentlyContinue | Get-NetFirewallAddressFilter -EA SilentlyContinue | Select-Object -First 1
-            if ($af -and $af.RemoteAddress -match '^(\d{1,3}(?:\.\d{1,3}){3})(?:/32)?$') { $sniHost = $Matches[1] }
-        } catch {}
-        $sniProxyUrl = if ($u) {
-            "socks5h://$([uri]::EscapeDataString($u)):$([uri]::EscapeDataString($pw))@${sniHost}:${p}"
-        } else {
-            "socks5h://${sniHost}:${p}"
-        }
-        "proxy = `"$sniProxyUrl`"`nconnect-timeout = 4`nmax-time = 8" | & $curlExe -4 -fsSI --resolve "p.l-conn.net:443:3.93.139.27" -K - "https://p.l-conn.net" >$null 2>&1
-        if ($LASTEXITCODE -eq 0) {
-            Write-Host "    PeerJS SNI : OK (p.l-conn.net diizinkan proxy)" -ForegroundColor Green
-        } elseif ($LASTEXITCODE -eq 35) {
-            Write-Host "    [!] PeerJS SNI : DIBLOKIR PROXY (p.l-conn.net direset TLS / curl exit 35)!" -ForegroundColor Red
-            Write-Host "        Proxy/provider ini mereset koneksi PeerJS EarnApp -- ganti session/provider lain." -ForegroundColor Yellow
-        } else {
-            Write-Host "    [!] PeerJS SNI (p.l-conn.net) gagal via proxy (curl exit $LASTEXITCODE) -- cek 'earnapp-status' beberapa saat lagi." -ForegroundColor Yellow
-        }
-    }
-} else {
-    Write-Host "[!] Proxy baru belum terverifikasi dalam 35 detik." -ForegroundColor Yellow
-    if ($lastAlert) { Write-Host "    Status: $lastAlert" -ForegroundColor Red }
-    Write-Host "    Supervisor tetap auto-retry di background." -ForegroundColor Yellow
-    Write-Host "    Jika proxy mati/habis, jalankan lagi: proxy-change" -ForegroundColor Cyan
 }
 Write-Host "    Live log: Get-Content `"$LOG_DIR\supervisor.log`" -Tail 20 -Wait" -ForegroundColor DarkGray
 Write-Host ""
@@ -1618,11 +1843,16 @@ $ks  = @(Get-NetFirewallRule -Group $FW_GROUP -EA SilentlyContinue)
 
 $c1  = if ($s1 -and $s1.Status -eq "Running") { "Green" } else { "Red" }
 $cbw = if ($bw -and $bw.Status -eq "Running") { "Green" } else { "Red" }
-$nuTcp = if ($nu) { @(Get-NetTCPConnection -OwningProcess $nu.Id -State Established -EA SilentlyContinue).Count } else { 0 }
+$nuConns = if ($nu) { @(Get-NetTCPConnection -OwningProcess $nu.Id -State Established -EA SilentlyContinue) } else { @() }
+$nuTcp = $nuConns.Count
 Write-Host ("  EarnAppTunnel    : {0}" -f $(if ($s1) { $s1.Status } else { "Not Installed" })) -ForegroundColor $c1
 Write-Host ("  EarnApp BW Svc   : {0}" -f $(if ($bw) { "$($bw.Status) (luminati_net_updater_win_earnapp_com)" } else { "Not Installed (jalankan ulang installer / klik I Agree di EarnApp)" })) -ForegroundColor $cbw
 Write-Host ("  tun2socks        : {0}" -f $(if ($t2s) { "PID $($t2s.Id) | $([Math]::Round($t2s.WorkingSet64/1MB,1)) MB" } else { "Stopped" })) -ForegroundColor $(if ($t2s) { "Green" } else { "Red" })
 Write-Host ("  net_updater32    : {0}" -f $(if ($nu) { "PID $($nu.Id) | $([Math]::Round($nu.WorkingSet64/1MB,1)) MB | TCP_EST=$nuTcp" } else { "Stopped" })) -ForegroundColor $(if ($nu -and $nuTcp -gt 0) { "Green" } elseif ($nu) { "Yellow" } else { "Red" })
+if ($nuTcp -gt 0) {
+    $epList = @($nuConns | ForEach-Object { "$($_.RemoteAddress):$($_.RemotePort)" } | Select-Object -Unique | Select-Object -First 4) -join ", "
+    Write-Host ("  BW Endpoints     : {0}" -f $epList) -ForegroundColor DarkGray
+}
 $guiLabel = if ($ea) { "PID $($ea.Id) | $([Math]::Round($ea.WorkingSet64/1MB,1)) MB (Running)" } elseif ($bw -and $bw.Status -eq "Running") { "Closed (Headless Mode)" } else { "Not Running" }
 Write-Host ("  earnapp.exe GUI  : {0}" -f $guiLabel) -ForegroundColor $(if ($ea) { "Green" } else { "DarkGray" })
 
@@ -1668,18 +1898,35 @@ if ($tun -and $tun.Status -eq "Up" -and (-not $jscidVal) -and (Test-Path "$env:S
             $af = Get-NetFirewallRule -DisplayName "EarnApp-KS-Allow-Proxy-TCP" -EA SilentlyContinue | Get-NetFirewallAddressFilter -EA SilentlyContinue | Select-Object -First 1
             if ($af -and $af.RemoteAddress -match '^(\d{1,3}(?:\.\d{1,3}){3})(?:/32)?$') { $sniHost = $Matches[1] }
         } catch {}
-        $sniProxyUrl = if ($sniPU) {
-            "socks5h://$([uri]::EscapeDataString($sniPU)):$([uri]::EscapeDataString($sniPW))@${sniHost}:${sniPP}"
+        $sniAuth = if ($sniPU) { "$([uri]::EscapeDataString($sniPU)):$([uri]::EscapeDataString($sniPW))@" } else { "" }
+        $sniDomUrl = "socks5h://${sniAuth}${sniHost}:${sniPP}"
+        $sniIpUrl  = "socks5://${sniAuth}${sniHost}:${sniPP}"
+        $cSt = "$env:SystemRoot\System32\curl.exe"
+        "proxy = `"$sniIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 8" | & $cSt -4 -fsI --resolve "p.l-conn.net:443:3.93.139.27" -K - "https://p.l-conn.net" 2>$null | Out-Null
+        $plRc = $LASTEXITCODE
+        if ($plRc -eq 0) {
+            Write-Host "  PeerJS SNI Test  : OK (p.l-conn.net:443 via proxy lancar)" -ForegroundColor Green
         } else {
-            "socks5h://${sniHost}:${sniPP}"
-        }
-        "proxy = `"$sniProxyUrl`"`nconnect-timeout = 4`nmax-time = 8" | & "$env:SystemRoot\System32\curl.exe" -4 -fsSI --resolve "p.l-conn.net:443:3.93.139.27" -K - "https://p.l-conn.net" >$null 2>&1
-        if ($LASTEXITCODE -eq 0) {
-            Write-Host "  PeerJS SNI Test  : OK (p.l-conn.net via proxy lancar)" -ForegroundColor Green
-        } elseif ($LASTEXITCODE -eq 35) {
-            Write-Host "  PeerJS SNI Test  : DIBLOKIR PROXY (p.l-conn.net direset TLS / curl exit 35 -> ganti proxy/provider via 'proxy-change')" -ForegroundColor Red
-        } else {
-            Write-Host "  PeerJS SNI Test  : Gagal menghubungi p.l-conn.net via proxy (curl exit $LASTEXITCODE)" -ForegroundColor Yellow
+            "proxy = `"$sniIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 6" | & $cSt -4 -fsI --resolve "proxyjs.bright-sdk.com:443:3.93.139.27" -K - "https://proxyjs.bright-sdk.com" 2>$null | Out-Null
+            $ctrlOk = ($LASTEXITCODE -eq 0)
+            $blkUrl = ""
+            $httpOut = ("proxy = `"$sniDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 6" | & $cSt -4 -si -H "Host: p.l-conn.net" -K - "http://1.1.1.1" 2>$null | Out-String)
+            if ($httpOut -match '(?im)^Location:\s*(https?://\S+)') {
+                $candLoc = $Matches[1].Trim()
+                if ($candLoc -match 'cujo\.io|charter|spectrum|xfinity|comcast|cox\.|opendns|umbrella|cleanbrowsing|adguard|nextdns|block\.|warn\.html|blocked') {
+                    $blkUrl = $candLoc
+                }
+            }
+            if ($blkUrl) {
+                Write-Host "  PeerJS SNI Test  : DIBLOKIR ISP EXIT ($blkUrl)" -ForegroundColor Red
+                Write-Host ("  PeerJS Analisis  : Router/ISP pemilik IP keluar memblokir *.l-conn.net (Security Shield / CUJO AI){0} -> ganti session/IP via 'proxy-change'" -f $(if ($ctrlOk) { "; proxyjs.bright-sdk.com di IP sama OK" } else { "" })) -ForegroundColor Yellow
+            } elseif ($plRc -eq 35 -and $ctrlOk) {
+                Write-Host "  PeerJS SNI Test  : DIBLOKIR FILTER SNI (p.l-conn.net direset TLS / curl 35, sedangkan proxyjs.bright-sdk.com:443 OK -> ganti IP/session via 'proxy-change')" -ForegroundColor Red
+            } elseif ($plRc -eq 35) {
+                Write-Host "  PeerJS SNI Test  : DIBLOKIR / RESET TLS (p.l-conn.net curl exit 35 -> ganti session/provider via 'proxy-change')" -ForegroundColor Red
+            } else {
+                Write-Host "  PeerJS SNI Test  : Gagal menghubungi p.l-conn.net via proxy (curl exit $plRc)" -ForegroundColor Yellow
+            }
         }
     }
 }
@@ -1716,6 +1963,18 @@ if ($liveIp) {
         Write-Host ("  Live Egress IP   : {0}  [!! LEAK - DIRECT IP !!]" -f $liveIp) -ForegroundColor Red
     } else {
         Write-Host ("  Live Egress IP   : {0} (MASKED via SOCKS5)" -f $liveIp) -ForegroundColor Green
+        if (Test-Path $curlExe) {
+            $rawAsn = ("noproxy = `"*`"" | & $curlExe -4 -fs --connect-timeout 3 --max-time 5 -K - "https://brdtest.com/myip.json" 2>$null | Out-String).Trim()
+            if ($LASTEXITCODE -eq 0 -and $rawAsn -match '^\s*\{') {
+                try {
+                    $b = $rawAsn | ConvertFrom-Json
+                    if ($b.asn -and $b.asn.org_name) {
+                        $locS = if ($b.geo -and $b.geo.city) { " - $($b.geo.city)$(if ($b.geo.region) { ", $($b.geo.region)" })" } else { "" }
+                        Write-Host ("  Egress ISP       : {0} (AS{1}) [{2}{3}]" -f $b.asn.org_name, $b.asn.asnum, $b.country, $locS) -ForegroundColor Cyan
+                    }
+                } catch {}
+            }
+        }
     }
 } elseif ($ks.Count -gt 0 -and (Test-Path "$BASE_DIR\proxy_down.txt")) {
     $downReason = (Get-Content "$BASE_DIR\proxy_down.txt" -EA SilentlyContinue | Out-String).Trim()
@@ -2744,26 +3003,19 @@ if ($bwReady) {
     }
     if (-not $peerOk) {
         WARN "net_updater32 belum menghasilkan JSCID (PeerJS ready) dalam 45 detik."
-        if (Test-Path $curlExe) {
-            $sniHost2 = $PH
-            try {
-                $af2 = Get-NetFirewallRule -DisplayName "EarnApp-KS-Allow-Proxy-TCP" -EA SilentlyContinue | Get-NetFirewallAddressFilter -EA SilentlyContinue | Select-Object -First 1
-                if ($af2 -and $af2.RemoteAddress -match '^(\d{1,3}(?:\.\d{1,3}){3})(?:/32)?$') { $sniHost2 = $Matches[1] }
-            } catch {}
-            $sniProxyUrl2 = if ($PU) {
-                "socks5h://$([uri]::EscapeDataString($PU)):$([uri]::EscapeDataString($PW))@${sniHost2}:${PP}"
-            } else {
-                "socks5h://${sniHost2}:${PP}"
-            }
-            "proxy = `"$sniProxyUrl2`"`nconnect-timeout = 4`nmax-time = 8" | & $curlExe -4 -fsSI --resolve "p.l-conn.net:443:3.93.139.27" -K - "https://p.l-conn.net" >$null 2>&1
-            if ($LASTEXITCODE -eq 35) {
-                WARN "TERDETEKSI: Proxy SOCKS5 ini memblokir/mereset TLS SNI 'p.l-conn.net' (curl exit 35)!"
-                WARN "Jika JSCID tetap kosong di 'earnapp-status', ganti session/provider proxy dengan: proxy-change"
-            } elseif ($LASTEXITCODE -ne 0) {
-                WARN "p.l-conn.net gagal dihubungi via proxy (curl exit $LASTEXITCODE) -- cek berkala via 'earnapp-status' atau ganti proxy: proxy-change"
-            } else {
-                WARN "Tunnel PeerJS masih diproses / menunggu server BrightData (cek berkala via 'earnapp-status')."
-            }
+        $s8 = Test-EarnAppProxyHealth $PH $PP $PU $PW
+        if ($s8.BlockRedirect) {
+            WARN "TERDETEKSI: Exit ISP/Router ($($s8.OrgName)) memblokir domain *.l-conn.net via Security Shield ($($s8.BlockRedirect))!"
+            WARN "Bukti: IP BrightData (3.93.139.27:443) SUKSES untuk proxyjs.bright-sdk.com, namun p.l-conn.net diblokir CUJO/Security Shield. Ganti session via: proxy-change"
+        } elseif ($s8.PeerCurlCode -eq 35 -and $s8.CtrlBrightSdkOk) {
+            WARN "TERDETEKSI: Exit ISP ($($s8.OrgName)) memfilter TLS SNI 'p.l-conn.net' (curl exit 35, sedangkan proxyjs.bright-sdk.com:443 OK)!"
+            WARN "Jika JSCID tetap kosong di 'earnapp-status', ganti session/IP keluar non-Charter dengan: proxy-change"
+        } elseif ($s8.PeerCurlCode -eq 35) {
+            WARN "TERDETEKSI: Proxy/exit ini mereset TLS SNI 'p.l-conn.net' (curl exit 35) -> ganti session/provider dengan: proxy-change"
+        } elseif (-not $s8.PeerJsOk) {
+            WARN "p.l-conn.net gagal dihubungi via proxy (curl exit $($s8.PeerCurlCode)) -- cek berkala via 'earnapp-status' atau ganti proxy: proxy-change"
+        } else {
+            WARN "Tunnel PeerJS masih diproses / menunggu server BrightData (cek berkala via 'earnapp-status')."
         }
     }
 }
