@@ -17,7 +17,8 @@ param(
     [switch]$ForceReconfigure,
     [switch]$NewNode,
     [switch]$NoKillSwitch,
-    [switch]$KeepGui
+    [switch]$KeepGui,
+    [switch]$Headless
 )
 
 $ErrorActionPreference = "Continue"
@@ -427,7 +428,7 @@ $FW_GROUP        = "EarnAppKillSwitch"
 $RETRY_DELAY     = 5
 $CHECK_INTERVAL  = 10
 $MAX_FAIL        = 2
-$DNS_SERVERS     = @("8.8.8.8", "1.1.1.1")
+$DNS_SERVERS     = @("1.1.1.1", "8.8.8.8")
 $CHECK_EPS       = @(
     "https://api.ipify.org",
     "https://icanhazip.com",
@@ -445,6 +446,7 @@ $script:DIRECT_IP_CACHE = ""
 $script:LAST_TEST_ERR   = ""
 $script:KS_ENABLED_LAST = $true
 $script:CLOCK_SYNCED    = $false
+$script:ZERO_TCP_COUNT  = 0
 
 if (-not (Test-Path $LOG_DIR)) {
     New-Item -ItemType Directory -Force -Path $LOG_DIR | Out-Null
@@ -977,12 +979,29 @@ function Sync-ClockUtc([string]$proxyIp, [string]$proxyPort, [string]$proxyUser,
         $postDrift = [Math]::Abs(([DateTime]::UtcNow - $realUtc).TotalSeconds)
         if ($postDrift -gt 60) {
             $targetLoc = [System.TimeZoneInfo]::ConvertTimeFromUtc($realUtc, [System.TimeZoneInfo]::Local)
-            Set-Date -Date $targetLoc | Out-Null
+            Set-Date -Date ([datetime]$targetLoc) -ErrorAction Stop | Out-Null
             WL "[TIME] Jam UTC VM disinkronkan ke $($realUtc.ToString('u')) via tunnel."
         }
-        $script:NEEDS_EA     = $true
-        $script:CLOCK_SYNCED = $true
-    } catch {}
+        $postVerify = [Math]::Abs(([DateTime]::UtcNow - $realUtc).TotalSeconds)
+        if ($postVerify -le 120) {
+            $script:CLOCK_SYNCED = $true
+            $script:NEEDS_EA     = $true
+        } else {
+            WL "[TIME-WARN] Drift UTC masih $([int]$postVerify)s setelah Set-Date."
+        }
+    } catch {
+        WL "[TIME-WARN] Gagal sync jam/timezone: $_"
+    }
+}
+
+function Get-NetUpdaterTcpCount {
+    try {
+        $p = (Get-Process -Name "net_updater32" -EA SilentlyContinue | Select-Object -First 1).Id
+        if (-not $p) { return 0 }
+        return @(Get-NetTCPConnection -OwningProcess $p -State Established -EA SilentlyContinue).Count
+    } catch {
+        return 0
+    }
 }
 
 function Stop-Tun2Socks {
@@ -1017,7 +1036,7 @@ function Stop-EarnAppSDK {
 
 function Ensure-EarnAppSDK {
     $svcs = Get-EarnAppServices
-    if ($svcs.Count -eq 0) { return }
+    if ($svcs.Count -eq 0) { $script:NEEDS_EA = $false; return }
     $restartedAny = $false
     foreach ($svc in $svcs) {
         if ($script:NEEDS_EA) {
@@ -1219,8 +1238,10 @@ try {
 
         Disable-NetAdapterBinding -Name $TUN_NAME -ComponentID ms_tcpip6 -Confirm:$false -EA SilentlyContinue | Out-Null
         Set-NetIPInterface -InterfaceIndex $tunIfIndex -InterfaceMetric 5 -EA SilentlyContinue
-        Set-DnsClientServerAddress -InterfaceIndex $tunIfIndex -ServerAddresses $DNS_SERVERS -EA SilentlyContinue
+        # Jangan set DNS pada EarnAppTun0 (DNS memakai /32 bypass di NIC fisik agar dnscache tidak bind ke 198.18.0.1!)
+        netsh interface ip delete dnsservers "$TUN_NAME" all 2>$null | Out-Null
         netsh interface ipv6 delete dnsservers "$TUN_NAME" all 2>$null | Out-Null
+        Set-DnsClient -InterfaceIndex $tunIfIndex -RegisterThisConnectionsAddress $false -EA SilentlyContinue
 
         if (-not (Set-TunRoutes $tunIfIndex)) {
             WL "[WARN] Gagal pasang TUN routes 0/1+128/1, retry..."
@@ -1229,6 +1250,7 @@ try {
             Start-Sleep -Seconds $RETRY_DELAY
             continue
         }
+        ipconfig /flushdns 2>$null | Out-Null
 
         WL "[TUN] Adapter $TUN_NAME up (if=$tunIfIndex) | IP=$TUN_IP | Routes 0/1+128/1 -> tun"
 
@@ -1285,9 +1307,20 @@ try {
             if ($eip -and (-not $EXPECTED_IP -or $eip -ne $EXPECTED_IP)) {
                 if (-not $script:CLOCK_SYNCED) { Sync-ClockUtc $PROXY_IP $PP $PU $PW }
                 $bwSvc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
-                $bwSt  = if ($bwSvc) { "BW:$($bwSvc.Status)" } else {
+                $nuTcp = if ($bwSvc -and $bwSvc.Status -eq "Running") { Get-NetUpdaterTcpCount } else { 0 }
+                $bwSt  = if ($bwSvc) { "BW:$($bwSvc.Status)(TCP=$nuTcp)" } else {
                     $legSvc = Get-Service "EarnAppSDK" -EA SilentlyContinue
                     if ($legSvc) { "SDK:$($legSvc.Status)" } else { "BW:NotInstalled" }
+                }
+                if ($bwSvc -and $bwSvc.Status -eq "Running" -and $nuTcp -eq 0) {
+                    $script:ZERO_TCP_COUNT++
+                    if ($script:ZERO_TCP_COUNT -ge 6) {
+                        $script:ZERO_TCP_COUNT = 0
+                        $script:NEEDS_EA = $true
+                        WL "[EARNAPP] net_updater32 TCP_EST=0 selama 60s -- menjadwalkan restart bersih..."
+                    }
+                } else {
+                    $script:ZERO_TCP_COUNT = 0
                 }
                 WL "[ONLINE] Tunnel aktif | Egress: $eip | $bwSt"
                 $eip | Set-Content $TARGET_IP_FILE -Encoding ASCII -EA SilentlyContinue
@@ -1563,16 +1596,30 @@ $ks  = @(Get-NetFirewallRule -Group $FW_GROUP -EA SilentlyContinue)
 
 $c1  = if ($s1 -and $s1.Status -eq "Running") { "Green" } else { "Red" }
 $cbw = if ($bw -and $bw.Status -eq "Running") { "Green" } else { "Red" }
+$nuTcp = if ($nu) { @(Get-NetTCPConnection -OwningProcess $nu.Id -State Established -EA SilentlyContinue).Count } else { 0 }
 Write-Host ("  EarnAppTunnel    : {0}" -f $(if ($s1) { $s1.Status } else { "Not Installed" })) -ForegroundColor $c1
 Write-Host ("  EarnApp BW Svc   : {0}" -f $(if ($bw) { "$($bw.Status) (luminati_net_updater_win_earnapp_com)" } else { "Not Installed (jalankan ulang installer / klik I Agree di EarnApp)" })) -ForegroundColor $cbw
 Write-Host ("  tun2socks        : {0}" -f $(if ($t2s) { "PID $($t2s.Id) | $([Math]::Round($t2s.WorkingSet64/1MB,1)) MB" } else { "Stopped" })) -ForegroundColor $(if ($t2s) { "Green" } else { "Red" })
-Write-Host ("  net_updater32    : {0}" -f $(if ($nu) { "PID $($nu.Id) | $([Math]::Round($nu.WorkingSet64/1MB,1)) MB" } else { "Stopped" })) -ForegroundColor $(if ($nu) { "Green" } else { "Yellow" })
-$guiLabel = if ($ea) { "PID $($ea.Id) | $([Math]::Round($ea.WorkingSet64/1MB,1)) MB" } elseif ($bw -and $bw.Status -eq "Running") { "Closed (Headless Mode - hemat RAM)" } else { "Not Running" }
+Write-Host ("  net_updater32    : {0}" -f $(if ($nu) { "PID $($nu.Id) | $([Math]::Round($nu.WorkingSet64/1MB,1)) MB | TCP_EST=$nuTcp" } else { "Stopped" })) -ForegroundColor $(if ($nu -and $nuTcp -gt 0) { "Green" } elseif ($nu) { "Yellow" } else { "Red" })
+$guiLabel = if ($ea) { "PID $($ea.Id) | $([Math]::Round($ea.WorkingSet64/1MB,1)) MB (Running)" } elseif ($bw -and $bw.Status -eq "Running") { "Closed (Headless Mode)" } else { "Not Running" }
 Write-Host ("  earnapp.exe GUI  : {0}" -f $guiLabel) -ForegroundColor $(if ($ea) { "Green" } else { "DarkGray" })
 
 $tunIp = if ($tun) { (Get-NetIPAddress -InterfaceIndex $tun.ifIndex -AddressFamily IPv4 -EA SilentlyContinue).IPAddress } else { $null }
 Write-Host ("  TUN Adapter      : {0}" -f $(if ($tun) { "$($tun.Status) ($tunIp)" } else { "Not Found" })) -ForegroundColor $(if ($tun -and $tun.Status -eq "Up") { "Green" } else { "Red" })
 Write-Host ("  Kill-Switch      : {0}" -f $(if ($ks.Count -gt 0) { "ACTIVE Fail-Closed ($($ks.Count) rules)" } else { "INACTIVE" })) -ForegroundColor $(if ($ks.Count -gt 0) { "Green" } else { "Yellow" })
+$vmUtc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ssZ")
+$vmTz  = try { (tzutil.exe /g) } catch { [System.TimeZoneInfo]::Local.Id }
+$dnsOk = try { @((Resolve-DnsName "earnapp.com" -Type A -DnsOnly -EA Stop).IPAddress) -join "," } catch { "" }
+Write-Host ("  VM Clock / TZ    : {0} ({1})" -f $vmUtc, $vmTz) -ForegroundColor Gray
+Write-Host ("  DNS Resolve Test : {0}" -f $(if ($dnsOk) { "OK ($dnsOk)" } else { "TIMEOUT / FAILED" })) -ForegroundColor $(if ($dnsOk) { "Green" } else { "Red" })
+$bdDir = (Get-ChildItem "C:\ProgramData\BrightData" -Directory -EA SilentlyContinue | Select-Object -First 1).FullName
+if ($bdDir) {
+    $lastPerr = Get-ChildItem $bdDir -File -Filter "*perr*" -EA SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($lastPerr) {
+        $pCol = if ($lastPerr.Name -match 'peer_tun_ready|ip_success|peer_connected') { "Green" } elseif ($lastPerr.Name -match 'fail|no_progress') { "Red" } else { "Yellow" }
+        Write-Host ("  BrightData Event : {0} ({1})" -f $lastPerr.Name, $lastPerr.LastWriteTime.ToString("HH:mm:ss")) -ForegroundColor $pCol
+    }
+}
 
 $directIp = ""
 if (Test-Path $CFG_FILE) {
@@ -2552,9 +2599,36 @@ if ($UUID) {
     WARN "Jalankan 'earnapp-status' beberapa saat lagi atau jalankan 'earnapp-link'."
 }
 
-# Mode Headless (Opsi 1 - default): tutup GUI earnapp.exe & matikan autostart GUI setelah BW Service Running!
-if (-not $KeepGui -and $bwReady) {
-    Start-Sleep -Seconds 5
+# Tunggu net_updater32 benar-benar membuka koneksi TCP peer via tunnel SOCKS5 (maks 45 detik)
+if ($bwReady) {
+    LOG "Memverifikasi koneksi peer net_updater32 via tunnel SOCKS5 (maks 45 detik)..."
+    $peerOk = $false
+    $nuKicked = $false
+    $swPeer = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($swPeer.Elapsed.TotalSeconds -lt 45) {
+        $nuP = Get-Process -Name "net_updater32" -EA SilentlyContinue | Select-Object -First 1
+        $tcpEst = if ($nuP) { @(Get-NetTCPConnection -OwningProcess $nuP.Id -State Established -EA SilentlyContinue).Count } else { 0 }
+        if ($tcpEst -gt 0) {
+            $peerOk = $true
+            OK "net_updater32 tersambung ke peer network (TCP_EST=$tcpEst) via proxy $TEST_IP!"
+            break
+        }
+        if (-not $nuKicked -and $swPeer.Elapsed.TotalSeconds -ge 20) {
+            $nuKicked = $true
+            Get-Process -Name "net_updater32" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
+            Start-Sleep -Seconds 2
+            Start-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
+        }
+        Start-Sleep -Seconds 2
+    }
+    if (-not $peerOk) {
+        WARN "net_updater32 belum mencapai TCP_EST>0 dalam 45 detik (supervisor akan auto-retry di background)."
+    }
+}
+
+# Default: biarkan earnapp.exe minimized di tray (menjaga dashboard Online & telemetry tetap aktif).
+# Gunakan -Headless jika ingin menutup GUI earnapp.exe setelah koneksi peer tersambung.
+if ($Headless -and -not $KeepGui -and $bwReady) {
     Get-Process -Name "earnapp" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
     foreach ($rk in @(
         "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
@@ -2578,7 +2652,9 @@ if (-not $KeepGui -and $bwReady) {
         Set-Service "luminati_net_updater_win_earnapp_com" -StartupType Automatic -EA SilentlyContinue
         if ($bwCheck.Status -ne "Running") { Start-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue }
     }
-    OK "Mode Headless aktif: GUI earnapp.exe ditutup & autostart GUI dimatikan (~150 MB RAM dihemat). Service bandwidth tetap Running!"
+    OK "Mode Headless aktif: GUI earnapp.exe ditutup & autostart GUI dimatikan. Service bandwidth tetap Running!"
+} elseif ($eaExe -and (Get-Process -Name "earnapp" -EA SilentlyContinue)) {
+    OK "earnapp.exe berjalan di background (minimized) untuk memastikan status dashboard tetap Online."
 }
 
 # ------------------------------------------------------------------------------

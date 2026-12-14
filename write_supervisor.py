@@ -35,7 +35,7 @@ $FW_GROUP        = "EarnAppKillSwitch"
 $RETRY_DELAY     = 5
 $CHECK_INTERVAL  = 10
 $MAX_FAIL        = 2
-$DNS_SERVERS     = @("8.8.8.8", "1.1.1.1")
+$DNS_SERVERS     = @("1.1.1.1", "8.8.8.8")
 $CHECK_EPS       = @(
     "https://api.ipify.org",
     "https://icanhazip.com",
@@ -53,6 +53,7 @@ $script:DIRECT_IP_CACHE = ""
 $script:LAST_TEST_ERR   = ""
 $script:KS_ENABLED_LAST = $true
 $script:CLOCK_SYNCED    = $false
+$script:ZERO_TCP_COUNT  = 0
 
 if (-not (Test-Path $LOG_DIR)) {
     New-Item -ItemType Directory -Force -Path $LOG_DIR | Out-Null
@@ -585,12 +586,29 @@ function Sync-ClockUtc([string]$proxyIp, [string]$proxyPort, [string]$proxyUser,
         $postDrift = [Math]::Abs(([DateTime]::UtcNow - $realUtc).TotalSeconds)
         if ($postDrift -gt 60) {
             $targetLoc = [System.TimeZoneInfo]::ConvertTimeFromUtc($realUtc, [System.TimeZoneInfo]::Local)
-            Set-Date -Date $targetLoc | Out-Null
+            Set-Date -Date ([datetime]$targetLoc) -ErrorAction Stop | Out-Null
             WL "[TIME] Jam UTC VM disinkronkan ke $($realUtc.ToString('u')) via tunnel."
         }
-        $script:NEEDS_EA     = $true
-        $script:CLOCK_SYNCED = $true
-    } catch {}
+        $postVerify = [Math]::Abs(([DateTime]::UtcNow - $realUtc).TotalSeconds)
+        if ($postVerify -le 120) {
+            $script:CLOCK_SYNCED = $true
+            $script:NEEDS_EA     = $true
+        } else {
+            WL "[TIME-WARN] Drift UTC masih $([int]$postVerify)s setelah Set-Date."
+        }
+    } catch {
+        WL "[TIME-WARN] Gagal sync jam/timezone: $_"
+    }
+}
+
+function Get-NetUpdaterTcpCount {
+    try {
+        $p = (Get-Process -Name "net_updater32" -EA SilentlyContinue | Select-Object -First 1).Id
+        if (-not $p) { return 0 }
+        return @(Get-NetTCPConnection -OwningProcess $p -State Established -EA SilentlyContinue).Count
+    } catch {
+        return 0
+    }
 }
 
 function Stop-Tun2Socks {
@@ -625,7 +643,7 @@ function Stop-EarnAppSDK {
 
 function Ensure-EarnAppSDK {
     $svcs = Get-EarnAppServices
-    if ($svcs.Count -eq 0) { return }
+    if ($svcs.Count -eq 0) { $script:NEEDS_EA = $false; return }
     $restartedAny = $false
     foreach ($svc in $svcs) {
         if ($script:NEEDS_EA) {
@@ -827,8 +845,10 @@ try {
 
         Disable-NetAdapterBinding -Name $TUN_NAME -ComponentID ms_tcpip6 -Confirm:$false -EA SilentlyContinue | Out-Null
         Set-NetIPInterface -InterfaceIndex $tunIfIndex -InterfaceMetric 5 -EA SilentlyContinue
-        Set-DnsClientServerAddress -InterfaceIndex $tunIfIndex -ServerAddresses $DNS_SERVERS -EA SilentlyContinue
+        # Jangan set DNS pada EarnAppTun0 (DNS memakai /32 bypass di NIC fisik agar dnscache tidak bind ke 198.18.0.1!)
+        netsh interface ip delete dnsservers "$TUN_NAME" all 2>$null | Out-Null
         netsh interface ipv6 delete dnsservers "$TUN_NAME" all 2>$null | Out-Null
+        Set-DnsClient -InterfaceIndex $tunIfIndex -RegisterThisConnectionsAddress $false -EA SilentlyContinue
 
         if (-not (Set-TunRoutes $tunIfIndex)) {
             WL "[WARN] Gagal pasang TUN routes 0/1+128/1, retry..."
@@ -837,6 +857,7 @@ try {
             Start-Sleep -Seconds $RETRY_DELAY
             continue
         }
+        ipconfig /flushdns 2>$null | Out-Null
 
         WL "[TUN] Adapter $TUN_NAME up (if=$tunIfIndex) | IP=$TUN_IP | Routes 0/1+128/1 -> tun"
 
@@ -893,9 +914,20 @@ try {
             if ($eip -and (-not $EXPECTED_IP -or $eip -ne $EXPECTED_IP)) {
                 if (-not $script:CLOCK_SYNCED) { Sync-ClockUtc $PROXY_IP $PP $PU $PW }
                 $bwSvc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
-                $bwSt  = if ($bwSvc) { "BW:$($bwSvc.Status)" } else {
+                $nuTcp = if ($bwSvc -and $bwSvc.Status -eq "Running") { Get-NetUpdaterTcpCount } else { 0 }
+                $bwSt  = if ($bwSvc) { "BW:$($bwSvc.Status)(TCP=$nuTcp)" } else {
                     $legSvc = Get-Service "EarnAppSDK" -EA SilentlyContinue
                     if ($legSvc) { "SDK:$($legSvc.Status)" } else { "BW:NotInstalled" }
+                }
+                if ($bwSvc -and $bwSvc.Status -eq "Running" -and $nuTcp -eq 0) {
+                    $script:ZERO_TCP_COUNT++
+                    if ($script:ZERO_TCP_COUNT -ge 6) {
+                        $script:ZERO_TCP_COUNT = 0
+                        $script:NEEDS_EA = $true
+                        WL "[EARNAPP] net_updater32 TCP_EST=0 selama 60s -- menjadwalkan restart bersih..."
+                    }
+                } else {
+                    $script:ZERO_TCP_COUNT = 0
                 }
                 WL "[ONLINE] Tunnel aktif | Egress: $eip | $bwSt"
                 $eip | Set-Content $TARGET_IP_FILE -Encoding ASCII -EA SilentlyContinue
