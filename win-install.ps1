@@ -1,4 +1,4 @@
-﻿#Requires -RunAsAdministrator
+#Requires -RunAsAdministrator
 # ==============================================================================
 #  EarnApp Windows Full SOCKS5 Tunnel + Official Windows Bandwidth Engine (v2)
 #  - Full SOCKS5 TUN tunnel (tun2socks + WinTun)
@@ -1509,14 +1509,24 @@ if ($verifiedIp) {
     }
     $curlExe = "$env:SystemRoot\System32\curl.exe"
     if (Test-Path $curlExe) {
-        # Test SNI lewat proxy (bukan noproxy) -- yang penting proxy forward TLS SNI p.l-conn.net
-        $proxyCfgSni = if ($u) { "proxy = `"socks5h://$(URLEncode $u):$(URLEncode $pw)@${h}:${p}`"" } else { "proxy = `"socks5h://${h}:${p}`"" }
-        "$proxyCfgSni`nconnect-timeout = 4`nmax-time = 8" | & $curlExe -4 -fsSI --resolve "p.l-conn.net:443:3.93.139.27" -K - "https://p.l-conn.net" >$null 2>&1
-        if ($LASTEXITCODE -eq 0) {
-            Write-Host "    PeerJS SNI : OK (p.l-conn.net via proxy lancar)" -ForegroundColor Green
+        $sniHost = $h
+        try {
+            $af = Get-NetFirewallRule -DisplayName "EarnApp-KS-Allow-Proxy-TCP" -EA SilentlyContinue | Get-NetFirewallAddressFilter -EA SilentlyContinue | Select-Object -First 1
+            if ($af -and $af.RemoteAddress -match '^(\d{1,3}(?:\.\d{1,3}){3})(?:/32)?$') { $sniHost = $Matches[1] }
+        } catch {}
+        $sniProxyUrl = if ($u) {
+            "socks5h://$([uri]::EscapeDataString($u)):$([uri]::EscapeDataString($pw))@${sniHost}:${p}"
         } else {
-            Write-Host "    [!] PeerJS SNI (p.l-conn.net) via proxy exit $LASTEXITCODE -- mungkin perlu ganti session proxy." -ForegroundColor Yellow
-            Write-Host "        Cek 'earnapp-status' beberapa menit lagi; JSCID mungkin muncul setelah BrightData assign node." -ForegroundColor Yellow
+            "socks5h://${sniHost}:${p}"
+        }
+        "proxy = `"$sniProxyUrl`"`nconnect-timeout = 4`nmax-time = 8" | & $curlExe -4 -fsSI --resolve "p.l-conn.net:443:3.93.139.27" -K - "https://p.l-conn.net" >$null 2>&1
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host "    PeerJS SNI : OK (p.l-conn.net diizinkan proxy)" -ForegroundColor Green
+        } elseif ($LASTEXITCODE -eq 35) {
+            Write-Host "    [!] PeerJS SNI : DIBLOKIR PROXY (p.l-conn.net direset TLS / curl exit 35)!" -ForegroundColor Red
+            Write-Host "        Proxy/provider ini mereset koneksi PeerJS EarnApp -- ganti session/provider lain." -ForegroundColor Yellow
+        } else {
+            Write-Host "    [!] PeerJS SNI (p.l-conn.net) gagal via proxy (curl exit $LASTEXITCODE) -- cek 'earnapp-status' beberapa saat lagi." -ForegroundColor Yellow
         }
     }
 } else {
@@ -1643,7 +1653,6 @@ if ($t2sUdpErr) {
     Write-Host "  TUN UDP Health   : ERROR (listen udp :0 invalid argument - jalankan ulang installer v4.2)" -ForegroundColor Red
 }
 if ($tun -and $tun.Status -eq "Up" -and (-not $jscidVal) -and (Test-Path "$env:SystemRoot\System32\curl.exe")) {
-    # Test SNI via proxy (bukan noproxy) -- baca config proxy dulu
     $sniCfg = @{}
     if (Test-Path $CFG_FILE) {
         Get-Content $CFG_FILE -Encoding UTF8 -EA SilentlyContinue | ForEach-Object {
@@ -1654,16 +1663,23 @@ if ($tun -and $tun.Status -eq "Up" -and (-not $jscidVal) -and (Test-Path "$env:S
     $sniPH = $sniCfg["PROXY_HOST"]; $sniPP = $sniCfg["PROXY_PORT"]
     $sniPU = $sniCfg["PROXY_USER"]; $sniPW = $sniCfg["PROXY_PASS"]
     if ($sniPH -and $sniPP) {
+        $sniHost = $sniPH
+        try {
+            $af = Get-NetFirewallRule -DisplayName "EarnApp-KS-Allow-Proxy-TCP" -EA SilentlyContinue | Get-NetFirewallAddressFilter -EA SilentlyContinue | Select-Object -First 1
+            if ($af -and $af.RemoteAddress -match '^(\d{1,3}(?:\.\d{1,3}){3})(?:/32)?$') { $sniHost = $Matches[1] }
+        } catch {}
         $sniProxyUrl = if ($sniPU) {
-            $euSni = [uri]::EscapeDataString($sniPU); $epSni = [uri]::EscapeDataString($sniPW)
-            "socks5h://${euSni}:${epSni}@${sniPH}:${sniPP}"
-        } else { "socks5h://${sniPH}:${sniPP}" }
+            "socks5h://$([uri]::EscapeDataString($sniPU)):$([uri]::EscapeDataString($sniPW))@${sniHost}:${sniPP}"
+        } else {
+            "socks5h://${sniHost}:${sniPP}"
+        }
         "proxy = `"$sniProxyUrl`"`nconnect-timeout = 4`nmax-time = 8" | & "$env:SystemRoot\System32\curl.exe" -4 -fsSI --resolve "p.l-conn.net:443:3.93.139.27" -K - "https://p.l-conn.net" >$null 2>&1
         if ($LASTEXITCODE -eq 0) {
-            Write-Host "  PeerJS SNI Test  : OK (p.l-conn.net via proxy tunnel lancar)" -ForegroundColor Green
+            Write-Host "  PeerJS SNI Test  : OK (p.l-conn.net via proxy lancar)" -ForegroundColor Green
+        } elseif ($LASTEXITCODE -eq 35) {
+            Write-Host "  PeerJS SNI Test  : DIBLOKIR PROXY (p.l-conn.net direset TLS / curl exit 35 -> ganti proxy/provider via 'proxy-change')" -ForegroundColor Red
         } else {
-            Write-Host "  PeerJS SNI Test  : Tidak bisa akses p.l-conn.net via proxy (exit $LASTEXITCODE)" -ForegroundColor Yellow
-            Write-Host "                     Cek 5-10 menit lagi via earnapp-status -- bisa jadi BrightData belum assign node." -ForegroundColor DarkGray
+            Write-Host "  PeerJS SNI Test  : Gagal menghubungi p.l-conn.net via proxy (curl exit $LASTEXITCODE)" -ForegroundColor Yellow
         }
     }
 }
@@ -2648,14 +2664,12 @@ while ($sw8.Elapsed.TotalSeconds -lt 180) {
 }
 Write-Host ""
 
-# ── FIX: Extra wait jika UUID sudah ada tapi BW service belum register ──────
-# Race condition: lum_sdk.dll masih download via proxy saat loop 180s habis.
-# Solusi: tunggu hingga 300 detik tambahan, agresif retry earnapp.exe & net_updater32.
 if ($UUID -and -not $bwReady) {
     LOG "UUID didapat tapi BW service belum register (lum_sdk masih download via proxy). Menunggu ekstra maks 300 detik..."
     $swExtra = [System.Diagnostics.Stopwatch]::StartNew()
-    $extraKick = 0
+    $lastKickSec = -30
     while ($swExtra.Elapsed.TotalSeconds -lt 300) {
+        $el2 = [int]$swExtra.Elapsed.TotalSeconds
         $bwSvc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
         if ($bwSvc) {
             Set-Service "luminati_net_updater_win_earnapp_com" -StartupType Automatic -EA SilentlyContinue
@@ -2664,27 +2678,25 @@ if ($UUID -and -not $bwReady) {
                 Start-Sleep -Seconds 2
                 $bwSvc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
             }
-            if ($bwSvc.Status -eq "Running") {
+            if ($bwSvc -and $bwSvc.Status -eq "Running") {
                 $bwReady = $true
+                Write-Host ""
                 OK "BW service terdaftar & running!"
                 break
             }
         } else {
-            # Setiap 30 detik: kick earnapp.exe lagi agar net_updater32 terus download
-            if ($extraKick -eq 0 -or ($swExtra.Elapsed.TotalSeconds % 30) -lt 3) {
+            if (($el2 - $lastKickSec) -ge 30) {
+                $lastKickSec = $el2
                 if ($eaExe -and -not (Get-Process -Name "earnapp" -EA SilentlyContinue)) {
                     Start-Process -FilePath $eaExe -WorkingDirectory $eaDir -WindowStyle Minimized -EA SilentlyContinue | Out-Null
                 }
-                # Setelah 60 detik masih belum ada, coba fallback install manual
-                if (-not $nuFallbackTried -and $swExtra.Elapsed.TotalSeconds -ge 60 -and (Test-Path $nuExe)) {
+                if (-not $nuFallbackTried -and $el2 -ge 60 -and (Test-Path $nuExe)) {
                     $nuFallbackTried = $true
                     Write-Host ""
                     Install-EarnAppBwService
                 }
-                $extraKick++
             }
         }
-        $el2 = [int]$swExtra.Elapsed.TotalSeconds
         $bwLabel2 = if ($bwSvc) { $bwSvc.Status } else { "menunggu lum_sdk selesai download..." }
         Write-Host ("`r  [+{0,3}s] BW Service={1}                    " -f $el2, $bwLabel2) -NoNewline
         Start-Sleep -Seconds 3
@@ -2692,8 +2704,8 @@ if ($UUID -and -not $bwReady) {
     Write-Host ""
     if (-not $bwReady) {
         WARN "BW service belum terdaftar setelah 480 detik total."
-        WARN "Kemungkinan proxy tidak support download CDN BrightData."
-        WARN "Coba jalankan ulang: earnapp-status (cek 5-10 menit lagi) atau ganti proxy: proxy-change"
+        WARN "Kemungkinan proxy tidak support download CDN BrightData atau lum_sdk terhambat."
+        WARN "Coba jalankan ulang: earnapp-status (cek beberapa menit lagi) atau ganti proxy: proxy-change"
     }
 }
 
@@ -2733,12 +2745,22 @@ if ($bwReady) {
     if (-not $peerOk) {
         WARN "net_updater32 belum menghasilkan JSCID (PeerJS ready) dalam 45 detik."
         if (Test-Path $curlExe) {
-            # Test via proxy -- bukan noproxy (fix false positive SNI blocked)
-            $sniProxyUrl2 = if ($PU) { "socks5h://$(Encode-UriPart $PU):$(Encode-UriPart $PW)@${PROXY_IP}:${PP}" } else { "socks5h://${PROXY_IP}:${PP}" }
+            $sniHost2 = $PH
+            try {
+                $af2 = Get-NetFirewallRule -DisplayName "EarnApp-KS-Allow-Proxy-TCP" -EA SilentlyContinue | Get-NetFirewallAddressFilter -EA SilentlyContinue | Select-Object -First 1
+                if ($af2 -and $af2.RemoteAddress -match '^(\d{1,3}(?:\.\d{1,3}){3})(?:/32)?$') { $sniHost2 = $Matches[1] }
+            } catch {}
+            $sniProxyUrl2 = if ($PU) {
+                "socks5h://$([uri]::EscapeDataString($PU)):$([uri]::EscapeDataString($PW))@${sniHost2}:${PP}"
+            } else {
+                "socks5h://${sniHost2}:${PP}"
+            }
             "proxy = `"$sniProxyUrl2`"`nconnect-timeout = 4`nmax-time = 8" | & $curlExe -4 -fsSI --resolve "p.l-conn.net:443:3.93.139.27" -K - "https://p.l-conn.net" >$null 2>&1
-            if ($LASTEXITCODE -ne 0) {
-                WARN "p.l-conn.net tidak bisa diakses via proxy (curl exit $LASTEXITCODE) -- mungkin perlu ganti session proxy."
-                WARN "Cek berkala via 'earnapp-status'; JSCID akan muncul setelah BrightData assign node ke proxy ini."
+            if ($LASTEXITCODE -eq 35) {
+                WARN "TERDETEKSI: Proxy SOCKS5 ini memblokir/mereset TLS SNI 'p.l-conn.net' (curl exit 35)!"
+                WARN "Jika JSCID tetap kosong di 'earnapp-status', ganti session/provider proxy dengan: proxy-change"
+            } elseif ($LASTEXITCODE -ne 0) {
+                WARN "p.l-conn.net gagal dihubungi via proxy (curl exit $LASTEXITCODE) -- cek berkala via 'earnapp-status' atau ganti proxy: proxy-change"
             } else {
                 WARN "Tunnel PeerJS masih diproses / menunggu server BrightData (cek berkala via 'earnapp-status')."
             }
