@@ -1869,14 +1869,23 @@ $bdDir = (Get-ChildItem "C:\ProgramData\BrightData" -Directory -EA SilentlyConti
 $jscidVal = ""
 $lastPerrName = ""
 if ($bdDir) {
-    $jf = Get-ChildItem $bdDir -File -Filter "*.jscid" -EA SilentlyContinue | Select-Object -First 1
+    $jf = Get-Item (Join-Path $bdDir "net_updater32.exe.jscid") -EA SilentlyContinue
+    if (-not $jf) { $jf = Get-ChildItem $bdDir -File -Filter "*.jscid" -EA SilentlyContinue | Select-Object -First 1 }
     if ($jf) { $jscidVal = (Get-Content $jf.FullName -Raw -EA SilentlyContinue | Out-String).Trim() }
     Write-Host ("  Peer JSCID       : {0}" -f $(if ($jscidVal) { "$jscidVal (ONLINE READY)" } else { "(kosong - belum terhubung ke PeerJS)" })) -ForegroundColor $(if ($jscidVal) { "Green" } else { "Yellow" })
-    $lastPerr = Get-ChildItem $bdDir -File -Filter "*perr*" -EA SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if ($lastPerr) {
-        $lastPerrName = $lastPerr.Name
-        $pCol = if ($lastPerr.Name -match 'peer_tun_ready|ip_success|peer_connected') { "Green" } elseif ($lastPerr.Name -match 'fail|no_progress') { "Red" } else { "Yellow" }
-        Write-Host ("  BrightData Event : {0} ({1})" -f $lastPerr.Name, $lastPerr.LastWriteTime.ToString("HH:mm:ss")) -ForegroundColor $pCol
+    $bdEvents = @(Get-ChildItem $bdDir -File -EA SilentlyContinue | Where-Object { $_.Name -notmatch '\.jslog$' } | Sort-Object LastWriteTime -Descending | Select-Object -First 8)
+    $lastPerr = @($bdEvents | Where-Object { $_.Name -match 'perr' } | Select-Object -First 1)
+    if ($lastPerr.Count -gt 0) {
+        $lastPerrName = $lastPerr[0].Name
+        $pCol = if ($lastPerrName -match 'peer_tun_ready|tun_ready|tun_init_success|ip_success|peer_connected|heartbeat') { "Green" } elseif ($lastPerrName -match 'fail|no_progress') { "Red" } else { "Yellow" }
+        Write-Host ("  BrightData Event : {0} ({1})" -f $lastPerrName, $lastPerr[0].LastWriteTime.ToString("HH:mm:ss")) -ForegroundColor $pCol
+    }
+    if ($bdEvents.Count -gt 0) {
+        Write-Host "  --- BrightData Events (last 8) ---" -ForegroundColor DarkGray
+        foreach ($ev in $bdEvents) {
+            $evCol = if ($ev.Name -match 'peer_tun_ready|tun_ready|tun_init_success|ip_success|peer_connected|heartbeat') { "Green" } elseif ($ev.Name -match 'fail|no_progress') { "Red" } else { "Gray" }
+            Write-Host ("    {0}  {1}" -f $ev.LastWriteTime.ToString("HH:mm:ss"), $ev.Name) -ForegroundColor $evCol
+        }
     }
 }
 $t2sUdpErr = Select-String -Path "$BASE_DIR\logs\tun2socks_err.log" -Pattern 'listen udp :0:.*invalid argument' -EA SilentlyContinue | Select-Object -Last 1
@@ -3089,8 +3098,9 @@ Write-Host "  Proxy IP    : $TEST_IP" -ForegroundColor Green
 Write-Host "  Direct IP   : $ORIGINAL_IP" -ForegroundColor Yellow
 Write-Host "  Kill-Switch : $(if ($ENABLE_KS -eq '1') { 'AKTIF (Fail-Closed IPv4+IPv6)' } else { 'NONAKTIF' })" -ForegroundColor Cyan
 Write-Host ""
-Get-Service "EarnAppTunnel", "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue |
-    Select-Object Name, Status | Format-Table -AutoSize
+if (Test-Path "$BASE\earnapp-status.ps1") {
+    & "$BASE\earnapp-status.ps1"
+}
 HR
 Write-Host "  Perintah CMD / PowerShell (Run as Administrator):" -ForegroundColor Cyan
 Write-Host "    proxy-change               -- ganti proxy SOCKS5 kapan saja" -ForegroundColor White
