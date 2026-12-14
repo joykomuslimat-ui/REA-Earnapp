@@ -923,13 +923,25 @@ function Check-Egress {
     return $null
 }
 
-function Sync-ClockUtc {
+function Sync-ClockUtc([string]$proxyIp, [string]$proxyPort, [string]$proxyUser, [string]$proxyPass) {
     try {
         $curlExe = "$env:SystemRoot\System32\curl.exe"
         if (-not (Test-Path $curlExe)) { $curlExe = "curl.exe" }
         $rawDate = ""
-        foreach ($ep in @("https://api.ipify.org", "https://icanhazip.com", "https://earnapp.com")) {
-            $hdr = "noproxy = `"*`"" | & $curlExe -4 -sSI --connect-timeout 5 --max-time 8 -K - $ep 2>$null
+        $targets = @()
+        if ($proxyIp -and $proxyPort) {
+            $pUrl = Make-ProxyUrl $proxyIp $proxyPort $proxyUser $proxyPass "socks5h"
+            $targets += @{ Proxy = $pUrl; Url = "https://api.ipify.org" }
+            $targets += @{ Proxy = $pUrl; Url = "http://api.ipify.org" }
+            $targets += @{ Proxy = $pUrl; Url = "http://icanhazip.com" }
+        }
+        $targets += @{ Proxy = ""; Url = "https://api.ipify.org" }
+        $targets += @{ Proxy = ""; Url = "http://api.ipify.org" }
+        foreach ($t in $targets) {
+            $cfgLines = @("ipv4", "silent", "head", "connect-timeout = 5", "max-time = 8")
+            if ($t.Proxy) { $cfgLines += "proxy = `"$($t.Proxy)`"" } else { $cfgLines += "noproxy = `"*`"" }
+            $cfgLines += "url = `"$($t.Url)`""
+            $hdr = ($cfgLines -join "`n") | & $curlExe -K - 2>$null
             $dl  = ($hdr | Select-String -Pattern '(?im)^date:\s*(.+)$' | Select-Object -First 1)
             if ($dl) { $rawDate = $dl.Matches[0].Groups[1].Value.Trim(); break }
         }
@@ -1223,7 +1235,7 @@ try {
         Start-Sleep -Seconds 2
         $initEgress = Check-Egress
         if ($initEgress -and (-not $EXPECTED_IP -or $initEgress -ne $EXPECTED_IP)) {
-            if (-not $script:CLOCK_SYNCED) { Sync-ClockUtc }
+            if (-not $script:CLOCK_SYNCED) { Sync-ClockUtc $PROXY_IP $PP $PU $PW }
             $initEgress | Set-Content $TARGET_IP_FILE -Encoding ASCII -EA SilentlyContinue
             Remove-Item $DOWN_FLAG_FILE -Force -EA SilentlyContinue
             WL "[ONLINE] Tunnel terverifikasi | Egress: $initEgress"
@@ -1271,7 +1283,7 @@ try {
 
             $eip = Check-Egress
             if ($eip -and (-not $EXPECTED_IP -or $eip -ne $EXPECTED_IP)) {
-                if (-not $script:CLOCK_SYNCED) { Sync-ClockUtc }
+                if (-not $script:CLOCK_SYNCED) { Sync-ClockUtc $PROXY_IP $PP $PU $PW }
                 $bwSvc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
                 $bwSt  = if ($bwSvc) { "BW:$($bwSvc.Status)" } else {
                     $legSvc = Get-Service "EarnAppSDK" -EA SilentlyContinue
