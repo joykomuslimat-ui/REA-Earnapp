@@ -2302,11 +2302,13 @@ if (-not $eaExe) {
     OK "EarnApp Windows resmi sudah terpasang: $eaExe"
 }
 
-# Pastikan lum_sdk.dll & net_updater32.exe terpasang (jalankan EarnAppUpdater.exe langsung sebagai Admin, bebas UAC!)
+# Pastikan lum_sdk.dll & net_updater32.exe terpasang (hentikan earnapp.exe dulu agar nanti boot ulang & langsung deteksi lum_sdk!)
 $eaDir = if ($eaExe) { Split-Path -Parent $eaExe } else { "C:\Program Files (x86)\EarnApp" }
 $eaUpdater = Join-Path $eaDir "EarnAppUpdater.exe"
 $nuExe     = Join-Path $eaDir "net_updater32.exe"
 if ((Test-Path $eaUpdater) -and -not (Test-Path $nuExe)) {
+    Get-Process -Name "earnapp" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
+    Start-Sleep -Seconds 2
     LOG "Mengunduh & memasang lum_sdk.dll + net_updater32.exe melalui tunnel SOCKS5..."
     $pUpd = Start-Process -FilePath $eaUpdater -ArgumentList "--sdk", "bright_sdk_win-1.677.512-cert-1247088720.zip" -PassThru
     $pUpd.WaitForExit(120000) | Out-Null
@@ -2317,11 +2319,15 @@ if ((Test-Path $eaUpdater) -and -not (Test-Path $nuExe)) {
     }
 }
 
-# Pastikan earnapp.exe dan service luminati_net_updater_win_earnapp_com berjalan di dalam tunnel
+# Pastikan earnapp.exe start FRESH (setelah lum_sdk terpasang) agar langsung mendaftarkan & menyalakan luminati_net_updater_win_earnapp_com!
 $bwSvc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
 if ($bwSvc) {
     Set-Service "luminati_net_updater_win_earnapp_com" -StartupType Automatic -EA SilentlyContinue
     if ($bwSvc.Status -ne "Running") { Start-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue }
+} else {
+    # Restart earnapp.exe bersih agar langsung melihat lum_sdk.dll & install service bandwidth
+    Get-Process -Name "earnapp" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
+    Start-Sleep -Seconds 2
 }
 if ($eaExe -and -not (Get-Process -Name "earnapp" -EA SilentlyContinue)) {
     LOG "Menjalankan earnapp.exe (minimized) di dalam tunnel SOCKS5 ($TEST_IP)..."
