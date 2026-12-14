@@ -2527,13 +2527,36 @@ if ((Test-Path $eaUpdater) -and $sdkMissing) {
     }
 }
 
-# Pastikan earnapp.exe start FRESH (setelah lum_sdk terpasang) agar langsung mendaftarkan & menyalakan luminati_net_updater_win_earnapp_com!
+function Install-EarnAppBwService {
+    if (-not (Test-Path $nuExe)) { return }
+    LOG "Memasang service bandwidth resmi via net_updater32.exe..."
+    try {
+        Push-Location $eaDir
+        & $nuExe --opt-in win_earnapp.com 2>&1 | Out-Null
+        & $nuExe --install win_earnapp.com --no-cleanup 2>&1 | Out-Null
+        & $nuExe --start-service win_earnapp.com 2>&1 | Out-Null
+    } catch {} finally {
+        try { Pop-Location } catch {}
+    }
+    $svc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
+    if ($svc) {
+        Set-Service "luminati_net_updater_win_earnapp_com" -StartupType Automatic -EA SilentlyContinue
+        if ($svc.Status -ne "Running") { Start-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue }
+    }
+}
+
+# Pasang & nyalakan service bandwidth secara langsung segera setelah lum_sdk & net_updater32.exe siap!
 $bwSvc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
+if (-not $bwSvc -and (Test-Path $nuExe)) {
+    Get-Process -Name "earnapp" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
+    Start-Sleep -Seconds 2
+    Install-EarnAppBwService
+    $bwSvc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
+}
 if ($bwSvc) {
     Set-Service "luminati_net_updater_win_earnapp_com" -StartupType Automatic -EA SilentlyContinue
     if ($bwSvc.Status -ne "Running") { Start-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue }
 } else {
-    # Restart earnapp.exe bersih agar langsung melihat lum_sdk.dll & install service bandwidth
     Get-Process -Name "earnapp" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
     Start-Sleep -Seconds 2
 }
@@ -2563,20 +2586,7 @@ while ($sw8.Elapsed.TotalSeconds -lt 180) {
         if (-not $nuFallbackTried -and $elNow -ge 40 -and (Test-Path $nuExe)) {
             $nuFallbackTried = $true
             Write-Host ""
-            LOG "Memasang service bandwidth langsung melalui net_updater32.exe (--opt-in + --install)..."
-            try {
-                $pOpt = Start-Process -FilePath $nuExe -WorkingDirectory $eaDir -ArgumentList "--opt-in", "win_earnapp.com" -PassThru -WindowStyle Hidden
-                $pOpt.WaitForExit(15000) | Out-Null
-            } catch {}
-            try {
-                $pSvc = Start-Process -FilePath $nuExe -WorkingDirectory $eaDir -ArgumentList "--install", "win_earnapp.com", "--no-cleanup" -PassThru -WindowStyle Hidden
-                $pSvc.WaitForExit(45000) | Out-Null
-            } catch {}
-            try {
-                $pSt = Start-Process -FilePath $nuExe -WorkingDirectory $eaDir -ArgumentList "--start-service", "win_earnapp.com" -PassThru -WindowStyle Hidden
-                $pSt.WaitForExit(20000) | Out-Null
-            } catch {}
-            Start-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
+            Install-EarnAppBwService
         } elseif ($eaExe -and -not (Get-Process -Name "earnapp" -EA SilentlyContinue)) {
             Start-Process -FilePath $eaExe -WorkingDirectory $eaDir -WindowStyle Minimized -EA SilentlyContinue | Out-Null
         }
