@@ -444,6 +444,7 @@ $script:EP_IDX          = 0
 $script:DIRECT_IP_CACHE = ""
 $script:LAST_TEST_ERR   = ""
 $script:KS_ENABLED_LAST = $true
+$script:CLOCK_SYNCED    = $false
 
 if (-not (Test-Path $LOG_DIR)) {
     New-Item -ItemType Directory -Force -Path $LOG_DIR | Out-Null
@@ -922,6 +923,56 @@ function Check-Egress {
     return $null
 }
 
+function Sync-ClockUtc {
+    try {
+        $curlExe = "$env:SystemRoot\System32\curl.exe"
+        if (-not (Test-Path $curlExe)) { $curlExe = "curl.exe" }
+        $rawDate = ""
+        foreach ($ep in @("https://api.ipify.org", "https://icanhazip.com", "https://earnapp.com")) {
+            $hdr = "noproxy = `"*`"" | & $curlExe -4 -sSI --connect-timeout 5 --max-time 8 -K - $ep 2>$null
+            $dl  = ($hdr | Select-String -Pattern '(?im)^date:\s*(.+)$' | Select-Object -First 1)
+            if ($dl) { $rawDate = $dl.Matches[0].Groups[1].Value.Trim(); break }
+        }
+        if (-not $rawDate) { return }
+        $realUtc  = [DateTimeOffset]::Parse($rawDate, [System.Globalization.CultureInfo]::InvariantCulture).UtcDateTime
+        $driftSec = [Math]::Abs(([DateTime]::UtcNow - $realUtc).TotalSeconds)
+        if ($driftSec -le 120) {
+            $script:CLOCK_SYNCED = $true
+            return
+        }
+
+        $curLoc        = Get-Date
+        $wallOffsetMin = [int]([Math]::Round(($curLoc - $realUtc).TotalMinutes / 15) * 15)
+        $wallErrorMin  = [Math]::Abs(($curLoc - $realUtc.AddMinutes($wallOffsetMin)).TotalMinutes)
+        $curTzOffMin   = [int]([System.TimeZoneInfo]::Local.BaseUtcOffset.TotalMinutes)
+        if ($wallErrorMin -le 10 -and $wallOffsetMin -ne $curTzOffMin) {
+            $tzMatch = $null
+            if ($wallOffsetMin -eq 420) {
+                $tzMatch = [System.TimeZoneInfo]::GetSystemTimeZones() | Where-Object { $_.Id -eq "SE Asia Standard Time" } | Select-Object -First 1
+            }
+            if (-not $tzMatch) {
+                $tzMatch = [System.TimeZoneInfo]::GetSystemTimeZones() | Where-Object { [int]$_.BaseUtcOffset.TotalMinutes -eq $wallOffsetMin -and -not $_.SupportsDaylightSavingTime } | Select-Object -First 1
+            }
+            if (-not $tzMatch) {
+                $tzMatch = [System.TimeZoneInfo]::GetSystemTimeZones() | Where-Object { [int]$_.BaseUtcOffset.TotalMinutes -eq $wallOffsetMin } | Select-Object -First 1
+            }
+            if ($tzMatch) {
+                & tzutil.exe /s "$($tzMatch.Id)" 2>$null | Out-Null
+                [System.TimeZoneInfo]::ClearCachedData()
+                WL "[TIME] Timezone VM disesuaikan: offset $curTzOffMin min -> $($tzMatch.Id) (drift UTC $([int]$driftSec)s)"
+            }
+        }
+        $postDrift = [Math]::Abs(([DateTime]::UtcNow - $realUtc).TotalSeconds)
+        if ($postDrift -gt 60) {
+            $targetLoc = [System.TimeZoneInfo]::ConvertTimeFromUtc($realUtc, [System.TimeZoneInfo]::Local)
+            Set-Date -Date $targetLoc | Out-Null
+            WL "[TIME] Jam UTC VM disinkronkan ke $($realUtc.ToString('u')) via tunnel."
+        }
+        $script:NEEDS_EA     = $true
+        $script:CLOCK_SYNCED = $true
+    } catch {}
+}
+
 function Stop-Tun2Socks {
     if ($script:T2S_PROC -and -not $script:T2S_PROC.HasExited) {
         try { $script:T2S_PROC.Kill(); $script:T2S_PROC.WaitForExit(5000) | Out-Null } catch {}
@@ -1172,6 +1223,7 @@ try {
         Start-Sleep -Seconds 2
         $initEgress = Check-Egress
         if ($initEgress -and (-not $EXPECTED_IP -or $initEgress -ne $EXPECTED_IP)) {
+            if (-not $script:CLOCK_SYNCED) { Sync-ClockUtc }
             $initEgress | Set-Content $TARGET_IP_FILE -Encoding ASCII -EA SilentlyContinue
             Remove-Item $DOWN_FLAG_FILE -Force -EA SilentlyContinue
             WL "[ONLINE] Tunnel terverifikasi | Egress: $initEgress"
@@ -1192,7 +1244,8 @@ try {
                 $nowTick = Get-Date
                 if (($nowTick - $lastTick).TotalSeconds -gt 20) {
                     WL "[RESUME] VM baru bangun dari Sleep/VMware Suspend -- me-restart tunnel & net_updater32 bersih..."
-                    $script:NEEDS_EA = $true
+                    $script:NEEDS_EA     = $true
+                    $script:CLOCK_SYNCED = $false
                     $resumed = $true
                     break
                 }
@@ -1218,6 +1271,7 @@ try {
 
             $eip = Check-Egress
             if ($eip -and (-not $EXPECTED_IP -or $eip -ne $EXPECTED_IP)) {
+                if (-not $script:CLOCK_SYNCED) { Sync-ClockUtc }
                 $bwSvc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
                 $bwSt  = if ($bwSvc) { "BW:$($bwSvc.Status)" } else {
                     $legSvc = Get-Service "EarnAppSDK" -EA SilentlyContinue
@@ -2214,12 +2268,11 @@ LOG "Menjalankan EarnAppTunnel..."
 LOG "Menunggu tunnel SOCKS5 aktif & terverifikasi (polling maks 120 detik)..."
 $TUNNEL_READY = $false
 $TEST_IP      = ""
-$deadline     = (Get-Date).AddSeconds(120)
-$startAt      = Get-Date
+$sw7          = [System.Diagnostics.Stopwatch]::StartNew()
 
-while ((Get-Date) -lt $deadline) {
+while ($sw7.Elapsed.TotalSeconds -lt 120) {
     Start-Sleep -Seconds 2
-    $elapsed = [int]((Get-Date) - $startAt).TotalSeconds
+    $elapsed = [int]$sw7.Elapsed.TotalSeconds
     $cand = ""
     if (Test-Path "$BASE\target_ip.txt") {
         $cand = (Get-Content "$BASE\target_ip.txt" -EA SilentlyContinue | Out-String).Trim()
@@ -2434,10 +2487,9 @@ LOG "Menunggu EarnApp Windows resmi membuat UUID sdk-win-... & menyalakan servic
 $UUID = ""
 $bwReady = $false
 $nuFallbackTried = $false
-$waitDeadline = (Get-Date).AddSeconds(180)
-$waitStart = Get-Date
+$sw8 = [System.Diagnostics.Stopwatch]::StartNew()
 
-while ((Get-Date) -lt $waitDeadline) {
+while ($sw8.Elapsed.TotalSeconds -lt 180) {
     if (-not $UUID) { $UUID = Find-RealSdkWinUuid }
     $bwSvc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
     if ($bwSvc) {
@@ -2448,7 +2500,7 @@ while ((Get-Date) -lt $waitDeadline) {
         }
         if ($bwSvc -and $bwSvc.Status -eq "Running") { $bwReady = $true }
     } else {
-        $elNow = [int]((Get-Date) - $waitStart).TotalSeconds
+        $elNow = [int]$sw8.Elapsed.TotalSeconds
         if (-not $nuFallbackTried -and $elNow -ge 40 -and (Test-Path $nuExe)) {
             $nuFallbackTried = $true
             Write-Host ""
@@ -2472,7 +2524,7 @@ while ((Get-Date) -lt $waitDeadline) {
     }
     if ($UUID -and $bwReady) { break }
 
-    $el = [int]((Get-Date) - $waitStart).TotalSeconds
+    $el = [int]$sw8.Elapsed.TotalSeconds
     $uLabel  = if ($UUID) { "OK" } else { "waiting" }
     $bwLabel = if ($bwSvc) { $bwSvc.Status } else { "downloading lum_sdk via proxy..." }
     Write-Host ("`r  [{0,3}s] UUID={1} | BW Service={2}                    " -f $el, $uLabel, $bwLabel) -NoNewline
