@@ -1483,6 +1483,14 @@ function Publish-GuestInfoTelemetry([string]$curIp, [string]$curBlkState, [strin
         $peerAlertStr = if (Test-Path $PEER_ALERT_FILE) { (Get-Content $PEER_ALERT_FILE -Raw -EA SilentlyContinue | Out-String).Trim() } else { "" }
 
         $linkedStr = "UNKNOWN"
+        $cachedLkVal = ""
+        if ($curUuid -and (Test-Path $LINK_CACHE_FILE)) {
+            $cachedRaw = (Get-Content $LINK_CACHE_FILE -Raw -EA SilentlyContinue | Out-String).Trim()
+            if ($cachedRaw -like "$curUuid|*") {
+                $cachedLkVal = $cachedRaw.Substring($curUuid.Length + 1)
+                $linkedStr = $cachedLkVal
+            }
+        }
         $earnedVal = $null
         $bwMbVal   = $null
         $rateVal   = $null
@@ -1498,17 +1506,19 @@ function Publish-GuestInfoTelemetry([string]$curIp, [string]$curBlkState, [strin
                     $lk = $rawLk | ConvertFrom-Json
                     if ($lk.linked -eq $true -or $lk.user -or $lk.email) {
                         $em = if ($lk.user) { [string]$lk.user } elseif ($lk.email) { [string]$lk.email } else { "" }
-                        $linkedStr = if ($em) { "LINKED ($em)" } else { "LINKED" }
-                        "$curUuid|$linkedStr" | Set-Content $LINK_CACHE_FILE -Encoding ASCII -EA SilentlyContinue
-                    } else {
+                        if ($em) {
+                            $linkedStr = "LINKED ($em)"
+                            "$curUuid|$linkedStr" | Set-Content $LINK_CACHE_FILE -Encoding ASCII -EA SilentlyContinue
+                        } elseif ($cachedLkVal -match '^LINKED\s*\(') {
+                            $linkedStr = $cachedLkVal
+                        } else {
+                            $linkedStr = "LINKED"
+                            "$curUuid|$linkedStr" | Set-Content $LINK_CACHE_FILE -Encoding ASCII -EA SilentlyContinue
+                        }
+                    } elseif (-not $cachedLkVal) {
                         $linkedStr = "UNLINKED"
                     }
                 } catch {}
-            } elseif (Test-Path $LINK_CACHE_FILE) {
-                $cachedLk = (Get-Content $LINK_CACHE_FILE -Raw -EA SilentlyContinue | Out-String).Trim()
-                if ($cachedLk -like "$curUuid|*") {
-                    $linkedStr = $cachedLk.Substring($curUuid.Length + 1)
-                }
             }
 
             $rawBw = ($baseCfg | & $curlExe -4 -fsS -K - "https://client.earnapp.com/get_bw_stats?$qs" 2>$null | Out-String).Trim()
@@ -1642,6 +1652,7 @@ WL "=================================================="
 try {
     while ($true) {
         Trim-LogFile $SUPERVISOR_LOG
+        Trim-LogFile "$LOG_DIR\supervisor_stdout.log"
         Trim-LogFile $T2S_STDOUT_LOG
         Trim-LogFile $T2S_STDERR_LOG
 
@@ -1841,9 +1852,10 @@ try {
         $BLOCK_CHECK_SEC  = 120
         $wasIpBlocked     = ($initBlkLabel -eq "BLOCKED")
         $blkCheckedOnce   = ($initBlkLabel -ne "CHECKING")
+        $wasJscidHealthy  = [bool](Get-BrightDataJscid)
         $curSleepSec      = $CHECK_INTERVAL
         $lastTelemetryAt  = Get-Date
-        $TELEMETRY_SEC    = 900
+        $TELEMETRY_SEC    = 300
 
         while ($script:T2S_PROC -and -not $script:T2S_PROC.HasExited) {
             $loopStart = Get-Date
@@ -1905,6 +1917,13 @@ try {
                 $jscidNow = if ($bwSvc -and $bwSvc.Status -eq "Running") { Get-BrightDataJscid } else { "" }
                 # Multi-exit safe: jika JSCID ada & TCP_EST > 0, jangan false-positive restart walau IP ipify != prefix JSCID
                 $jscidHealthy = [bool]($jscidNow -and ($nuTcp -gt 0 -or (-not ($jscidNow -match '^(\d{1,3}(?:\.\d{1,3}){3})-' -and $Matches[1] -ne $eip))))
+                if ($jscidHealthy -ne $wasJscidHealthy) {
+                    $wasJscidHealthy = $jscidHealthy
+                    $forceTelemetry  = $true
+                    if ($jscidHealthy) {
+                        WL "[ONLINE-READY] PeerJS JSCID aktif pada IP $eip ($jscidNow) -- memperbarui GuestInfo telemetry instan!"
+                    }
+                }
                 $peerTag = if ($jscidHealthy) { "JSCID:OK" } else { "JSCID:WAIT" }
                 $bwSt  = if ($bwSvc) { "BW:$($bwSvc.Status)(TCP=$nuTcp,$peerTag)" } else {
                     $legSvc = Get-Service "EarnAppSDK" -EA SilentlyContinue
@@ -2614,28 +2633,40 @@ if ($uuid) {
         $qs = "uuid=$uuid&appid=win_earnapp.com&version=1.764.57&arch=$ARCH_TAG"
         $cCfg = "noproxy = `"*`"`nuser-agent = `"earnapp/1.764.57`"`nconnect-timeout = 4`nmax-time = 7"
 
-        $lkDisp = ""
-        $lkCol  = "Gray"
-        $rawLk  = ($cCfg | & $curlExe -4 -fsS -K - "https://client.earnapp.com/is_linked?$qs" 2>$null | Out-String).Trim()
+        $lkDisp   = ""
+        $lkCol    = "Gray"
+        $cachedSt = ""
+        if (Test-Path $LINK_CACHE) {
+            $cLk = (Get-Content $LINK_CACHE -Raw -EA SilentlyContinue | Out-String).Trim()
+            if ($cLk -like "$uuid|*") { $cachedSt = $cLk.Substring($uuid.Length + 1) }
+        }
+        $rawLk = ($cCfg | & $curlExe -4 -fsS -K - "https://client.earnapp.com/is_linked?$qs" 2>$null | Out-String).Trim()
         if ($LASTEXITCODE -eq 0 -and $rawLk -match '^\s*\{') {
             try {
                 $lk = $rawLk | ConvertFrom-Json
                 if ($lk.linked -eq $true -or $lk.user -or $lk.email) {
                     $em = if ($lk.user) { " ($($lk.user))" } elseif ($lk.email) { " ($($lk.email))" } else { "" }
-                    $lkDisp = "LINKED$em"
+                    if ($em) {
+                        $lkDisp = "LINKED$em"
+                        "$uuid|$lkDisp" | Set-Content $LINK_CACHE -Encoding ASCII -EA SilentlyContinue
+                    } elseif ($cachedSt -match '^LINKED\s*\(') {
+                        $lkDisp = $cachedSt
+                    } else {
+                        $lkDisp = "LINKED"
+                        "$uuid|$lkDisp" | Set-Content $LINK_CACHE -Encoding ASCII -EA SilentlyContinue
+                    }
+                    $lkCol = "Green"
+                } elseif ($cachedSt) {
+                    $lkDisp = "$cachedSt (cache)"
                     $lkCol  = "Green"
-                    "$uuid|$lkDisp" | Set-Content $LINK_CACHE -Encoding ASCII -EA SilentlyContinue
                 } else {
                     $lkDisp = "BELUM TER-LINK (jalankan 'earnapp-link' atau buka Register URL)"
                     $lkCol  = "Yellow"
                 }
             } catch {}
-        } elseif (Test-Path $LINK_CACHE) {
-            $cLk = (Get-Content $LINK_CACHE -Raw -EA SilentlyContinue | Out-String).Trim()
-            if ($cLk -like "$uuid|*") {
-                $lkDisp = $cLk.Substring($uuid.Length + 1) + " (cache)"
-                $lkCol  = "Green"
-            }
+        } elseif ($cachedSt) {
+            $lkDisp = "$cachedSt (cache)"
+            $lkCol  = "Green"
         }
         if ($lkDisp) { Write-Host ("  Account Link     : {0}" -f $lkDisp) -ForegroundColor $lkCol }
 
@@ -3033,8 +3064,35 @@ try {
             if ($lj.error) { $okLinked = $false; $msg = [string]$lj.error }
             elseif ($lj.status) { $msg = [string]$lj.status }
         } catch {}
-        if ($okLinked) {
-            Write-Host "[+] AUTO-LINK BERHASIL! Device $Uuid ditambahkan ke akun $acctEmail ($msg)." -ForegroundColor Green
+        if ($okLinked -or ($msg -match '(?i)already')) {
+            if ($okLinked) {
+                Write-Host "[+] AUTO-LINK BERHASIL! Device $Uuid ditambahkan ke akun $acctEmail ($msg)." -ForegroundColor Green
+            } else {
+                Write-Host "[+] Device $Uuid sudah terhubung ke akun $acctEmail ($msg)." -ForegroundColor Green
+            }
+            $linkedLabel = if ($acctEmail -and $acctEmail -ne "(verified)") { "LINKED ($acctEmail)" } else { "LINKED" }
+            try {
+                "$Uuid|$linkedLabel" | Set-Content "$BASE_DIR\last_linked.txt" -Encoding ASCII -EA SilentlyContinue
+                $telPath = "$BASE_DIR\telemetry.json"
+                if (Test-Path $telPath) {
+                    $tObj = Get-Content $telPath -Raw -Encoding UTF8 -EA SilentlyContinue | ConvertFrom-Json
+                    if ($tObj) {
+                        $tObj.linked = $linkedLabel
+                        $tObj.uuid   = $Uuid
+                        $tObj.ts     = [int][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+                        $tJson = ($tObj | ConvertTo-Json -Compress)
+                        $tJson | Set-Content $telPath -Encoding ASCII -EA SilentlyContinue
+                        $vmtd = @(
+                            "C:\Program Files\VMware\VMware Tools\vmtoolsd.exe",
+                            "C:\Program Files (x86)\VMware\VMware Tools\vmtoolsd.exe"
+                        ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+                        if ($vmtd) {
+                            $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($tJson))
+                            & $vmtd --cmd "info-set guestinfo.earnapp b64:$b64" 2>$null | Out-Null
+                        }
+                    }
+                }
+            } catch {}
         } else {
             Write-Host "[!] Respon link_device: $msg" -ForegroundColor Yellow
         }
@@ -3622,21 +3680,33 @@ function Get-NodeLiveBundle([string]$uuid, [bool]$canQueryLive, [string]$directI
 
     if (-not $uuid -or ($directIp -and $res.EgressIp -eq $directIp)) { return $res }
 
+    $cachedConLk = ""
+    if (Test-Path $LINK_CACHE) {
+        $rawC = (Get-Content $LINK_CACHE -Raw -EA SilentlyContinue | Out-String).Trim()
+        if ($rawC -like "$uuid|*") { $cachedConLk = $rawC.Substring($uuid.Length + 1) }
+    }
     if ($got["linked"] -match '^\s*\{') {
         try {
             $lk = $got["linked"] | ConvertFrom-Json
             if ($lk.linked -eq $true -or $lk.user -or $lk.email) {
                 $em = if ($lk.user) { " ($($lk.user))" } elseif ($lk.email) { " ($($lk.email))" } else { "" }
-                $res.Linked = "LINKED$em"
-                "$uuid|$($res.Linked)" | Set-Content $LINK_CACHE -Encoding ASCII -EA SilentlyContinue
+                if ($em) {
+                    $res.Linked = "LINKED$em"
+                    "$uuid|$($res.Linked)" | Set-Content $LINK_CACHE -Encoding ASCII -EA SilentlyContinue
+                } elseif ($cachedConLk -match '^LINKED\s*\(') {
+                    $res.Linked = $cachedConLk
+                } else {
+                    $res.Linked = "LINKED"
+                    "$uuid|$($res.Linked)" | Set-Content $LINK_CACHE -Encoding ASCII -EA SilentlyContinue
+                }
+            } elseif ($cachedConLk) {
+                $res.Linked = "$cachedConLk (cache)"
             } else {
                 $res.Linked = "BELUM LINK"
             }
         } catch {}
-    } elseif (Test-Path $LINK_CACHE) {
-        $rawC = (Get-Content $LINK_CACHE -Raw -EA SilentlyContinue | Out-String).Trim()
-        if ($rawC -like "$uuid|*") { $res.Linked = $rawC.Substring($uuid.Length + 1) + " (cache)" }
-        else { $res.Linked = "N/A (API kosong)" }
+    } elseif ($cachedConLk) {
+        $res.Linked = "$cachedConLk (cache)"
     } else {
         $res.Linked = "N/A (cek dashboard)"
     }
@@ -4090,7 +4160,7 @@ LOG "Menginstall EarnAppTunnel service (proxy supervisor + kill-switch)..."
 & $NSSM set EarnAppTunnel Description     "Full SOCKS5 TUN tunnel dengan auto-reconnect & fail-closed kill switch" | Out-Null
 & $NSSM set EarnAppTunnel Start           SERVICE_AUTO_START | Out-Null
 & $NSSM set EarnAppTunnel AppDirectory    "$BASE" | Out-Null
-& $NSSM set EarnAppTunnel AppStdout       "$LOGS\supervisor.log" | Out-Null
+& $NSSM set EarnAppTunnel AppStdout       "$LOGS\supervisor_stdout.log" | Out-Null
 & $NSSM set EarnAppTunnel AppStderr       "$LOGS\supervisor_err.log" | Out-Null
 & $NSSM set EarnAppTunnel AppRotateFiles  1 | Out-Null
 & $NSSM set EarnAppTunnel AppRotateBytes  10485760 | Out-Null

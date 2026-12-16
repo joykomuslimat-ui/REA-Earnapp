@@ -763,6 +763,14 @@ function Publish-GuestInfoTelemetry([string]$curIp, [string]$curBlkState, [strin
         $peerAlertStr = if (Test-Path $PEER_ALERT_FILE) { (Get-Content $PEER_ALERT_FILE -Raw -EA SilentlyContinue | Out-String).Trim() } else { "" }
 
         $linkedStr = "UNKNOWN"
+        $cachedLkVal = ""
+        if ($curUuid -and (Test-Path $LINK_CACHE_FILE)) {
+            $cachedRaw = (Get-Content $LINK_CACHE_FILE -Raw -EA SilentlyContinue | Out-String).Trim()
+            if ($cachedRaw -like "$curUuid|*") {
+                $cachedLkVal = $cachedRaw.Substring($curUuid.Length + 1)
+                $linkedStr = $cachedLkVal
+            }
+        }
         $earnedVal = $null
         $bwMbVal   = $null
         $rateVal   = $null
@@ -778,17 +786,19 @@ function Publish-GuestInfoTelemetry([string]$curIp, [string]$curBlkState, [strin
                     $lk = $rawLk | ConvertFrom-Json
                     if ($lk.linked -eq $true -or $lk.user -or $lk.email) {
                         $em = if ($lk.user) { [string]$lk.user } elseif ($lk.email) { [string]$lk.email } else { "" }
-                        $linkedStr = if ($em) { "LINKED ($em)" } else { "LINKED" }
-                        "$curUuid|$linkedStr" | Set-Content $LINK_CACHE_FILE -Encoding ASCII -EA SilentlyContinue
-                    } else {
+                        if ($em) {
+                            $linkedStr = "LINKED ($em)"
+                            "$curUuid|$linkedStr" | Set-Content $LINK_CACHE_FILE -Encoding ASCII -EA SilentlyContinue
+                        } elseif ($cachedLkVal -match '^LINKED\s*\(') {
+                            $linkedStr = $cachedLkVal
+                        } else {
+                            $linkedStr = "LINKED"
+                            "$curUuid|$linkedStr" | Set-Content $LINK_CACHE_FILE -Encoding ASCII -EA SilentlyContinue
+                        }
+                    } elseif (-not $cachedLkVal) {
                         $linkedStr = "UNLINKED"
                     }
                 } catch {}
-            } elseif (Test-Path $LINK_CACHE_FILE) {
-                $cachedLk = (Get-Content $LINK_CACHE_FILE -Raw -EA SilentlyContinue | Out-String).Trim()
-                if ($cachedLk -like "$curUuid|*") {
-                    $linkedStr = $cachedLk.Substring($curUuid.Length + 1)
-                }
             }
 
             $rawBw = ($baseCfg | & $curlExe -4 -fsS -K - "https://client.earnapp.com/get_bw_stats?$qs" 2>$null | Out-String).Trim()
@@ -922,6 +932,7 @@ WL "=================================================="
 try {
     while ($true) {
         Trim-LogFile $SUPERVISOR_LOG
+        Trim-LogFile "$LOG_DIR\supervisor_stdout.log"
         Trim-LogFile $T2S_STDOUT_LOG
         Trim-LogFile $T2S_STDERR_LOG
 
@@ -1121,9 +1132,10 @@ try {
         $BLOCK_CHECK_SEC  = 120
         $wasIpBlocked     = ($initBlkLabel -eq "BLOCKED")
         $blkCheckedOnce   = ($initBlkLabel -ne "CHECKING")
+        $wasJscidHealthy  = [bool](Get-BrightDataJscid)
         $curSleepSec      = $CHECK_INTERVAL
         $lastTelemetryAt  = Get-Date
-        $TELEMETRY_SEC    = 900
+        $TELEMETRY_SEC    = 300
 
         while ($script:T2S_PROC -and -not $script:T2S_PROC.HasExited) {
             $loopStart = Get-Date
@@ -1185,6 +1197,13 @@ try {
                 $jscidNow = if ($bwSvc -and $bwSvc.Status -eq "Running") { Get-BrightDataJscid } else { "" }
                 # Multi-exit safe: jika JSCID ada & TCP_EST > 0, jangan false-positive restart walau IP ipify != prefix JSCID
                 $jscidHealthy = [bool]($jscidNow -and ($nuTcp -gt 0 -or (-not ($jscidNow -match '^(\d{1,3}(?:\.\d{1,3}){3})-' -and $Matches[1] -ne $eip))))
+                if ($jscidHealthy -ne $wasJscidHealthy) {
+                    $wasJscidHealthy = $jscidHealthy
+                    $forceTelemetry  = $true
+                    if ($jscidHealthy) {
+                        WL "[ONLINE-READY] PeerJS JSCID aktif pada IP $eip ($jscidNow) -- memperbarui GuestInfo telemetry instan!"
+                    }
+                }
                 $peerTag = if ($jscidHealthy) { "JSCID:OK" } else { "JSCID:WAIT" }
                 $bwSt  = if ($bwSvc) { "BW:$($bwSvc.Status)(TCP=$nuTcp,$peerTag)" } else {
                     $legSvc = Get-Service "EarnAppSDK" -EA SilentlyContinue
