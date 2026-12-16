@@ -21,6 +21,7 @@ echo.
 
 :: --- 1. Stop semua services ---
 echo [1/6] Menghentikan services...
+sc config luminati_net_updater_win_earnapp_com start= demand >nul 2>&1
 sc stop luminati_net_updater_win_earnapp_com >nul 2>&1
 sc stop EarnAppTunnel     >nul 2>&1
 sc stop EarnAppTun2Socks  >nul 2>&1
@@ -85,3 +86,4 @@ echo.
 echo   Untuk start ulang tunnel: jalankan SETUP-SERVICES.bat atau win-install.ps1
 echo.
 pause
+

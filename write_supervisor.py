@@ -18,6 +18,7 @@ $ErrorActionPreference = "Continue"
 $BASE_DIR        = "C:\ProgramData\EarnAppTunnel"
 $CONFIG_PATH     = "$BASE_DIR\proxy.conf"
 $RELOAD_FLAG     = "$BASE_DIR\.reload"
+$ALT_RELOAD_FLAG = "$BASE_DIR\reload.flag"
 $T2S_EXE         = "$BASE_DIR\bin\tun2socks.exe"
 $SDK_EXE         = "$BASE_DIR\distributed_compute_sdk.exe"
 $LOG_DIR         = "$BASE_DIR\logs"
@@ -27,6 +28,10 @@ $T2S_STDERR_LOG  = "$LOG_DIR\tun2socks_err.log"
 $DNS_BACKUP_PATH = "$BASE_DIR\dns_backup.json"
 $TARGET_IP_FILE  = "$BASE_DIR\target_ip.txt"
 $DOWN_FLAG_FILE  = "$BASE_DIR\proxy_down.txt"
+$PEER_ALERT_FILE = "$BASE_DIR\peer_alert.txt"
+$BLOCK_STATE_FILE = "$BASE_DIR\ip_block_state.txt"
+$LINK_CACHE_FILE = "$BASE_DIR\last_linked.txt"
+$TELEMETRY_FILE  = "$BASE_DIR\telemetry.json"
 
 $TUN_NAME        = "EarnAppTun0"
 $TUN_IP          = "198.18.0.1"
@@ -448,9 +453,17 @@ function Test-TcpPort([string]$hostOrIp, [int]$port, [int]$timeoutMs = 4000) {
     }
 }
 
+function Test-ReloadPending {
+    return ((Test-Path $RELOAD_FLAG) -or (Test-Path $ALT_RELOAD_FLAG))
+}
+
+function Clear-ReloadFlags {
+    Remove-Item $RELOAD_FLAG, $ALT_RELOAD_FLAG -Force -EA SilentlyContinue
+}
+
 function Wait-RetryOrReload([int]$seconds, $cfgMtime = $null) {
     for ($s = 0; $s -lt $seconds; $s++) {
-        if (Test-Path $RELOAD_FLAG) { return }
+        if (Test-ReloadPending) { return }
         if ($cfgMtime) {
             $curM = (Get-Item $CONFIG_PATH -EA SilentlyContinue).LastWriteTimeUtc
             if ($curM -and $curM -ne $cfgMtime) { return }
@@ -470,7 +483,7 @@ function Test-Proxy([string]$ip, [string]$port, [string]$u, [string]$pw) {
 
     $proxyCfgUrl = Make-ProxyUrl $ip $port $u $pw "socks5h"
     foreach ($ep in @("https://api.ipify.org", "https://icanhazip.com", "https://checkip.amazonaws.com")) {
-        if (Test-Path $RELOAD_FLAG) {
+        if (Test-ReloadPending) {
             $script:LAST_TEST_ERR = "reloading config baru"
             return $null
         }
@@ -605,6 +618,127 @@ function Get-NetUpdaterTcpCount {
     }
 }
 
+function Get-BrightDataJscid {
+    try {
+        if (-not (Test-Path "C:\ProgramData\BrightData")) { return "" }
+        $bd = Get-ChildItem "C:\ProgramData\BrightData" -Directory -EA SilentlyContinue | Select-Object -First 1
+        if (-not $bd) { return "" }
+        $jf = Get-Item (Join-Path $bd.FullName "net_updater32.exe.jscid") -EA SilentlyContinue
+        if (-not $jf) { $jf = Get-ChildItem $bd.FullName -File -Filter "*.jscid" -EA SilentlyContinue | Select-Object -First 1 }
+        if ($jf) { return (Get-Content $jf.FullName -Raw -EA SilentlyContinue | Out-String).Trim() }
+    } catch {}
+    return ""
+}
+
+function Test-PeerJsReachable([string]$proxyIp, [string]$proxyPort, [string]$u, [string]$pw) {
+    $res = @{ Ok = $false; Rc = -1; BlockUrl = "" }
+    $curlExe = "$env:SystemRoot\System32\curl.exe"
+    if (-not (Test-Path $curlExe) -or -not $proxyIp -or -not $proxyPort) { return $res }
+    $pxIpUrl  = Make-ProxyUrl $proxyIp $proxyPort $u $pw "socks5"
+    $pxDomUrl = Make-ProxyUrl $proxyIp $proxyPort $u $pw "socks5h"
+    "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 8" | & $curlExe -4 -fsI --resolve "p.l-conn.net:443:3.93.139.27" -K - "https://p.l-conn.net" 2>$null | Out-Null
+    $res.Rc = $LASTEXITCODE
+    if ($res.Rc -eq 0) {
+        $res.Ok = $true
+        return $res
+    }
+    $httpOut = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 6" | & $curlExe -4 -si -H "Host: p.l-conn.net" -K - "http://1.1.1.1" 2>$null | Out-String)
+    if ($httpOut -match '(?im)^Location:\s*(https?://\S+)') {
+        $loc = $Matches[1].Trim()
+        if ($loc -match 'cujo\.io|charter|spectrum|xfinity|comcast|cox\.|telus|rogers|shaw\.ca|videotron|sky\.com|vodafone|bt\.com|ee\.co\.uk|t-mobile|f-secure|plume|bitdefender|mcafee|netgear|armor|opendns|umbrella|cleanbrowsing|adguard|nextdns|fortiguard|block\.|warn\.html|blocked') {
+            $res.BlockUrl = $loc
+        }
+    }
+    return $res
+}
+
+function Publish-GuestInfoTelemetry([string]$curIp, [string]$curBlkState, [string]$jscidVal, [int]$nuTcp, [string]$proxyLabel, [bool]$fetchStats) {
+    try {
+        $vmtd = @(
+            "C:\Program Files\VMware\VMware Tools\vmtoolsd.exe",
+            "C:\Program Files (x86)\VMware\VMware Tools\vmtoolsd.exe"
+        ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+        $curUuid = ""
+        if (Test-Path "$BASE_DIR\uuid.txt") {
+            $curUuid = (Get-Content "$BASE_DIR\uuid.txt" -EA SilentlyContinue | Out-String).Trim()
+        }
+        $bwSvcNow = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
+        $bwStateStr = if ($bwSvcNow) { [string]$bwSvcNow.Status } else { "NotInstalled" }
+        $osInf = Get-CimInstance Win32_OperatingSystem -EA SilentlyContinue
+        $ramFreeMb  = if ($osInf) { [int][Math]::Round($osInf.FreePhysicalMemory / 1024, 0) } else { 0 }
+        $ramTotalMb = if ($osInf) { [int][Math]::Round($osInf.TotalVisibleMemorySize / 1024, 0) } else { 0 }
+        $cDrv = Get-PSDrive C -EA SilentlyContinue
+        $diskFreeGb = if ($cDrv) { [Math]::Round($cDrv.Free / 1GB, 2) } else { 0 }
+
+        $linkedStr = "UNKNOWN"
+        $earnedVal = $null
+        $bwMbVal   = $null
+
+        $curlExe = "$env:SystemRoot\System32\curl.exe"
+        if ($curUuid -and $fetchStats -and (Test-Path $curlExe)) {
+            $archTag = if ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" }
+            $qs = "uuid=$curUuid&appid=win_earnapp.com&version=1.764.57&arch=$archTag"
+            $baseCfg = "noproxy = `"*`"`nuser-agent = `"earnapp/1.764.57`"`nconnect-timeout = 5`nmax-time = 8"
+            $rawLk = ($baseCfg | & $curlExe -4 -fsS -K - "https://client.earnapp.com/is_linked?$qs" 2>$null | Out-String).Trim()
+            if ($LASTEXITCODE -eq 0 -and $rawLk -match '^\s*\{') {
+                try {
+                    $lk = $rawLk | ConvertFrom-Json
+                    if ($lk.linked -eq $true -or $lk.user -or $lk.email) {
+                        $em = if ($lk.user) { [string]$lk.user } elseif ($lk.email) { [string]$lk.email } else { "" }
+                        $linkedStr = if ($em) { "LINKED ($em)" } else { "LINKED" }
+                        "$curUuid|$linkedStr" | Set-Content $LINK_CACHE_FILE -Encoding ASCII -EA SilentlyContinue
+                    } else {
+                        $linkedStr = "UNLINKED"
+                    }
+                } catch {}
+            } elseif (Test-Path $LINK_CACHE_FILE) {
+                $cachedLk = (Get-Content $LINK_CACHE_FILE -Raw -EA SilentlyContinue | Out-String).Trim()
+                if ($cachedLk -like "$curUuid|*") {
+                    $linkedStr = $cachedLk.Substring($curUuid.Length + 1)
+                }
+            }
+
+            $rawBw = ($baseCfg | & $curlExe -4 -fsS -K - "https://client.earnapp.com/get_bw_stats?$qs" 2>$null | Out-String).Trim()
+            if ($LASTEXITCODE -eq 0 -and $rawBw -match '^\s*\{') {
+                try {
+                    $st = $rawBw | ConvertFrom-Json
+                    if ($null -ne $st.earned) { $earnedVal = [Math]::Round([double]$st.earned, 6) }
+                    elseif ($null -ne $st.earned_total) { $earnedVal = [Math]::Round([double]$st.earned_total, 6) }
+                    if ($null -ne $st.bw) { $bwMbVal = [Math]::Round(([double]$st.bw) / 1MB, 2) }
+                    elseif ($null -ne $st.bw_total) { $bwMbVal = [Math]::Round(([double]$st.bw_total) / 1MB, 2) }
+                } catch {}
+            }
+        }
+
+        $payloadObj = [ordered]@{
+            v            = "5.0"
+            ts           = [int][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            arch         = $(if ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" })
+            proxy        = $proxyLabel
+            egress_ip    = $curIp
+            ip_status    = $curBlkState
+            jscid_ready  = [bool]($jscidVal -ne "")
+            tcp_est      = $nuTcp
+            tunnel       = "Running"
+            bw_svc       = $bwStateStr
+            uuid         = $curUuid
+            linked       = $linkedStr
+            earned       = $earnedVal
+            bw_mb        = $bwMbVal
+            ram_free_mb  = $ramFreeMb
+            ram_total_mb = $ramTotalMb
+            disk_free_gb = $diskFreeGb
+        }
+        $jsonStr = ($payloadObj | ConvertTo-Json -Compress)
+        $jsonStr | Set-Content $TELEMETRY_FILE -Encoding ASCII -EA SilentlyContinue
+        if ($vmtd) {
+            $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($jsonStr))
+            & $vmtd --cmd "info-set guestinfo.earnapp b64:$b64" 2>$null | Out-Null
+        }
+    } catch {}
+}
+
 function Stop-Tun2Socks {
     if ($script:T2S_PROC -and -not $script:T2S_PROC.HasExited) {
         try { $script:T2S_PROC.Kill(); $script:T2S_PROC.WaitForExit(5000) | Out-Null } catch {}
@@ -640,8 +774,12 @@ function Ensure-EarnAppSDK {
     if ($svcs.Count -eq 0) { $script:NEEDS_EA = $false; return }
     $restartedAny = $false
     foreach ($svc in $svcs) {
+        if ($svc.StartType -eq "Disabled") {
+            Set-Service $svc.Name -StartupType Automatic -EA SilentlyContinue
+        }
         if ($script:NEEDS_EA) {
             if ($svc.Name -eq "luminati_net_updater_win_earnapp_com") {
+                Set-Service $svc.Name -StartupType Automatic -EA SilentlyContinue
                 # Service BrightData menolak Stop-Service langsung -> kill proses net_updater32 agar buka socket segar
                 Get-Process -Name "net_updater32" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
                 Start-Sleep -Seconds 2
@@ -689,8 +827,8 @@ try {
         Trim-LogFile $T2S_STDOUT_LOG
         Trim-LogFile $T2S_STDERR_LOG
 
-        if (Test-Path $RELOAD_FLAG) {
-            Remove-Item $RELOAD_FLAG -Force -EA SilentlyContinue
+        if (Test-ReloadPending) {
+            Clear-ReloadFlags
             WL "[RELOAD] Reload flag terdeteksi, memuat konfigurasi baru..."
         }
 
@@ -860,17 +998,25 @@ try {
         if ($initEgress -and (-not $EXPECTED_IP -or $initEgress -ne $EXPECTED_IP)) {
             if (-not $script:CLOCK_SYNCED) { Sync-ClockUtc $PROXY_IP $PP $PU $PW }
             $initEgress | Set-Content $TARGET_IP_FILE -Encoding ASCII -EA SilentlyContinue
-            Remove-Item $DOWN_FLAG_FILE -Force -EA SilentlyContinue
+            Remove-Item $DOWN_FLAG_FILE, $PEER_ALERT_FILE -Force -EA SilentlyContinue
             WL "[ONLINE] Tunnel terverifikasi | Egress: $initEgress"
             Ensure-EarnAppSDK
+            Publish-GuestInfoTelemetry $initEgress "CLEAN" (Get-BrightDataJscid) (Get-NetUpdaterTcpCount) "${PH}:${PP}" $true
         } else {
             WL "[WARN] Verifikasi awal egress belum tembus proxy (got: $initEgress), monitor lanjut..."
         }
 
-        WL "[MONITOR] Pemantauan aktif setiap ${CHECK_INTERVAL}s..."
-        $fail     = 0
-        $cfgMtime = (Get-Item $CONFIG_PATH -EA SilentlyContinue).LastWriteTimeUtc
-        $resumed  = $false
+        WL "[MONITOR] Pemantauan aktif setiap ${CHECK_INTERVAL}s (Smart Self-Heal IP + JSCID + Block-Watch aktif)..."
+        $fail              = 0
+        $cfgMtime          = (Get-Item $CONFIG_PATH -EA SilentlyContinue).LastWriteTimeUtc
+        $resumed           = $false
+        $lastGoodEgress    = $initEgress
+        $jscidStallTicks   = 0
+        $jscidBackoffTicks = 18
+        $blockCheckTicks   = 0
+        $wasIpBlocked      = $false
+        $lastTelemetryAt   = Get-Date
+        $TELEMETRY_SEC     = 900
 
         while ($script:T2S_PROC -and -not $script:T2S_PROC.HasExited) {
             $lastTick = Get-Date
@@ -886,14 +1032,14 @@ try {
                 }
                 $lastTick = $nowTick
                 if ($script:T2S_PROC.HasExited) { break }
-                if (Test-Path $RELOAD_FLAG) { break }
+                if (Test-ReloadPending) { break }
                 $curMtime = (Get-Item $CONFIG_PATH -EA SilentlyContinue).LastWriteTimeUtc
                 if ($curMtime -and $cfgMtime -and $curMtime -ne $cfgMtime) { break }
             }
             if ($resumed -or $script:T2S_PROC.HasExited) { break }
 
-            if (Test-Path $RELOAD_FLAG) {
-                Remove-Item $RELOAD_FLAG -Force -EA SilentlyContinue
+            if (Test-ReloadPending) {
+                Clear-ReloadFlags
                 WL "[RELOAD] Reload flag terdeteksi, menerapkan config baru..."
                 break
             }
@@ -906,28 +1052,118 @@ try {
 
             $eip = Check-Egress
             if ($eip -and (-not $EXPECTED_IP -or $eip -ne $EXPECTED_IP)) {
+                $forceTelemetry = $false
+                # Smart Self-Heal #1: Upstream Egress IP rotation detection
+                if ($lastGoodEgress -and $eip -ne $lastGoodEgress) {
+                    WL "[SELF-HEAL] Egress IP upstream berubah ($lastGoodEgress -> $eip) -- re-sync jam & restart bersih net_updater32!"
+                    $script:CLOCK_SYNCED = $false
+                    $script:NEEDS_EA     = $true
+                    $wasIpBlocked        = $false
+                    $jscidStallTicks     = 0
+                    $jscidBackoffTicks   = 18
+                    $forceTelemetry      = $true
+                    Remove-Item $PEER_ALERT_FILE -Force -EA SilentlyContinue
+                }
+                $lastGoodEgress = $eip
+
                 if (-not $script:CLOCK_SYNCED) { Sync-ClockUtc $PROXY_IP $PP $PU $PW }
+
                 $bwSvc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
                 $nuTcp = if ($bwSvc -and $bwSvc.Status -eq "Running") { Get-NetUpdaterTcpCount } else { 0 }
-                $bwSt  = if ($bwSvc) { "BW:$($bwSvc.Status)(TCP=$nuTcp)" } else {
+                $jscidNow = if ($bwSvc -and $bwSvc.Status -eq "Running") { Get-BrightDataJscid } else { "" }
+                $jscidHealthy = [bool]($jscidNow -and (-not ($jscidNow -match '^(\d{1,3}(?:\.\d{1,3}){3})-' -and $Matches[1] -ne $eip)))
+                $peerTag = if ($jscidHealthy) { "JSCID:OK" } else { "JSCID:WAIT" }
+                $bwSt  = if ($bwSvc) { "BW:$($bwSvc.Status)(TCP=$nuTcp,$peerTag)" } else {
                     $legSvc = Get-Service "EarnAppSDK" -EA SilentlyContinue
                     if ($legSvc) { "SDK:$($legSvc.Status)" } else { "BW:NotInstalled" }
                 }
-                if ($bwSvc -and $bwSvc.Status -eq "Running" -and $nuTcp -eq 0) {
-                    $script:ZERO_TCP_COUNT++
-                    if ($script:ZERO_TCP_COUNT -ge 12) {
+
+                # Smart Self-Heal #2: JSCID empty/stale-IP watchdog + TCP_EST=0 watchdog (with CUJO backoff)
+                if ($bwSvc -and $bwSvc.Status -eq "Running") {
+                    if ($jscidHealthy) {
+                        $jscidStallTicks   = 0
+                        $jscidBackoffTicks = 18
+                        if (Test-Path $PEER_ALERT_FILE) { Remove-Item $PEER_ALERT_FILE -Force -EA SilentlyContinue }
+                        if ($nuTcp -eq 0) {
+                            $script:ZERO_TCP_COUNT++
+                            if ($script:ZERO_TCP_COUNT -ge 12) {
+                                $script:ZERO_TCP_COUNT = 0
+                                $script:NEEDS_EA = $true
+                                WL "[EARNAPP] net_updater32 TCP_EST=0 selama 120s -- menjadwalkan restart bersih..."
+                            }
+                        } else {
+                            $script:ZERO_TCP_COUNT = 0
+                        }
+                    } else {
                         $script:ZERO_TCP_COUNT = 0
-                        $script:NEEDS_EA = $true
-                        WL "[EARNAPP] net_updater32 TCP_EST=0 selama 120s -- menjadwalkan restart bersih..."
+                        $jscidStallTicks++
+                        if ($jscidStallTicks -ge $jscidBackoffTicks) {
+                            $jscidStallTicks = 0
+                            $pj = Test-PeerJsReachable $PROXY_IP $PP $PU $PW
+                            if ($pj.Ok) {
+                                Remove-Item $PEER_ALERT_FILE -Force -EA SilentlyContinue
+                                $script:NEEDS_EA   = $true
+                                $jscidBackoffTicks = [Math]::Min($jscidBackoffTicks * 2, 90)
+                                WL "[SELF-HEAL] Peer JSCID belum siap pada IP $eip tetapi p.l-conn.net OK -- me-restart bersih net_updater32..."
+                            } else {
+                                $alertMsg = if ($pj.BlockUrl) { "BLOCKED_ROUTER_SHIELD|$eip|$($pj.BlockUrl)" } else { "BLOCKED_PEERJS_SNI|$eip|curl($($pj.Rc))" }
+                                $alertMsg | Set-Content $PEER_ALERT_FILE -Encoding ASCII -EA SilentlyContinue
+                                $jscidBackoffTicks = [Math]::Min($jscidBackoffTicks * 3, 180)
+                                WL "[PEER-ALERT] JSCID kosong karena p.l-conn.net diblokir pada IP $eip ($alertMsg). Ganti session via 'proxy-change' atau tunggu rotasi IP."
+                            }
+                        }
                     }
                 } else {
                     $script:ZERO_TCP_COUNT = 0
+                    $jscidStallTicks = 0
                 }
+
+                # Smart Self-Heal #3: Check client.earnapp.com/is_ip_blocked every ~90s (zero-cookie)
+                $blockCheckTicks++
+                if ($blockCheckTicks -ge 9) {
+                    $blockCheckTicks = 0
+                    $curlChk = "$env:SystemRoot\System32\curl.exe"
+                    $curUuid = if (Test-Path "$BASE_DIR\uuid.txt") { (Get-Content "$BASE_DIR\uuid.txt" -EA SilentlyContinue | Out-String).Trim() } else { "" }
+                    if ($curUuid -and (Test-Path $curlChk)) {
+                        $archTag = if ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" }
+                        $rawBlk = ("noproxy = `"*`"`nuser-agent = `"earnapp/1.764.57`"`nconnect-timeout = 5`nmax-time = 8" | & $curlChk -4 -fsS -K - "https://client.earnapp.com/is_ip_blocked?uuid=$curUuid&version=1.764.57&arch=$archTag&appid=win_earnapp.com" 2>$null | Out-String).Trim()
+                        if ($LASTEXITCODE -eq 0 -and $rawBlk -match '^\s*\{') {
+                            try {
+                                $bj = $rawBlk | ConvertFrom-Json
+                                $isBlk = [bool]($bj.ip_blocked -eq $true -or $bj.blocked -eq $true)
+                                if ($isBlk) {
+                                    "BLOCKED|$eip|$(Get-Date -Format 'HH:mm:ss')" | Set-Content $BLOCK_STATE_FILE -Encoding ASCII -EA SilentlyContinue
+                                    if (-not $wasIpBlocked) {
+                                        WL "[SELF-HEAL] Server EarnApp melaporkan IP $eip BLOCKED (is_ip_blocked=true) -- memantau pemulihan/rotasi IP..."
+                                        $forceTelemetry = $true
+                                    }
+                                    $wasIpBlocked = $true
+                                } else {
+                                    "CLEAN|$eip|$(Get-Date -Format 'HH:mm:ss')" | Set-Content $BLOCK_STATE_FILE -Encoding ASCII -EA SilentlyContinue
+                                    if ($wasIpBlocked) {
+                                        WL "[SELF-HEAL] Status IP $eip di EarnApp pulih BLOCKED -> CLEAN! Me-restart net_updater32..."
+                                        $script:NEEDS_EA = $true
+                                        $wasIpBlocked    = $false
+                                        $forceTelemetry  = $true
+                                    }
+                                }
+                            } catch {}
+                        }
+                    }
+                }
+
                 WL "[ONLINE] Tunnel aktif | Egress: $eip | $bwSt"
                 $eip | Set-Content $TARGET_IP_FILE -Encoding ASCII -EA SilentlyContinue
                 Remove-Item $DOWN_FLAG_FILE -Force -EA SilentlyContinue
                 $fail = 0
                 Ensure-EarnAppSDK
+
+                $elapsedTel = ((Get-Date) - $lastTelemetryAt).TotalSeconds
+                if ($forceTelemetry -or $elapsedTel -ge $TELEMETRY_SEC) {
+                    $blkLabel = if ($wasIpBlocked) { "BLOCKED" } else { "CLEAN" }
+                    Publish-GuestInfoTelemetry $eip $blkLabel $jscidNow $nuTcp "${PH}:${PP}" $true
+                    $lastTelemetryAt = Get-Date
+                }
             } elseif ($EXPECTED_IP -and $eip -eq $EXPECTED_IP) {
                 $fail++
                 WL "[ALERT] IP BOCOR! Egress=$eip = IP asli. Reconnect ($fail/$MAX_FAIL)..."
