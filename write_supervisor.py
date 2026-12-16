@@ -633,18 +633,27 @@ function Get-BrightDataJscid {
 }
 
 function Test-PeerJsReachable([string]$proxyIp, [string]$proxyPort, [string]$u, [string]$pw) {
-    $res = @{ Ok = $false; Rc = -1; BlockUrl = "" }
+    $res = @{ Ok = $false; Rc = -1; BlockUrl = ""; ProbeIp = "" }
     $curlExe = "$env:SystemRoot\System32\curl.exe"
     if (-not (Test-Path $curlExe) -or -not $proxyIp -or -not $proxyPort) { return $res }
     $pxIpUrl  = Make-ProxyUrl $proxyIp $proxyPort $u $pw "socks5"
     $pxDomUrl = Make-ProxyUrl $proxyIp $proxyPort $u $pw "socks5h"
-    "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 8" | & $curlExe -4 -fsI --resolve "p.l-conn.net:443:3.93.139.27" -K - "https://p.l-conn.net" 2>$null | Out-Null
-    $res.Rc = $LASTEXITCODE
-    if ($res.Rc -eq 0) {
-        $res.Ok = $true
-        return $res
+    $peerIps  = @("3.33.193.183", "15.197.193.114", "3.93.139.27")
+    $tlsResetHits = 0
+    foreach ($pip in $peerIps) {
+        "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 8`nmax-time = 14" | & $curlExe -4 -fsI --resolve "p.l-conn.net:443:$pip" -K - "https://p.l-conn.net" 2>$null | Out-Null
+        $res.Rc = $LASTEXITCODE
+        $res.ProbeIp = $pip
+        if ($res.Rc -eq 0) {
+            $res.Ok = $true
+            return $res
+        }
+        if ($res.Rc -eq 35) {
+            $tlsResetHits++
+            if ($tlsResetHits -ge 2) { break }
+        }
     }
-    $httpOut = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 6" | & $curlExe -4 -si -H "Host: p.l-conn.net" -K - "http://1.1.1.1" 2>$null | Out-String)
+    $httpOut = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 6`nmax-time = 10" | & $curlExe -4 -si -H "Host: p.l-conn.net" -K - "http://1.1.1.1" 2>$null | Out-String)
     if ($httpOut -match '(?im)^Location:\s*(https?://\S+)') {
         $loc = $Matches[1].Trim()
         if ($loc -match 'cujo\.io|charter|spectrum|xfinity|comcast|cox\.|telus|rogers|shaw\.ca|videotron|sky\.com|vodafone|bt\.com|ee\.co\.uk|t-mobile|f-secure|plume|bitdefender|mcafee|netgear|armor|opendns|umbrella|cleanbrowsing|adguard|nextdns|fortiguard|block\.|warn\.html|blocked') {
@@ -1208,13 +1217,16 @@ try {
                                 Remove-Item $PEER_ALERT_FILE -Force -EA SilentlyContinue
                                 $script:NEEDS_EA = $true
                                 $jscidBackoffSec = [Math]::Min($jscidBackoffSec * 2, 900)
-                                WL "[SELF-HEAL] Peer JSCID belum siap pada IP $eip tetapi p.l-conn.net OK -- me-restart bersih net_updater32 (next backoff ${jscidBackoffSec}s)..."
-                            } else {
+                                WL "[SELF-HEAL] Peer JSCID belum siap pada IP $eip tetapi p.l-conn.net OK ($($pj.ProbeIp)) -- me-restart bersih net_updater32 (next backoff ${jscidBackoffSec}s)..."
+                            } elseif ($pj.BlockUrl -or $pj.Rc -eq 35) {
                                 $alertMsg = if ($pj.BlockUrl) { "BLOCKED_ROUTER_SHIELD|$eip|$($pj.BlockUrl)" } else { "BLOCKED_PEERJS_SNI|$eip|curl($($pj.Rc))" }
                                 $alertMsg | Set-Content $PEER_ALERT_FILE -Encoding ASCII -EA SilentlyContinue
                                 $jscidBackoffSec = [Math]::Min($jscidBackoffSec * 3, 1800)
                                 $forceTelemetry  = $true
                                 WL "[PEER-ALERT] JSCID kosong karena p.l-conn.net diblokir pada IP $eip ($alertMsg). Ganti session via 'proxy-change' atau tunggu rotasi IP."
+                            } else {
+                                $jscidBackoffSec = [Math]::Min($jscidBackoffSec * 2, 900)
+                                WL "[SELF-HEAL] Probe p.l-conn.net timeout/lambat (curl $($pj.Rc)) pada IP $eip -- bukan blokir CUJO, cek ulang dalam ${jscidBackoffSec}s."
                             }
                         }
                     }

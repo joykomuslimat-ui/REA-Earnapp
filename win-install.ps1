@@ -176,7 +176,7 @@ function Test-EarnAppProxyHealth([string]$pHost, [string]$pPort, [string]$pUser,
     } else {
         "http://ip-api.com/json?fields=status,countryCode,regionName,city,isp,org,as,mobile,hosting,query"
     }
-    $rawIpApi = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 7" | & $cExe -4 -fs -K - $ipApiUrl 2>$null | Out-String).Trim()
+    $rawIpApi = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 6`nmax-time = 10" | & $cExe -4 -fs -K - $ipApiUrl 2>$null | Out-String).Trim()
     if ($LASTEXITCODE -eq 0 -and $rawIpApi -match '^\s*\{') {
         try {
             $ia = $rawIpApi | ConvertFrom-Json
@@ -196,7 +196,7 @@ function Test-EarnAppProxyHealth([string]$pHost, [string]$pPort, [string]$pUser,
     if (-not $res.ProxyAlive) { return $res }
 
     if (-not $res.OrgName) {
-        $rawBrd = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 7" | & $cExe -4 -fs -K - "https://brdtest.com/myip.json" 2>$null | Out-String).Trim()
+        $rawBrd = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 6`nmax-time = 10" | & $cExe -4 -fs -K - "https://brdtest.com/myip.json" 2>$null | Out-String).Trim()
         if ($LASTEXITCODE -eq 0 -and $rawBrd -match '^\s*\{') {
             try {
                 $b = $rawBrd | ConvertFrom-Json
@@ -221,7 +221,7 @@ function Test-EarnAppProxyHealth([string]$pHost, [string]$pPort, [string]$pUser,
     }
     if (-not $probeUuid) { $probeUuid = "sdk-win-" + ([System.Guid]::NewGuid().ToString("N").ToLower()) }
     $archTag = if ($IS_OS_64) { "x64" } else { "x86" }
-    $rawEaBlk = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nuser-agent = `"earnapp/1.764.57`"`nconnect-timeout = 4`nmax-time = 7" | & $cExe -4 -fs -K - "https://client.earnapp.com/is_ip_blocked?uuid=$probeUuid&version=1.764.57&arch=$archTag&appid=win_earnapp.com" 2>$null | Out-String).Trim()
+    $rawEaBlk = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nuser-agent = `"earnapp/1.764.57`"`nconnect-timeout = 6`nmax-time = 10" | & $cExe -4 -fs -K - "https://client.earnapp.com/is_ip_blocked?uuid=$probeUuid&version=1.764.57&arch=$archTag&appid=win_earnapp.com" 2>$null | Out-String).Trim()
     if ($LASTEXITCODE -eq 0 -and $rawEaBlk -match '^\s*\{') {
         try {
             $eb = $rawEaBlk | ConvertFrom-Json
@@ -229,18 +229,28 @@ function Test-EarnAppProxyHealth([string]$pHost, [string]$pPort, [string]$pUser,
         } catch {}
     }
 
-    # Test PeerJS IP+SNI (socks5:// + --resolve mengirim ATYP=1 IPv4 identik dengan tun2socks)
-    "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 8" | & $cExe -4 -fsI --resolve "p.l-conn.net:443:3.93.139.27" -K - "https://p.l-conn.net" 2>$null | Out-Null
-    $res.PeerCurlCode = $LASTEXITCODE
-    if ($res.PeerCurlCode -eq 0) {
-        $res.PeerJsOk = $true
-        return $res
+    # Test PeerJS IP+SNI lintas 3 IP BrightData (Global Accelerator + direct) dengan timeout longgar untuk residential
+    $peerIps = @("3.33.193.183", "15.197.193.114", "3.93.139.27")
+    $lastPeerIp = "3.33.193.183"
+    $tlsResetHits = 0
+    foreach ($pip in $peerIps) {
+        $lastPeerIp = $pip
+        "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 8`nmax-time = 14" | & $cExe -4 -fsI --resolve "p.l-conn.net:443:$pip" -K - "https://p.l-conn.net" 2>$null | Out-Null
+        $res.PeerCurlCode = $LASTEXITCODE
+        if ($res.PeerCurlCode -eq 0) {
+            $res.PeerJsOk = $true
+            return $res
+        }
+        if ($res.PeerCurlCode -eq 35) {
+            $tlsResetHits++
+            if ($tlsResetHits -ge 2) { break }
+        }
     }
 
-    "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 6" | & $cExe -4 -fsI --resolve "proxyjs.bright-sdk.com:443:3.93.139.27" -K - "https://proxyjs.bright-sdk.com" 2>$null | Out-Null
+    "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 6`nmax-time = 10" | & $cExe -4 -fsI --resolve "proxyjs.bright-sdk.com:443:$lastPeerIp" -K - "https://proxyjs.bright-sdk.com" 2>$null | Out-Null
     if ($LASTEXITCODE -eq 0) { $res.CtrlBrightSdkOk = $true }
 
-    $httpOut = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 6" | & $cExe -4 -si -H "Host: p.l-conn.net" -K - "http://1.1.1.1" 2>$null | Out-String)
+    $httpOut = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 6`nmax-time = 10" | & $cExe -4 -si -H "Host: p.l-conn.net" -K - "http://1.1.1.1" 2>$null | Out-String)
     if ($httpOut -match '(?im)^Location:\s*(https?://\S+)') {
         $loc = $Matches[1].Trim()
         if ($loc -match 'cujo\.io|charter|spectrum|xfinity|comcast|cox\.|telus|rogers|shaw\.ca|videotron|sky\.com|vodafone|bt\.com|ee\.co\.uk|t-mobile|f-secure|plume|bitdefender|mcafee|netgear|armor|opendns|umbrella|cleanbrowsing|adguard|nextdns|fortiguard|block\.|warn\.html|blocked') {
@@ -490,17 +500,25 @@ while ($true) {
             OK "PeerJS SNI Test : OK (p.l-conn.net:443 lancar -- bebas CUJO AI / filter router!)"
             if (-not $hasRisk) { break }
         } else {
-            $hasRisk = $true
+            $isConfirmedBlock = $false
             if ($pf.BlockRedirect) {
+                $hasRisk = $true; $isConfirmedBlock = $true
                 WARN "PeerJS SNI Test : DIBLOKIR ROUTER EXIT ($($pf.BlockRedirect))"
                 WARN "Penyebab : Router rumah di IP ini (bukan seluruh ISP $($pf.OrgName)) mengaktifkan Security Shield / CUJO AI yang memblokir domain *.l-conn.net! IP lain di ISP yang sama tetap bisa lolos bila Security Shield-nya mati."
                 if ($pf.CtrlBrightSdkOk) {
-                    WARN "Bukti    : IP BrightData yang sama (3.93.139.27:443) SUKSES untuk proxyjs.bright-sdk.com, tapi di-reset + redirect Security Shield untuk p.l-conn.net."
+                    WARN "Bukti    : Server BrightData yg sama SUKSES untuk proxyjs.bright-sdk.com, tapi di-reset + redirect Security Shield untuk p.l-conn.net."
                 }
             } elseif ($pf.PeerCurlCode -eq 35 -and $pf.CtrlBrightSdkOk) {
+                $hasRisk = $true; $isConfirmedBlock = $true
                 WARN "PeerJS SNI Test : DIBLOKIR FILTER SNI (p.l-conn.net:443 direset TLS / curl 35, sedangkan proxyjs.bright-sdk.com:443 di IP yg sama OK!)."
                 WARN "Penyebab : Router/gateway IP keluar ($($pf.OrgName)) memfilter SNI *.l-conn.net -- ganti ke session/IP keluar lain (ISP sama tetap bisa lolos bila filter mati)."
+            } elseif ($pf.PeerCurlCode -eq 35) {
+                $hasRisk = $true; $isConfirmedBlock = $true
+                WARN "PeerJS SNI Test : DIBLOKIR / RESET TLS (p.l-conn.net:443 curl exit 35)."
+            } elseif ($pf.PeerCurlCode -eq 28) {
+                WARN "PeerJS SNI Test : Timeout sementara di 3 server PeerJS (curl exit 28 -- proxy agak lambat, BUKAN blokir CUJO AI)."
             } else {
+                $hasRisk = $true
                 WARN "PeerJS SNI Test : Gagal menghubungi p.l-conn.net via proxy (curl exit $($pf.PeerCurlCode))."
             }
         }
@@ -509,8 +527,13 @@ while ($true) {
             WARN "Mode non-interaktif (-ProxyInput): tetap lanjut install (ganti session nanti via 'proxy-change')."
             break
         }
-        $ansPf = Read-Host "  Ganti ke session/proxy lain sekarang? [R] Ganti | [L] Lanjut [R/l]"
-        if ($ansPf -match '^[Ll]') { break }
+        if (-not $hasRisk -and $pf.PeerCurlCode -eq 28) {
+            $ansPf = Read-Host "  Proxy residential terdeteksi CLEAN (hanya timeout saat tes). Lanjut install? [L] Lanjut | [R] Ganti [L/r]"
+            if ($ansPf -notmatch '^[Rr]') { break }
+        } else {
+            $ansPf = Read-Host "  Ganti ke session/proxy lain sekarang? [R] Ganti | [L] Lanjut [R/l]"
+            if ($ansPf -match '^[Ll]') { break }
+        }
     }
     $newRaw = Read-Host "  Masukkan proxy SOCKS5 baru"
     $np = Parse-Socks5Spec $newRaw
@@ -1330,18 +1353,27 @@ function Get-BrightDataJscid {
 }
 
 function Test-PeerJsReachable([string]$proxyIp, [string]$proxyPort, [string]$u, [string]$pw) {
-    $res = @{ Ok = $false; Rc = -1; BlockUrl = "" }
+    $res = @{ Ok = $false; Rc = -1; BlockUrl = ""; ProbeIp = "" }
     $curlExe = "$env:SystemRoot\System32\curl.exe"
     if (-not (Test-Path $curlExe) -or -not $proxyIp -or -not $proxyPort) { return $res }
     $pxIpUrl  = Make-ProxyUrl $proxyIp $proxyPort $u $pw "socks5"
     $pxDomUrl = Make-ProxyUrl $proxyIp $proxyPort $u $pw "socks5h"
-    "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 8" | & $curlExe -4 -fsI --resolve "p.l-conn.net:443:3.93.139.27" -K - "https://p.l-conn.net" 2>$null | Out-Null
-    $res.Rc = $LASTEXITCODE
-    if ($res.Rc -eq 0) {
-        $res.Ok = $true
-        return $res
+    $peerIps  = @("3.33.193.183", "15.197.193.114", "3.93.139.27")
+    $tlsResetHits = 0
+    foreach ($pip in $peerIps) {
+        "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 8`nmax-time = 14" | & $curlExe -4 -fsI --resolve "p.l-conn.net:443:$pip" -K - "https://p.l-conn.net" 2>$null | Out-Null
+        $res.Rc = $LASTEXITCODE
+        $res.ProbeIp = $pip
+        if ($res.Rc -eq 0) {
+            $res.Ok = $true
+            return $res
+        }
+        if ($res.Rc -eq 35) {
+            $tlsResetHits++
+            if ($tlsResetHits -ge 2) { break }
+        }
     }
-    $httpOut = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 6" | & $curlExe -4 -si -H "Host: p.l-conn.net" -K - "http://1.1.1.1" 2>$null | Out-String)
+    $httpOut = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 6`nmax-time = 10" | & $curlExe -4 -si -H "Host: p.l-conn.net" -K - "http://1.1.1.1" 2>$null | Out-String)
     if ($httpOut -match '(?im)^Location:\s*(https?://\S+)') {
         $loc = $Matches[1].Trim()
         if ($loc -match 'cujo\.io|charter|spectrum|xfinity|comcast|cox\.|telus|rogers|shaw\.ca|videotron|sky\.com|vodafone|bt\.com|ee\.co\.uk|t-mobile|f-secure|plume|bitdefender|mcafee|netgear|armor|opendns|umbrella|cleanbrowsing|adguard|nextdns|fortiguard|block\.|warn\.html|blocked') {
@@ -1905,13 +1937,16 @@ try {
                                 Remove-Item $PEER_ALERT_FILE -Force -EA SilentlyContinue
                                 $script:NEEDS_EA = $true
                                 $jscidBackoffSec = [Math]::Min($jscidBackoffSec * 2, 900)
-                                WL "[SELF-HEAL] Peer JSCID belum siap pada IP $eip tetapi p.l-conn.net OK -- me-restart bersih net_updater32 (next backoff ${jscidBackoffSec}s)..."
-                            } else {
+                                WL "[SELF-HEAL] Peer JSCID belum siap pada IP $eip tetapi p.l-conn.net OK ($($pj.ProbeIp)) -- me-restart bersih net_updater32 (next backoff ${jscidBackoffSec}s)..."
+                            } elseif ($pj.BlockUrl -or $pj.Rc -eq 35) {
                                 $alertMsg = if ($pj.BlockUrl) { "BLOCKED_ROUTER_SHIELD|$eip|$($pj.BlockUrl)" } else { "BLOCKED_PEERJS_SNI|$eip|curl($($pj.Rc))" }
                                 $alertMsg | Set-Content $PEER_ALERT_FILE -Encoding ASCII -EA SilentlyContinue
                                 $jscidBackoffSec = [Math]::Min($jscidBackoffSec * 3, 1800)
                                 $forceTelemetry  = $true
                                 WL "[PEER-ALERT] JSCID kosong karena p.l-conn.net diblokir pada IP $eip ($alertMsg). Ganti session via 'proxy-change' atau tunggu rotasi IP."
+                            } else {
+                                $jscidBackoffSec = [Math]::Min($jscidBackoffSec * 2, 900)
+                                WL "[SELF-HEAL] Probe p.l-conn.net timeout/lambat (curl $($pj.Rc)) pada IP $eip -- bukan blokir CUJO, cek ulang dalam ${jscidBackoffSec}s."
                             }
                         }
                     }
@@ -2082,7 +2117,7 @@ function Test-ProxyChangePeerJs([string]$h, [string]$p, [string]$u, [string]$pw,
     }
     if (-not $probeUuid) { $probeUuid = "sdk-win-" + ([System.Guid]::NewGuid().ToString("N").ToLower()) }
     $archTag = if ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" }
-    $rawBlk = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nuser-agent = `"earnapp/1.764.57`"`nconnect-timeout = 4`nmax-time = 7" | & $curlExe -4 -fs -K - "https://client.earnapp.com/is_ip_blocked?uuid=$probeUuid&version=1.764.57&arch=$archTag&appid=win_earnapp.com" 2>$null | Out-String).Trim()
+    $rawBlk = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nuser-agent = `"earnapp/1.764.57`"`nconnect-timeout = 6`nmax-time = 10" | & $curlExe -4 -fs -K - "https://client.earnapp.com/is_ip_blocked?uuid=$probeUuid&version=1.764.57&arch=$archTag&appid=win_earnapp.com" 2>$null | Out-String).Trim()
     if ($LASTEXITCODE -eq 0 -and $rawBlk -match '^\s*\{') {
         try {
             $bj = $rawBlk | ConvertFrom-Json
@@ -2090,17 +2125,27 @@ function Test-ProxyChangePeerJs([string]$h, [string]$p, [string]$u, [string]$pw,
         } catch {}
     }
 
-    "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 8" | & $curlExe -4 -fsI --resolve "p.l-conn.net:443:3.93.139.27" -K - "https://p.l-conn.net" 2>$null | Out-Null
-    $res.CurlCode = $LASTEXITCODE
-    if ($res.CurlCode -eq 0) {
-        $res.PeerOk = $true
-        return $res
+    $peerIps = @("3.33.193.183", "15.197.193.114", "3.93.139.27")
+    $lastPeerIp = "3.33.193.183"
+    $tlsResetHits = 0
+    foreach ($pip in $peerIps) {
+        $lastPeerIp = $pip
+        "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 8`nmax-time = 14" | & $curlExe -4 -fsI --resolve "p.l-conn.net:443:$pip" -K - "https://p.l-conn.net" 2>$null | Out-Null
+        $res.CurlCode = $LASTEXITCODE
+        if ($res.CurlCode -eq 0) {
+            $res.PeerOk = $true
+            return $res
+        }
+        if ($res.CurlCode -eq 35) {
+            $tlsResetHits++
+            if ($tlsResetHits -ge 2) { break }
+        }
     }
 
-    "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 6" | & $curlExe -4 -fsI --resolve "proxyjs.bright-sdk.com:443:3.93.139.27" -K - "https://proxyjs.bright-sdk.com" 2>$null | Out-Null
+    "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 6`nmax-time = 10" | & $curlExe -4 -fsI --resolve "proxyjs.bright-sdk.com:443:$lastPeerIp" -K - "https://proxyjs.bright-sdk.com" 2>$null | Out-Null
     if ($LASTEXITCODE -eq 0) { $res.CtrlOk = $true }
 
-    $httpOut = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 6" | & $curlExe -4 -si -H "Host: p.l-conn.net" -K - "http://1.1.1.1" 2>$null | Out-String)
+    $httpOut = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 6`nmax-time = 10" | & $curlExe -4 -si -H "Host: p.l-conn.net" -K - "http://1.1.1.1" 2>$null | Out-String)
     if ($httpOut -match '(?im)^Location:\s*(https?://\S+)') {
         $loc = $Matches[1].Trim()
         if ($loc -match 'cujo\.io|charter|spectrum|xfinity|comcast|cox\.|telus|rogers|shaw\.ca|videotron|sky\.com|vodafone|bt\.com|ee\.co\.uk|t-mobile|f-secure|plume|bitdefender|mcafee|netgear|armor|opendns|umbrella|cleanbrowsing|adguard|nextdns|fortiguard|block\.|warn\.html|blocked') {
@@ -2456,15 +2501,27 @@ if ($tun -and $tun.Status -eq "Up" -and (-not $jscidVal) -and (Test-Path "$env:S
         $sniDomUrl = "socks5h://${sniAuth}${sniHost}:${sniPP}"
         $sniIpUrl  = "socks5://${sniAuth}${sniHost}:${sniPP}"
         $cSt = "$env:SystemRoot\System32\curl.exe"
-        "proxy = `"$sniIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 8" | & $cSt -4 -fsI --resolve "p.l-conn.net:443:3.93.139.27" -K - "https://p.l-conn.net" 2>$null | Out-Null
-        $plRc = $LASTEXITCODE
+        $stPeerIps = @("3.33.193.183", "15.197.193.114", "3.93.139.27")
+        $stLastIp  = "3.33.193.183"
+        $plRc      = -1
+        $stRstHits = 0
+        foreach ($pip in $stPeerIps) {
+            $stLastIp = $pip
+            "proxy = `"$sniIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 8`nmax-time = 14" | & $cSt -4 -fsI --resolve "p.l-conn.net:443:$pip" -K - "https://p.l-conn.net" 2>$null | Out-Null
+            $plRc = $LASTEXITCODE
+            if ($plRc -eq 0) { break }
+            if ($plRc -eq 35) {
+                $stRstHits++
+                if ($stRstHits -ge 2) { break }
+            }
+        }
         if ($plRc -eq 0) {
-            Write-Host "  PeerJS SNI Test  : OK (p.l-conn.net:443 via proxy lancar)" -ForegroundColor Green
+            Write-Host "  PeerJS SNI Test  : OK (p.l-conn.net:443 via $stLastIp lancar)" -ForegroundColor Green
         } else {
-            "proxy = `"$sniIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 6" | & $cSt -4 -fsI --resolve "proxyjs.bright-sdk.com:443:3.93.139.27" -K - "https://proxyjs.bright-sdk.com" 2>$null | Out-Null
+            "proxy = `"$sniIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 6`nmax-time = 10" | & $cSt -4 -fsI --resolve "proxyjs.bright-sdk.com:443:$stLastIp" -K - "https://proxyjs.bright-sdk.com" 2>$null | Out-Null
             $ctrlOk = ($LASTEXITCODE -eq 0)
             $blkUrl = ""
-            $httpOut = ("proxy = `"$sniDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 6" | & $cSt -4 -si -H "Host: p.l-conn.net" -K - "http://1.1.1.1" 2>$null | Out-String)
+            $httpOut = ("proxy = `"$sniDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 6`nmax-time = 10" | & $cSt -4 -si -H "Host: p.l-conn.net" -K - "http://1.1.1.1" 2>$null | Out-String)
             if ($httpOut -match '(?im)^Location:\s*(https?://\S+)') {
                 $candLoc = $Matches[1].Trim()
                 if ($candLoc -match 'cujo\.io|charter|spectrum|xfinity|comcast|cox\.|telus|rogers|shaw\.ca|videotron|sky\.com|vodafone|bt\.com|ee\.co\.uk|t-mobile|f-secure|plume|bitdefender|mcafee|netgear|armor|opendns|umbrella|cleanbrowsing|adguard|nextdns|fortiguard|block\.|warn\.html|blocked') {
@@ -2479,7 +2536,8 @@ if ($tun -and $tun.Status -eq "Up" -and (-not $jscidVal) -and (Test-Path "$env:S
             } elseif ($plRc -eq 35) {
                 Write-Host "  PeerJS SNI Test  : DIBLOKIR / RESET TLS (p.l-conn.net curl exit 35 -> ganti session/provider via 'proxy-change')" -ForegroundColor Red
             } else {
-                Write-Host "  PeerJS SNI Test  : Gagal menghubungi p.l-conn.net via proxy (curl exit $plRc)" -ForegroundColor Yellow
+                $tNote = if ($plRc -eq 28) { " -- timeout/lambat, BUKAN blokir CUJO AI" } else { "" }
+                Write-Host "  PeerJS SNI Test  : Gagal menghubungi p.l-conn.net via proxy (curl exit $plRc$tNote)" -ForegroundColor Yellow
             }
         }
     }
