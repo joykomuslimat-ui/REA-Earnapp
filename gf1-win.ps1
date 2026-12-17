@@ -27,6 +27,15 @@ try {
     $lastErr = ""
 
     for ($try = 1; $try -le 3; $try++) {
+        $cExe = "$env:SystemRoot\System32\curl.exe"
+        if (Test-Path $cExe) {
+            & $cExe -4 -fsSL --noproxy "*" --connect-timeout 10 --max-time 30 $url -o $tmp 2>$null
+            if ($LASTEXITCODE -eq 0 -and (Test-Path $tmp) -and (Get-Item $tmp).Length -gt 10000) {
+                $downloaded = $true
+                break
+            }
+            $lastErr = "curl exit $LASTEXITCODE"
+        }
         try {
             $wc = New-Object System.Net.WebClient
             $wc.Headers.Add("Cache-Control", "no-cache")
@@ -38,14 +47,6 @@ try {
             }
         } catch {
             $lastErr = $_.Exception.Message
-        }
-        $cExe = "$env:SystemRoot\System32\curl.exe"
-        if (Test-Path $cExe) {
-            & $cExe -4 -fsSL --connect-timeout 10 --max-time 30 $url -o $tmp 2>$null
-            if ($LASTEXITCODE -eq 0 -and (Test-Path $tmp) -and (Get-Item $tmp).Length -gt 10000) {
-                $downloaded = $true
-                break
-            }
         }
         if ($try -lt 3) {
             Write-Host "    [retry $try/3] Gagal unduh installer, mencoba ulang..." -ForegroundColor DarkGray

@@ -6,10 +6,11 @@ Solusi Windows one-liner penuh untuk menjalankan **EarnApp Windows resmi** (`lum
 
 ## Cara Menjalankan (One-Liner di CMD — Run as Administrator)
 
-### 1. Mode Interaktif (diminta input proxy & cookie opsional)
+### 1. Mode Interaktif (diminta input proxy & cookie opsional — aman untuk VM baru maupun upgrade VM berjalan)
 ```cmd
-powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; iwr -useb 'https://raw.githubusercontent.com/joykomuslimat-ui/REA-Earnapp/main/gf1-win.ps1' | iex"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "curl.exe -4 -fsSL --noproxy '*' 'https://raw.githubusercontent.com/joykomuslimat-ui/REA-Earnapp/main/gf1-win.ps1' | Out-String | iex"
 ```
+*(Alternatif bila `curl.exe` tidak tersedia di Windows lama: `powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; iwr -useb 'https://raw.githubusercontent.com/joykomuslimat-ui/REA-Earnapp/main/gf1-win.ps1' | iex"`)*
 
 ### 2. Mode Cek Proxy Saja (`-CheckOnly` — tanpa ubah service/tunnel, exit code `0` layak / `2` bermasalah)
 ```cmd
