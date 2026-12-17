@@ -124,6 +124,9 @@ function Build-FleetRow([string]$vmName, [string]$vmxPath, $data) {
     $row.Jscid = if ($jscidOk) { "OK${sniMark}($tcpEst)" } elseif ($row.Alert) { "BLK" } else { "WAIT" }
 
     $ipSt = if ($data.ip_status) { [string]$data.ip_status } else { "-" }
+    if ($ipSt -match '^CLEAN') { $ipSt = "CLEAN" }
+    elseif ($ipSt -match '^BLOCKED') { $ipSt = "BLOCKED" }
+    elseif ($ipSt -match '^CHECKING') { $ipSt = "CHECK" }
     $row.IpStatus = $ipSt
 
     $lk = if ($data.linked) { [string]$data.linked } else { "-" }
