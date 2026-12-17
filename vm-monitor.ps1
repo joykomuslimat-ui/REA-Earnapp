@@ -1,4 +1,4 @@
-# REA-EarnApp Host Multi-VM Monitor (v5.3)
+# REA-EarnApp Host Multi-VM Monitor (v5.4)
 # Membaca telemetri VMware Tools GuestInfo (guestinfo.earnapp) dari semua VM yang berjalan
 # di PC Host secara langsung (tembus Kill-Switch, 0% trafik proxy, tanpa perlu login VM).
 param(
@@ -10,7 +10,7 @@ param(
 
 $ErrorActionPreference = "Continue"
 $ProgressPreference    = "SilentlyContinue"
-$APP_VER               = "v5.3"
+$APP_VER               = "v5.4"
 $script:NEEDS_CLS      = $true
 $script:LAST_LINES     = 0
 

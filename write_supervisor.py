@@ -10,9 +10,9 @@ import sys
 
 OUT = r"C:\ProgramData\EarnAppTunnel\proxy-supervisor.ps1"
 
-SUPERVISOR_SCRIPT = r"""# EarnApp Proxy Supervisor for Windows (v5.3)
+SUPERVISOR_SCRIPT = r"""# EarnApp Proxy Supervisor for Windows (v5.4)
 # Equivalent: start-proxy.sh (Linux gf1_decoded.sh)
-# Full SOCKS5/HTTP TUN tunnel (Remote & Local/LAN On-Link) + Fail-Closed Kill-Switch + SmartSNI + Auto-Reconnect.
+# Full SOCKS5/HTTP TUN tunnel (Remote & Local/LAN On-Link) + Fail-Closed Kill-Switch + SmartSNI + Resilient Auto-Reconnect.
 
 $ErrorActionPreference = "Continue"
 
@@ -46,7 +46,7 @@ $FW_GROUP        = "EarnAppKillSwitch"
 $RETRY_DELAY     = 5
 $CHECK_INTERVAL  = 10
 $STABLE_INTERVAL = 25
-$MAX_FAIL        = 2
+$MAX_FAIL        = 4
 $DNS_SERVERS     = @("1.1.1.1", "8.8.8.8")
 $CHECK_EPS       = @(
     "https://api.ipify.org",
@@ -506,7 +506,7 @@ function Test-Proxy([string]$ip, [string]$port, [string]$u, [string]$pw, [string
 
     $curlScheme  = Get-CurlProxyScheme $scheme $true
     $proxyCfgUrl = Make-ProxyUrl $ip $port $u $pw $curlScheme
-    foreach ($ep in @("https://api.ipify.org", "https://icanhazip.com", "https://checkip.amazonaws.com")) {
+    foreach ($ep in @("https://api.ipify.org", "http://api.ipify.org", "https://icanhazip.com", "https://checkip.amazonaws.com")) {
         if (Test-ReloadPending) {
             $script:LAST_TEST_ERR = "reloading config baru"
             return $null
@@ -516,8 +516,8 @@ function Test-Proxy([string]$ip, [string]$port, [string]$u, [string]$pw, [string
             "silent",
             "show-error",
             "fail",
-            "connect-timeout = 4",
-            "max-time = 7",
+            "connect-timeout = 6",
+            "max-time = 11",
             "proxy = `"$proxyCfgUrl`"",
             "url = `"$ep`""
         )
@@ -551,9 +551,9 @@ function Check-Egress {
     $ep = $CHECK_EPS[$script:EP_IDX]
     $script:EP_IDX = ($script:EP_IDX + 1) % $CHECK_EPS.Count
 
-    foreach ($tryEp in @($ep, "https://icanhazip.com", "https://api.ipify.org")) {
+    foreach ($tryEp in @($ep, "http://api.ipify.org", "https://icanhazip.com", "http://icanhazip.com")) {
         try {
-            $raw = "noproxy = `"*`"" | & $curlExe -4 -fsS --connect-timeout 5 --max-time 8 -K - $tryEp 2>$null
+            $raw = "noproxy = `"*`"" | & $curlExe -4 -fsS --connect-timeout 6 --max-time 11 -K - $tryEp 2>$null
             if ($LASTEXITCODE -eq 0) {
                 $ip = ($raw | Out-String).Trim()
                 if ($ip -match '^\d{1,3}(\.\d{1,3}){3}$') { return $ip }
@@ -1076,7 +1076,7 @@ function Publish-GuestInfoTelemetry([string]$curIp, [string]$curBlkState, [bool]
         }
 
         $payloadObj = [ordered]@{
-            v            = "5.3"
+            v            = "5.4"
             ts           = [int][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
             arch         = $(if ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" })
             proxy        = $proxyLabel
@@ -1189,9 +1189,9 @@ function Cleanup {
 Register-EngineEvent -SourceIdentifier PowerShell.Exiting -Action { Cleanup } -EA SilentlyContinue | Out-Null
 
 WL "=================================================="
-WL " SUPERVISOR AKTIF -- EarnApp Windows Tunnel v5.3"
+WL " SUPERVISOR AKTIF -- EarnApp Windows Tunnel v5.4"
 WL " Full SOCKS5/HTTP (Remote+Lokal) | Fail-Closed | SmartSNI"
-WL " Pemantauan adaptif ${CHECK_INTERVAL}s/${STABLE_INTERVAL}s | Reconnect ${RETRY_DELAY}s"
+WL " Pemantauan adaptif ${CHECK_INTERVAL}s/${STABLE_INTERVAL}s | Toleransi=${MAX_FAIL}x | Reconnect ${RETRY_DELAY}s"
 WL "=================================================="
 
 try {
@@ -1630,16 +1630,18 @@ try {
                     $lastTelemetryAt = Get-Date
                 }
             } elseif ($EXPECTED_IP -and $eip -eq $EXPECTED_IP) {
-                $fail++
+                $fail = $MAX_FAIL
                 $curSleepSec = $CHECK_INTERVAL
-                WL "[ALERT] IP BOCOR! Egress=$eip = IP asli. Reconnect ($fail/$MAX_FAIL)..."
+                WL "[ALERT] IP BOCOR! Egress=$eip = IP asli. Reconnect SEGERA (fail-closed)..."
                 Remove-Item $TARGET_IP_FILE -Force -EA SilentlyContinue
                 "IP_LEAK" | Set-Content $DOWN_FLAG_FILE -Encoding ASCII -EA SilentlyContinue
             } else {
                 $fail++
                 $curSleepSec = $CHECK_INTERVAL
-                WL "[ALERT] Egress check gagal ($fail/$MAX_FAIL)..."
-                "PROXY_DOWN" | Set-Content $DOWN_FLAG_FILE -Encoding ASCII -EA SilentlyContinue
+                WL "[ALERT] Egress check lambat/gagal ($fail/$MAX_FAIL)..."
+                if ($fail -ge 2) {
+                    "PROXY_DOWN" | Set-Content $DOWN_FLAG_FILE -Encoding ASCII -EA SilentlyContinue
+                }
             }
 
             if ($fail -ge $MAX_FAIL) {

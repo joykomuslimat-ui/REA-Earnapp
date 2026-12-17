@@ -1,6 +1,6 @@
 #Requires -RunAsAdministrator
 # ==============================================================================
-#  EarnApp Windows Full SOCKS5/HTTP Tunnel + Official Windows Bandwidth Engine (v5.3)
+#  EarnApp Windows Full SOCKS5/HTTP Tunnel + Official Windows Bandwidth Engine (v5.4)
 #  - Universal 32-bit (x86) & 64-bit (x64) OS support with PE header verification
 #  - Full SOCKS5/HTTP TUN tunnel (Remote & Local/LAN On-Link, tun2socks + WinTun)
 #  - Fail-closed Windows Firewall Kill-Switch (IPv4 + IPv6, RDP/LAN safe)
@@ -41,7 +41,7 @@ $WT_ARCH   = if ($IS_OS_64) { "amd64" } else { "x86" }
 
 try { if (-not $CheckOnly -and $Host.UI -and $Host.UI.RawUI) { Clear-Host } } catch {}
 HR
-Write-Host "  EARNAPP WINDOWS + FULL SOCKS5/HTTP PROXY INSTALLER (v5.3)" -ForegroundColor Cyan
+Write-Host "  EARNAPP WINDOWS + FULL SOCKS5/HTTP PROXY INSTALLER (v5.4)" -ForegroundColor Cyan
 Write-Host "  Remote & Lokal IP:PORT | SmartSNI Anti-xFi/CUJO | Smart Self-Heal" -ForegroundColor DarkGray
 HR
 Write-Host ""
@@ -936,9 +936,9 @@ OK "Config tersimpan: $CFG_FILE"
 LOG "Menulis proxy-supervisor.ps1 & perintah CLI..."
 
 $supervisorScript = @'
-# EarnApp Proxy Supervisor for Windows (v5.3)
+# EarnApp Proxy Supervisor for Windows (v5.4)
 # Equivalent: start-proxy.sh (Linux gf1_decoded.sh)
-# Full SOCKS5/HTTP TUN tunnel (Remote & Local/LAN On-Link) + Fail-Closed Kill-Switch + SmartSNI + Auto-Reconnect.
+# Full SOCKS5/HTTP TUN tunnel (Remote & Local/LAN On-Link) + Fail-Closed Kill-Switch + SmartSNI + Resilient Auto-Reconnect.
 
 $ErrorActionPreference = "Continue"
 
@@ -972,7 +972,7 @@ $FW_GROUP        = "EarnAppKillSwitch"
 $RETRY_DELAY     = 5
 $CHECK_INTERVAL  = 10
 $STABLE_INTERVAL = 25
-$MAX_FAIL        = 2
+$MAX_FAIL        = 4
 $DNS_SERVERS     = @("1.1.1.1", "8.8.8.8")
 $CHECK_EPS       = @(
     "https://api.ipify.org",
@@ -1432,7 +1432,7 @@ function Test-Proxy([string]$ip, [string]$port, [string]$u, [string]$pw, [string
 
     $curlScheme  = Get-CurlProxyScheme $scheme $true
     $proxyCfgUrl = Make-ProxyUrl $ip $port $u $pw $curlScheme
-    foreach ($ep in @("https://api.ipify.org", "https://icanhazip.com", "https://checkip.amazonaws.com")) {
+    foreach ($ep in @("https://api.ipify.org", "http://api.ipify.org", "https://icanhazip.com", "https://checkip.amazonaws.com")) {
         if (Test-ReloadPending) {
             $script:LAST_TEST_ERR = "reloading config baru"
             return $null
@@ -1442,8 +1442,8 @@ function Test-Proxy([string]$ip, [string]$port, [string]$u, [string]$pw, [string
             "silent",
             "show-error",
             "fail",
-            "connect-timeout = 4",
-            "max-time = 7",
+            "connect-timeout = 6",
+            "max-time = 11",
             "proxy = `"$proxyCfgUrl`"",
             "url = `"$ep`""
         )
@@ -1477,9 +1477,9 @@ function Check-Egress {
     $ep = $CHECK_EPS[$script:EP_IDX]
     $script:EP_IDX = ($script:EP_IDX + 1) % $CHECK_EPS.Count
 
-    foreach ($tryEp in @($ep, "https://icanhazip.com", "https://api.ipify.org")) {
+    foreach ($tryEp in @($ep, "http://api.ipify.org", "https://icanhazip.com", "http://icanhazip.com")) {
         try {
-            $raw = "noproxy = `"*`"" | & $curlExe -4 -fsS --connect-timeout 5 --max-time 8 -K - $tryEp 2>$null
+            $raw = "noproxy = `"*`"" | & $curlExe -4 -fsS --connect-timeout 6 --max-time 11 -K - $tryEp 2>$null
             if ($LASTEXITCODE -eq 0) {
                 $ip = ($raw | Out-String).Trim()
                 if ($ip -match '^\d{1,3}(\.\d{1,3}){3}$') { return $ip }
@@ -2002,7 +2002,7 @@ function Publish-GuestInfoTelemetry([string]$curIp, [string]$curBlkState, [bool]
         }
 
         $payloadObj = [ordered]@{
-            v            = "5.3"
+            v            = "5.4"
             ts           = [int][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
             arch         = $(if ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" })
             proxy        = $proxyLabel
@@ -2115,9 +2115,9 @@ function Cleanup {
 Register-EngineEvent -SourceIdentifier PowerShell.Exiting -Action { Cleanup } -EA SilentlyContinue | Out-Null
 
 WL "=================================================="
-WL " SUPERVISOR AKTIF -- EarnApp Windows Tunnel v5.3"
+WL " SUPERVISOR AKTIF -- EarnApp Windows Tunnel v5.4"
 WL " Full SOCKS5/HTTP (Remote+Lokal) | Fail-Closed | SmartSNI"
-WL " Pemantauan adaptif ${CHECK_INTERVAL}s/${STABLE_INTERVAL}s | Reconnect ${RETRY_DELAY}s"
+WL " Pemantauan adaptif ${CHECK_INTERVAL}s/${STABLE_INTERVAL}s | Toleransi=${MAX_FAIL}x | Reconnect ${RETRY_DELAY}s"
 WL "=================================================="
 
 try {
@@ -2556,16 +2556,18 @@ try {
                     $lastTelemetryAt = Get-Date
                 }
             } elseif ($EXPECTED_IP -and $eip -eq $EXPECTED_IP) {
-                $fail++
+                $fail = $MAX_FAIL
                 $curSleepSec = $CHECK_INTERVAL
-                WL "[ALERT] IP BOCOR! Egress=$eip = IP asli. Reconnect ($fail/$MAX_FAIL)..."
+                WL "[ALERT] IP BOCOR! Egress=$eip = IP asli. Reconnect SEGERA (fail-closed)..."
                 Remove-Item $TARGET_IP_FILE -Force -EA SilentlyContinue
                 "IP_LEAK" | Set-Content $DOWN_FLAG_FILE -Encoding ASCII -EA SilentlyContinue
             } else {
                 $fail++
                 $curSleepSec = $CHECK_INTERVAL
-                WL "[ALERT] Egress check gagal ($fail/$MAX_FAIL)..."
-                "PROXY_DOWN" | Set-Content $DOWN_FLAG_FILE -Encoding ASCII -EA SilentlyContinue
+                WL "[ALERT] Egress check lambat/gagal ($fail/$MAX_FAIL)..."
+                if ($fail -ge 2) {
+                    "PROXY_DOWN" | Set-Content $DOWN_FLAG_FILE -Encoding ASCII -EA SilentlyContinue
+                }
             }
 
             if ($fail -ge $MAX_FAIL) {
@@ -2772,7 +2774,7 @@ while ($true) {
 
     Write-Host ""
     Write-Host "  ================================================" -ForegroundColor Cyan
-    Write-Host "    EARNAPP PROXY CHANGE (LIVE RELOAD v5.3)" -ForegroundColor Cyan
+    Write-Host "    EARNAPP PROXY CHANGE (LIVE RELOAD v5.4)" -ForegroundColor Cyan
     Write-Host "  ================================================" -ForegroundColor Cyan
     Write-Host "  Proxy saat ini : $($old['PROXY_HOST']):$($old['PROXY_PORT']) [$oldSch]" -ForegroundColor DarkGray
     Write-Host ""
@@ -2997,7 +2999,7 @@ Write-Host ""
     Set-Content "C:\Windows\System32\proxy-change.bat" -Encoding ASCII
 
 $statusScript = @'
-# EarnApp Tunnel & Official Windows Bandwidth Status (v5.3)
+# EarnApp Tunnel & Official Windows Bandwidth Status (v5.4)
 $BASE_DIR   = "C:\ProgramData\EarnAppTunnel"
 $CFG_FILE   = "$BASE_DIR\proxy.conf"
 $UUID_FILE  = "$BASE_DIR\uuid.txt"
@@ -3064,7 +3066,7 @@ function Find-RealEarnAppUuid {
 
 Write-Host ""
 Write-Host "==============================================================" -ForegroundColor Cyan
-Write-Host " EARNAPP WINDOWS TUNNEL STATUS (v5.3 | $ARCH_STR)" -ForegroundColor Cyan
+Write-Host " EARNAPP WINDOWS TUNNEL STATUS (v5.4 | $ARCH_STR)" -ForegroundColor Cyan
 Write-Host "==============================================================" -ForegroundColor Cyan
 
 $s1  = Get-Service "EarnAppTunnel" -EA SilentlyContinue
@@ -3136,7 +3138,7 @@ if (Test-Path $PEER_ALERT) {
 }
 $t2sUdpErr = Select-String -Path "$BASE_DIR\logs\tun2socks_err.log" -Pattern 'listen udp :0:.*invalid argument' -EA SilentlyContinue | Select-Object -Last 1
 if ($t2sUdpErr) {
-    Write-Host "  TUN UDP Health   : ERROR (listen udp :0 invalid argument - jalankan ulang installer v5.3)" -ForegroundColor Red
+    Write-Host "  TUN UDP Health   : ERROR (listen udp :0 invalid argument - jalankan ulang installer v5.4)" -ForegroundColor Red
 }
 if ($tun -and $tun.Status -eq "Up" -and ((-not $jscidVal) -or $jscidStale) -and (Test-Path "$env:SystemRoot\System32\curl.exe")) {
     $sniCfg = @{}
@@ -3363,7 +3365,7 @@ Write-Host ""
 
 $linkScript = @'
 #Requires -RunAsAdministrator
-# EarnApp Auto-Link Device Utility v2.3
+# EarnApp Auto-Link Device Utility v5.4 (Resilient Tunnel Retry + Zero-Leak)
 # - 100% via active SOCKS5 proxy tunnel (zero direct leak)
 # - Zero disk token/cookie storage (stdin curl -K - only)
 # - Supports:
@@ -3508,7 +3510,7 @@ if (-not (Test-Path $CURL_EXE)) {
     exit 1
 }
 
-# Verify active SOCKS5 tunnel before sending any EarnApp dashboard request
+# Verify active SOCKS5/HTTP tunnel before sending any EarnApp dashboard request (retry hingga 30s bila proxy sempat sibuk)
 $directIp = ""
 if (Test-Path $CFG_FILE) {
     Get-Content $CFG_FILE -Encoding UTF8 -EA SilentlyContinue | ForEach-Object {
@@ -3516,18 +3518,35 @@ if (Test-Path $CFG_FILE) {
         if ($l -match '^EXPECTED_DIRECT_IP=(.*)$') { $directIp = $Matches[1].Trim() }
     }
 }
-$tun = Get-NetAdapter -Name $TUN_NAME -EA SilentlyContinue | Where-Object { $_.Status -eq "Up" }
+$tun    = $null
 $egress = ""
-foreach ($ep in @("https://api.ipify.org", "https://icanhazip.com", "https://checkip.amazonaws.com")) {
-    $raw = "noproxy = `"*`"" | & $CURL_EXE -4 -fsS --connect-timeout 6 --max-time 10 -K - $ep 2>$null
-    if ($LASTEXITCODE -eq 0) {
-        $cand = ($raw | Out-String).Trim()
-        if ($cand -match '^\d{1,3}(\.\d{1,3}){3}$') { $egress = $cand; break }
+$leaked = $false
+for ($lkTry = 1; $lkTry -le 6; $lkTry++) {
+    $tun = Get-NetAdapter -Name $TUN_NAME -EA SilentlyContinue | Where-Object { $_.Status -eq "Up" }
+    if ($tun) {
+        foreach ($ep in @("https://api.ipify.org", "http://api.ipify.org", "https://icanhazip.com", "http://icanhazip.com")) {
+            $raw = "noproxy = `"*`"" | & $CURL_EXE -4 -fsS --connect-timeout 6 --max-time 11 -K - $ep 2>$null
+            if ($LASTEXITCODE -eq 0) {
+                $cand = ($raw | Out-String).Trim()
+                if ($cand -match '^\d{1,3}(\.\d{1,3}){3}$') { $egress = $cand; break }
+            }
+        }
+        if ($egress) {
+            if ($directIp -and $egress -eq $directIp) {
+                $leaked = $true
+                break
+            }
+            break
+        }
+    }
+    if ($lkTry -lt 6) {
+        Write-Host "    [retry $lkTry/6] Menunggu tunnel proxy stabil untuk auto-link..." -ForegroundColor DarkGray
+        Start-Sleep -Seconds 5
     }
 }
-if (-not $tun -or -not $egress -or ($directIp -and $egress -eq $directIp)) {
-    Write-Host "[!] Tunnel SOCKS5 belum aktif (TUN=$($tun.Status), Egress=$egress, Direct=$directIp)." -ForegroundColor Red
-    Write-Host "    Auto-link dibatalkan agar tidak bocor ke IP asli!" -ForegroundColor Yellow
+if ($leaked -or -not $tun -or -not $egress -or ($directIp -and $egress -eq $directIp)) {
+    Write-Host "[!] Tunnel proxy belum aktif/stabil setelah 30 detik (TUN=$($tun.Status), Egress=$egress, Direct=$directIp)." -ForegroundColor Red
+    Write-Host "    Auto-link dibatalkan agar tidak bocor ke IP asli! Jalankan 'earnapp-link' beberapa saat lagi." -ForegroundColor Yellow
     exit 1
 }
 
@@ -3647,29 +3666,36 @@ try {
         }
         $url = "https://earnapp.com/dashboard/api/$endpoint"
         $respHdr = "$env:TEMP\ea_rh_$([System.Guid]::NewGuid().ToString('N').Substring(0,8)).txt"
-        try {
-            $curlArgs = @("-4", "--http1.1", "-sS", "-D", $respHdr, "-w", "`nHTTP_STATUS:%{http_code}", "-X", $method, "-K", "-", $url)
-            $out = ($cfgLines -join "`n") | & $CURL_EXE @curlArgs 2>&1
-            if (Test-Path $respHdr) {
-                $rhTxt = Get-Content -Path $respHdr -Raw -EA SilentlyContinue
-                foreach ($m in [regex]::Matches($rhTxt, '(?im)^Set-Cookie:\s*([^=\r\n]+)=([^;\r\n]+)')) {
-                    $ck = $m.Groups[1].Value.Trim()
-                    $cv = $m.Groups[2].Value.Trim()
-                    if ($ck) { $cookieMap[$ck] = $cv }
-                    if ($ck -ceq 'xsrf-token') { $script:xsrf = $cv }
+        $code = 0
+        $body = ""
+        for ($apiTry = 1; $apiTry -le 3; $apiTry++) {
+            try {
+                Remove-Item -Path $respHdr -Force -EA SilentlyContinue
+                $curlArgs = @("-4", "--http1.1", "-sS", "-D", $respHdr, "-w", "`nHTTP_STATUS:%{http_code}", "-X", $method, "-K", "-", $url)
+                $out = ($cfgLines -join "`n") | & $CURL_EXE @curlArgs 2>&1
+                if (Test-Path $respHdr) {
+                    $rhTxt = Get-Content -Path $respHdr -Raw -EA SilentlyContinue
+                    foreach ($m in [regex]::Matches($rhTxt, '(?im)^Set-Cookie:\s*([^=\r\n]+)=([^;\r\n]+)')) {
+                        $ck = $m.Groups[1].Value.Trim()
+                        $cv = $m.Groups[2].Value.Trim()
+                        if ($ck) { $cookieMap[$ck] = $cv }
+                        if ($ck -ceq 'xsrf-token') { $script:xsrf = $cv }
+                    }
                 }
+                $txt = ($out | Out-String)
+                $code = 0
+                $body = $txt
+                if ($txt -match '(?s)(.*)\r?\nHTTP_STATUS:(\d{3})\s*$') {
+                    $body = $Matches[1].Trim()
+                    $code = [int]$Matches[2]
+                }
+                if ($code -gt 0) { break }
+            } finally {
+                Remove-Item -Path $respHdr -Force -EA SilentlyContinue
             }
-            $txt = ($out | Out-String)
-            $code = 0
-            $body = $txt
-            if ($txt -match '(?s)(.*)\r?\nHTTP_STATUS:(\d{3})\s*$') {
-                $body = $Matches[1].Trim()
-                $code = [int]$Matches[2]
-            }
-            return @{ Code = $code; Body = $body }
-        } finally {
-            Remove-Item -Path $respHdr -Force -EA SilentlyContinue
+            if ($apiTry -lt 3) { Start-Sleep -Seconds 2 }
         }
+        return @{ Code = $code; Body = $body }
     }
 
     # 2. Verify account login (try appid=earnapp then appid=earnapp_dashboard)
@@ -4026,12 +4052,12 @@ if ($Token) {
 
 $consoleScript = @'
 #Requires -RunAsAdministrator
-# REA-EarnApp Pro Console v5.3 (78-Col Box TUI + Remote/Local Proxy + SmartSNI + Zero-Cookie)
+# REA-EarnApp Pro Console v5.4 (78-Col Box TUI + Remote/Local Proxy + SmartSNI + Zero-Cookie)
 $ErrorActionPreference = "Continue"
 $ProgressPreference    = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$APP_VER        = "v5.3"
+$APP_VER        = "v5.4"
 $BASE           = "C:\ProgramData\EarnAppTunnel"
 $BIN            = "$BASE\bin"
 $LOGS           = "$BASE\logs"
@@ -4587,7 +4613,7 @@ function Render-Dashboard {
     }
 
     $snap = [ordered]@{
-        v            = "5.3"
+        v            = "5.4"
         ts           = [int][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
         arch         = $ARCH_TAG
         proxy        = $proxyRaw
@@ -4903,10 +4929,13 @@ while ($sw7.Elapsed.TotalSeconds -lt 120) {
         $TUNNEL_READY = $true
         break
     }
-    $alert = if (Test-Path "$BASE\proxy_down.txt") { (Get-Content "$BASE\proxy_down.txt" -EA SilentlyContinue | Out-String).Trim() } else { "menghubungkan..." }
-    Write-Host ("`r  [{0,3}s] direct={1} | tunnel={2}                    " -f $elapsed, $ORIGINAL_IP, $alert) -NoNewline
+    $alert = if (Test-Path "$BASE\proxy_down.txt") { ((Get-Content "$BASE\proxy_down.txt" -EA SilentlyContinue | Out-String) -replace '[\r\n\t]+', ' ').Trim() } else { "menghubungkan..." }
+    if ($alert.Length -gt 38) { $alert = $alert.Substring(0, 35) + "..." }
+    $pLine = ("  [{0,3}s] direct={1} | tunnel={2}" -f $elapsed, $ORIGINAL_IP, $alert)
+    if ($pLine.Length -gt 78) { $pLine = $pLine.Substring(0, 78) }
+    Write-Host ("`r" + $pLine.PadRight(78)) -NoNewline
 }
-Write-Host ""
+Write-Host ("`r" + (" " * 78) + "`r") -NoNewline
 
 if (-not $TUNNEL_READY) {
     WARN "Tunnel belum terverifikasi setelah 120 detik (service tetap aktif & fail-closed)."
@@ -5245,38 +5274,48 @@ if ($UUID) {
     WARN "Jalankan 'earnapp-status' beberapa saat lagi atau jalankan 'earnapp-link'."
 }
 
-# Tunggu net_updater32 benar-benar membuka tunnel PeerJS & mengisi JSCID via tunnel SOCKS5 (maks 60 detik)
+# Tunggu net_updater32 benar-benar membuka tunnel PeerJS & mengisi JSCID via tunnel SOCKS5 (60s, otomatis +30s bila TCP_EST > 0)
 if ($bwReady) {
-    LOG "Memverifikasi koneksi peer net_updater32 & PeerJS via tunnel SOCKS5 + SmartSNI (maks 60 detik)..."
-    $peerOk = $false
-    $jscidOk = ""
+    LOG "Memverifikasi koneksi peer net_updater32 & PeerJS via tunnel proxy + SmartSNI (maks 60-90 detik)..."
+    $peerOk   = $false
+    $jscidOk  = ""
     $nuKicked = $false
-    $swPeer = [System.Diagnostics.Stopwatch]::StartNew()
-    while ($swPeer.Elapsed.TotalSeconds -lt 60) {
-        $nuP = Get-Process -Name "net_updater32" -EA SilentlyContinue | Select-Object -First 1
+    $maxPeerS = 60
+    $swPeer   = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($swPeer.Elapsed.TotalSeconds -lt $maxPeerS) {
+        $nuP    = Get-Process -Name "net_updater32" -EA SilentlyContinue | Select-Object -First 1
         $tcpEst = if ($nuP) { @(Get-NetTCPConnection -OwningProcess $nuP.Id -State Established -EA SilentlyContinue).Count } else { 0 }
+        if ($tcpEst -gt 0 -and $maxPeerS -lt 90) { $maxPeerS = 90 }
         $jf = Get-ChildItem "C:\ProgramData\BrightData" -Recurse -File -Filter "*.jscid" -EA SilentlyContinue | Select-Object -First 1
         $candJ = if ($jf) { (Get-Content $jf.FullName -Raw -EA SilentlyContinue | Out-String).Trim() } else { "" }
         $isFreshJ = [bool]($candJ -and ($tcpEst -gt 0 -or (-not ($candJ -match '^(\d{1,3}(?:\.\d{1,3}){3})-' -and $Matches[1] -ne $TEST_IP))))
         if ($isFreshJ) {
             $jscidOk = $candJ
-            $peerOk = $true
-            OK "PeerJS ONLINE & TERVERIFIKASI via proxy $TEST_IP! (JSCID: $jscidOk)"
+            $peerOk  = $true
+            Write-Host ("`r" + (" " * 78) + "`r") -NoNewline
+            OK "PeerJS ONLINE & TERVERIFIKASI via proxy $TEST_IP! (JSCID: $jscidOk | TCP_EST=$tcpEst)"
             break
         }
-        if (-not $nuKicked -and $swPeer.Elapsed.TotalSeconds -ge 25 -and $tcpEst -eq 0) {
+        $elP = [int]$swPeer.Elapsed.TotalSeconds
+        $nuAgeSec = if ($nuP) { try { ((Get-Date) - $nuP.StartTime).TotalSeconds } catch { 999 } } else { 999 }
+        if (-not $nuKicked -and $elP -ge 30 -and $tcpEst -eq 0 -and $nuAgeSec -ge 25) {
             $nuKicked = $true
             Get-Process -Name "net_updater32" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
             Start-Sleep -Seconds 2
             Get-ChildItem "C:\ProgramData\BrightData" -Recurse -File -Filter "*.jscid" -EA SilentlyContinue | Remove-Item -Force -EA SilentlyContinue
             Start-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
         }
+        $pSt = ("  [{0,3}s/{1}s] Menunggu PeerJS JSCID... (net_updater32 TCP_EST={2})" -f $elP, $maxPeerS, $tcpEst)
+        Write-Host ("`r" + $pSt.PadRight(78)) -NoNewline
         Start-Sleep -Seconds 2
     }
     if (-not $peerOk) {
-        WARN "net_updater32 belum menghasilkan JSCID (PeerJS ready) dalam 60 detik."
+        Write-Host ("`r" + (" " * 78) + "`r") -NoNewline
+        WARN "net_updater32 belum menghasilkan JSCID dalam ${maxPeerS} detik (masih menyambung di background)."
         $s8 = Test-EarnAppProxyHealth $PH $PP $PU $PW $PSCH
-        if ($s8.PeerJsOk) {
+        if (-not $s8.ProxyAlive) {
+            WARN "Proxy sedang sibuk/reconnect sesaat -- supervisor otomatis memulihkan & menyambungkan net_updater32 di background (cek 'ea-console' / 'earnapp-status' 1 menit lagi)."
+        } elseif ($s8.PeerJsOk) {
             $via8 = if ($s8.SmartSniBypass) { "SmartSNI (proxyjs.bright-sdk.com -- bypass xFi/CUJO)" } else { "PeerJS (bright-sdk & l-conn)" }
             WARN "Koneksi $via8 OK! Supervisor akan memantau & auto-heal net_updater32 di background (cek 'earnapp-status' / 'ea-console')."
         } elseif ($s8.BlockRedirect) {
@@ -5284,7 +5323,8 @@ if ($bwReady) {
         } elseif ($s8.PeerCurlCode -eq 35) {
             WARN "TERDETEKSI: Proxy/exit ini mereset TLS di semua domain PeerJS (curl exit 35) -> ganti session/provider dengan: proxy-change"
         } else {
-            WARN "PeerJS gagal dihubungi via proxy (curl exit $($s8.PeerCurlCode)) -- cek berkala via 'earnapp-status' atau ganti proxy: proxy-change"
+            $err8 = if ($s8.PeerCurlErr) { " [$($s8.PeerCurlErr)]" } else { "" }
+            WARN "PeerJS gagal dihubungi via proxy (curl exit $($s8.PeerCurlCode))$err8 -- cek berkala via 'earnapp-status' atau ganti proxy: proxy-change"
         }
     }
 }
@@ -5345,7 +5385,7 @@ if ($UUID -and $EarnAppToken) {
 # ------------------------------------------------------------------------------
 Write-Host ""
 HR
-Write-Host "          INSTALASI SELESAI (WINDOWS OFFICIAL v5.3)" -ForegroundColor Green
+Write-Host "          INSTALASI SELESAI (WINDOWS OFFICIAL v5.4)" -ForegroundColor Green
 HR
 Write-Host ""
 Write-Host "  UUID        : $(if ($UUID) { $UUID } else { '(menunggu klik I Agree di EarnApp)' })" -ForegroundColor Green

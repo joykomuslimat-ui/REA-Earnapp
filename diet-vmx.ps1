@@ -1,4 +1,4 @@
-# REA-EarnApp VMware VMX Safe Diet Optimizer (v5.3)
+# REA-EarnApp VMware VMX Safe Diet Optimizer (v5.4)
 # Mengoptimalkan file .vmx agar VM jauh lebih ringan di HDD/RAM Host
 # TANPA mengubah jaringan (ethernet), disk (nvme/scsi), UUID/MAC, RAM/CPU,
 # mouse/keyboard (usb_xhci tetap aman), atau VMware Tools / Clipboard / GuestInfo.
@@ -90,7 +90,7 @@ $SAFE_DIET_SETTINGS = [ordered]@{
 }
 
 Write-Host "======================================================================" -ForegroundColor Cyan
-Write-Host "  REA-EARNAPP VMX SAFE DIET OPTIMIZER (v5.3)" -ForegroundColor Cyan
+Write-Host "  REA-EARNAPP VMX SAFE DIET OPTIMIZER (v5.4)" -ForegroundColor Cyan
 Write-Host "  Hemat Disk HDD (.vmem OFF) + GPU 3D/VRAM/Audio OFF | Network & Tools Aman" -ForegroundColor DarkGray
 Write-Host "======================================================================" -ForegroundColor Cyan
 if ($DryRun) { Write-Host "[MODE] DRY-RUN (simulasi saja, tidak mengubah file apa pun)" -ForegroundColor Yellow }

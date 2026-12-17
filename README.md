@@ -1,4 +1,4 @@
-# REA-Earnapp — EarnApp Windows Full SOCKS5/HTTP Tunnel (Remote & Lokal) + Official `sdk-win` + SmartSNI + Pro Console (v5.3)
+# REA-Earnapp — EarnApp Windows Full SOCKS5/HTTP Tunnel (Remote & Lokal) + Official `sdk-win` + SmartSNI + Pro Console (v5.4)
 
 Solusi Windows one-liner penuh untuk menjalankan **EarnApp Windows resmi** (`luminati_net_updater_win_earnapp_com` / `net_updater32.exe` -> **UUID `sdk-win-...` asli, terdeteksi Windows, Online & Earning**) melalui **SOCKS5/HTTP proxy system-wide (WinTun + `tun2socks`)** baik **Proxy Remote Website (`host:port:user:pass`)** maupun **Proxy Lokal Desktop (`IP:PORT` No-Auth seperti LokiProxy Desktop, 922S5, PIA S5, ABCProxy, CherryProxy)**, lengkap dengan **fail-closed Kill-Switch (`DefaultOutboundAction=Block`, IPv4 + IPv6)**, **Dynamic SmartSNI Anti-xFi / Anti-CUJO Engine**, **Smart Self-Heal**, **Pro Console TUI (`ea-console`)**, **Host Multi-VM Fleet Monitor (`vm-monitor.ps1`)**, **Host Local Proxy Share Helper (`HOST-PROXY-SHARE.bat`)**, dan **VMware Safe Diet Optimizer (`diet-vmx.ps1`)**.
 
@@ -27,7 +27,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager
 
 ---
 
-## Yang Baru di v5.3
+## Yang Baru di v5.4 (Resilient Tunnel, Instan BrightSDK, & Auto-Link Anti-Gagal)
+- **Pre-Cache Direct BrightSDK (`bright_sdk_win.zip`) di Step 3 + Ekstrak Instan `< 1 detik` di Step 8**:
+  - Mengunduh file statis `bright_sdk_win.zip` (22.7 MB) langsung dari BunnyCDN sebelum Kill-Switch (hemat 22.7 MB kuota proxy/VM, tetap 0% kebocoran IP), lalu memasang `lum_sdk.dll`, `lum_sdk32.dll`, & `net_updater32.exe` secara instan di Step 8 (+ otomatis exclude Windows Defender) — mengakhiri masalah macet 480 detik `menunggu lum_sdk selesai download`.
+- **Supervisor Tahan Lonjakan Trafik Residential (`$MAX_FAIL=4` + Fast HTTP Fallback)**:
+  - `Test-Proxy` (`6s/11s`) & `Check-Egress` (`6s/11s` + fallback ringan `http://api.ipify.org`) mencegah proxy residential yang sedikit lambat saat startup `net_updater32` memicu false-reconnect dan memutus proses instalasi/earning — sementara deteksi **IP Leak tetap instan (fail-closed seketika)**.
+- **Auto-Link Tahan Kedip (`earnapp-link` v5.4)**:
+  - Retry verifikasi tunnel hingga 30 detik (`6 x 5s`) + retry API `rotate_xsrf`/`user_data`/`link_device` 3x pada timeout sementara (tetap langsung batal jika terdeteksi kebocoran IP).
+- **Pre-Flight `curl exit 97` Auto-Retry + Step 7/8 UI Rapi**:
+  - Auto-retry `curl 97/28` lewat `socks5h://` + menampilkan detail error SOCKS5 asli; progress Step 7 dibatasi 78 kolom (1 baris rapi, tidak spam layar); Step 8 otomatis memperpanjang tunggu PeerJS hingga 90s saat `TCP_EST > 0` & tidak pernah lagi mencetak `curl exit -1`.
+
+## Fitur Utama v5.3 (Proxy Lokal Desktop & Host Helper)
 - **Full Support Proxy Lokal Desktop (`IP:PORT` No-Auth) & On-Link Subnet Routing**:
   - Mendukung penuh aplikasi proxy desktop di PC Host (**LokiProxy Desktop, 922S5, PIA S5, ABCProxy, CherryProxy**) dengan format **`IP:PORT`** tanpa username/password (mis. `192.168.x.1:60001` atau `192.168.1.8:60001`) maupun proxy remote website (`host:port:user:pass`) tanpa regresi sedikit pun.
   - **Fix On-Link Same-Subnet Routing (`Test-IpOnLocalSubnet` / `Get-LocalSubnetAdapter`)**: Saat VM terhubung ke proxy lokal pada subnet yang sama (VMware NAT ke IP Host VMnet8 `.1`, Bridged ke IP LAN Host, atau VM dual-NIC Host-Only), supervisor otomatis memakai rute **On-link** langsung (tidak memaksa `/32` via gateway) & mengikat `tun2socks --interface` ke adapter yang tepat.
@@ -56,7 +66,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager
 
 ---
 
-## Alur Otomatis Installer (v5.3)
+## Alur Otomatis Installer (v5.4)
 1. Memuat/meminta proxy (`IP:port` lokal No-Auth, `host:port:user:pass`, `socks5://...`, atau `http://...`) dengan deteksi otomatis IP Host VMware + guard anti-`127.0.0.1` dan opsional cookie EarnApp.
 2. Membersihkan service lama, mengambil IP direct asli, mendeteksi sesi RDP admin (otomatis di-whitelist), dan menjalankan Pre-Flight Check Multi-Domain (IP type, `is_ip_blocked`, `proxyjs.bright-sdk.com`, & `p.l-conn.net`).
 3. Mengunduh `nssm`, `tun2socks`, `wintun`, dan installer resmi `earnapp-setup-<VER>.exe` **sebelum** kill-switch diaktifkan (validasi PE header 32-bit/64-bit).
@@ -71,7 +81,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager
 ### Di dalam VM (CMD / PowerShell — Run as Administrator)
 | Perintah | Fungsi |
 |---|---|
-| `ea-console` | Dashboard Pro Console TUI v5.3 (box 78-kolom, label `[Lokal/No-Auth]`/`[HTTP]`, SmartSNI badge, refresh paralel, ISP, earning + rate, Force Self-Heal, & optimasi VM). |
+| `ea-console` | Dashboard Pro Console TUI v5.4 (box 78-kolom, label `[Lokal/No-Auth]`/`[HTTP]`, SmartSNI badge, refresh paralel, ISP, earning + rate, Force Self-Heal, & optimasi VM). |
 | `proxy-change` | Ganti proxy Remote/Lokal (`IP:PORT`, `host:port:user:pass`, `socks5://`, `http://`) kapan saja (auto-fix `127.0.0.1`, live reload + auto-clean stale JSCID + tes SmartSNI/Hosting/Blocked, kill-switch tetap fail-closed). |
 | `earnapp-status` | Status detail `EarnAppTunnel`, `luminati_net_updater_win_earnapp_com`, `SmartSNI`, `TCP_EST`, `JSCID` (deteksi stale), BrightData Events, DNS, Egress IP/ISP, Link, & Earning + Rate. |
 | `earnapp-link` | Auto-link device `sdk-win-...` ke akun EarnApp lewat proxy aktif memakai Full Cookie Header / JSON Cookie-Editor (opsional `-DeviceName "VM-01"`). |
@@ -83,9 +93,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager
 ### Di PC Host VMware (Windows Host)
 | File / Perintah | Fungsi |
 |---|---|
-| `VM-MONITOR.bat` / `vm-monitor.ps1` | Dashboard Multi-VM Fleet Monitor v5.3 live (baca `guestinfo.earnapp` semua VM lewat `vmrun.exe`, indikator SmartSNI `OK*`, total earning semua VM, export CSV). |
-| `HOST-PROXY-SHARE.bat` / `host-proxy-share.ps1` | Helper PC Host v5.3 untuk membuka proxy desktop lokal (`LokiProxy Desktop`, `922S5`, `PIA S5`) ke VMware secara aman (deteksi IP VMnet8/LAN, scan port, Firewall khusus LAN/VMware, & bridge `127.0.0.1`). |
-| `DIET-VMX.bat` / `diet-vmx.ps1` | Optimizer `.vmx` aman v5.3 (matikan `.vmem` disk thrashing, GPU 3D, Audio, USB 2.0; otomatis skip VM running/suspended + auto-backup). |
+| `VM-MONITOR.bat` / `vm-monitor.ps1` | Dashboard Multi-VM Fleet Monitor v5.4 live (baca `guestinfo.earnapp` semua VM lewat `vmrun.exe`, indikator SmartSNI `OK*`, total earning semua VM, export CSV). |
+| `HOST-PROXY-SHARE.bat` / `host-proxy-share.ps1` | Helper PC Host v5.4 untuk membuka proxy desktop lokal (`LokiProxy Desktop`, `922S5`, `PIA S5`) ke VMware secara aman (deteksi IP VMnet8/LAN, scan port, Firewall khusus LAN/VMware, & bridge `127.0.0.1`). |
+| `DIET-VMX.bat` / `diet-vmx.ps1` | Optimizer `.vmx` aman v5.4 (matikan `.vmem` disk thrashing, GPU 3D, Audio, USB 2.0; otomatis skip VM running/suspended + auto-backup). |
 
 ---
 
