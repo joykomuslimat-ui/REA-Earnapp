@@ -877,6 +877,36 @@ if (-not ((Test-Path $SETUP_EXE) -and (Get-Item $SETUP_EXE).Length -gt 5000000))
     OK "earnapp-setup.exe sudah ada di cache ($([Math]::Round((Get-Item $SETUP_EXE).Length / 1MB, 1)) MB)."
 }
 
+# 3.5 Pre-cache BrightSDK Windows zip (lum_sdk.dll + lum_sdk32.dll + net_updater32.exe)
+#     Diunduh direct dari CDN sebelum kill-switch (~2 detik, hemat 22.7 MB kuota proxy)
+#     agar Step 8 tidak macet 480s saat proxy residential lambat!
+$SDK_ZIP = "$BIN\bright_sdk_win.zip"
+$eaPreDir = @(
+    "C:\Program Files (x86)\EarnApp",
+    "C:\Program Files\EarnApp"
+) | Where-Object { Test-Path (Join-Path $_ "earnapp.exe") } | Select-Object -First 1
+$sdkPreReady = $false
+if ($eaPreDir) {
+    $sdkPreReady = (Test-Path (Join-Path $eaPreDir "net_updater32.exe")) -and
+                   (Test-Path (Join-Path $eaPreDir "lum_sdk.dll")) -and
+                   (Test-Path (Join-Path $eaPreDir "lum_sdk32.dll"))
+}
+if (-not $sdkPreReady) {
+    if (-not ((Test-Path $SDK_ZIP) -and (Get-Item $SDK_ZIP).Length -gt 15000000)) {
+        try {
+            Download-FileSafe @(
+                "https://cdn.earnapp.com/static/bright_sdk_win-1.677.512-cert-1247088720.zip",
+                "https://brightdata.com/static/bright_sdk_win-1.677.512-cert-1247088720.zip"
+            ) $SDK_ZIP "bright_sdk_win.zip"
+        } catch {
+            WARN "Pre-cache bright_sdk_win.zip gagal (akan fallback ke EarnAppUpdater di Step 8)."
+            Remove-Item $SDK_ZIP -Force -EA SilentlyContinue
+        }
+    } else {
+        OK "bright_sdk_win.zip sudah ada di cache ($([Math]::Round((Get-Item $SDK_ZIP).Length / 1MB, 1)) MB)."
+    }
+}
+
 # ------------------------------------------------------------------------------
 # STEP 4 - Simpan proxy config (termasuk ENABLE_KILL_SWITCH & RDP_ADMIN_IP)
 # ------------------------------------------------------------------------------
@@ -5044,18 +5074,47 @@ if (-not $eaExe) {
 $eaDir     = if ($eaExe) { Split-Path -Parent $eaExe } else { "C:\Program Files (x86)\EarnApp" }
 $eaUpdater = Join-Path $eaDir "EarnAppUpdater.exe"
 $nuExe     = Join-Path $eaDir "net_updater32.exe"
+try {
+    if (Get-Command Add-MpPreference -EA SilentlyContinue) {
+        Add-MpPreference -ExclusionPath @($eaDir, "C:\ProgramData\BrightData", $BASE) -EA SilentlyContinue
+    }
+} catch {}
 $sdkMissing = (-not (Test-Path $nuExe)) -or (-not (Test-Path (Join-Path $eaDir "lum_sdk.dll"))) -or (-not (Test-Path (Join-Path $eaDir "lum_sdk32.dll")))
-if ((Test-Path $eaUpdater) -and $sdkMissing) {
-    Get-Process -Name "earnapp" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
+if ($sdkMissing) {
+    Get-Process -Name "earnapp", "net_updater32" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
     Start-Sleep -Seconds 2
-    LOG "Mengunduh & memasang lum_sdk.dll + net_updater32.exe melalui tunnel SOCKS5..."
-    $pUpd = Start-Process -FilePath $eaUpdater -WorkingDirectory $eaDir -ArgumentList "--sdk", "bright_sdk_win-1.677.512-cert-1247088720.zip" -PassThru -WindowStyle Hidden
-    $pUpd.WaitForExit(150000) | Out-Null
+    if ((Test-Path $SDK_ZIP) -and (Get-Item $SDK_ZIP).Length -gt 15000000) {
+        LOG "Memasang lum_sdk.dll, lum_sdk32.dll, & net_updater32.exe instan dari cache lokal (0 MB kuota proxy)..."
+        try {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem -EA Stop
+            $zf = [System.IO.Compression.ZipFile]::OpenRead($SDK_ZIP)
+            try {
+                foreach ($needF in @("lum_sdk.dll", "lum_sdk32.dll", "net_updater32.exe")) {
+                    $ent = $zf.GetEntry($needF)
+                    if ($ent) {
+                        [System.IO.Compression.ZipFileExtensions]::ExtractToFile($ent, (Join-Path $eaDir $needF), $true)
+                    }
+                }
+            } finally {
+                if ($zf) { $zf.Dispose() }
+            }
+        } catch {
+            WARN "Ekstrak cache bright_sdk_win.zip gagal: $_ (fallback ke EarnAppUpdater)."
+        }
+    }
     $sdkStillMissing = (-not (Test-Path $nuExe)) -or (-not (Test-Path (Join-Path $eaDir "lum_sdk.dll"))) -or (-not (Test-Path (Join-Path $eaDir "lum_sdk32.dll")))
     if (-not $sdkStillMissing) {
-        OK "lum_sdk.dll & net_updater32.exe terpasang via EarnAppUpdater."
-    } else {
-        WARN "EarnAppUpdater selesai (exit $($pUpd.ExitCode)), earnapp.exe akan melanjutkan otomatis."
+        OK "lum_sdk.dll, lum_sdk32.dll, & net_updater32.exe terpasang instan dari cache lokal!"
+    } elseif (Test-Path $eaUpdater) {
+        LOG "Mengunduh & memasang lum_sdk.dll + net_updater32.exe melalui tunnel SOCKS5..."
+        $pUpd = Start-Process -FilePath $eaUpdater -WorkingDirectory $eaDir -ArgumentList "--sdk", "bright_sdk_win-1.677.512-cert-1247088720.zip" -PassThru -WindowStyle Hidden
+        $pUpd.WaitForExit(150000) | Out-Null
+        $sdkStillMissing = (-not (Test-Path $nuExe)) -or (-not (Test-Path (Join-Path $eaDir "lum_sdk.dll"))) -or (-not (Test-Path (Join-Path $eaDir "lum_sdk32.dll")))
+        if (-not $sdkStillMissing) {
+            OK "lum_sdk.dll & net_updater32.exe terpasang via EarnAppUpdater."
+        } else {
+            WARN "EarnAppUpdater selesai (exit $($pUpd.ExitCode)), earnapp.exe akan melanjutkan otomatis."
+        }
     }
 }
 
