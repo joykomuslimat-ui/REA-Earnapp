@@ -190,6 +190,7 @@ function Test-EarnAppProxyHealth([string]$pHost, [string]$pPort, [string]$pUser,
         LConnOk         = $false
         SmartSniBypass  = $false
         PeerCurlCode    = -1
+        PeerCurlErr     = ""
         CtrlBrightSdkOk = $false
         BlockRedirect   = ""
     }
@@ -288,24 +289,44 @@ function Test-EarnAppProxyHealth([string]$pHost, [string]$pPort, [string]$pUser,
         } catch {}
     }
 
-    # Multi-Domain PeerJS Probe (v5.2 SmartSNI):
+    # Multi-Domain PeerJS Probe (v5.3 SmartSNI + Auto-Retry curl 97/28):
     # 1. Uji proxyjs.bright-sdk.com terlebih dulu (jalur SmartSNI 01_direct, lolos Comcast xFi & Charter CUJO!)
     $peerIps = @("15.197.193.114", "3.33.193.183", "3.93.139.27")
     $goodIp  = "15.197.193.114"
     $bsRst   = 0
     foreach ($pip in $peerIps) {
         $goodIp = $pip
-        "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 8`nmax-time = 14" | & $cExe -4 -fsI --resolve "proxyjs.bright-sdk.com:443:$pip" -K - "https://proxyjs.bright-sdk.com" 2>$null | Out-Null
+        $bsRaw = ("proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 8`nmax-time = 14" | & $cExe -4 -fsSI --resolve "proxyjs.bright-sdk.com:443:$pip" -K - "https://proxyjs.bright-sdk.com" 2>&1)
         $rcBs = $LASTEXITCODE
         $res.PeerCurlCode = $rcBs
         if ($rcBs -eq 0) {
             $res.BrightSdkOk     = $true
             $res.CtrlBrightSdkOk = $true
+            $res.PeerCurlErr     = ""
             break
         }
+        $errLine = (($bsRaw | ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" } }) | Where-Object { $_ -match 'curl:' } | Select-Object -First 1)
+        if ($errLine) { $res.PeerCurlErr = $errLine.Trim() }
         if ($rcBs -eq 35) {
             $bsRst++
             if ($bsRst -ge 2) { break }
+        }
+    }
+
+    # Fallback retry 1x via hostname ($pxDomUrl / socks5h) bila curl 97/28 (sering hanya kedip peer residential sesaat)
+    if (-not $res.BrightSdkOk -and ($res.PeerCurlCode -eq 97 -or $res.PeerCurlCode -eq 28)) {
+        Start-Sleep -Milliseconds 1500
+        $fbRaw = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 8`nmax-time = 14" | & $cExe -4 -fsSI -K - "https://proxyjs.bright-sdk.com" 2>&1)
+        $rcFb = $LASTEXITCODE
+        if ($rcFb -eq 0) {
+            $res.BrightSdkOk     = $true
+            $res.CtrlBrightSdkOk = $true
+            $res.PeerCurlCode    = 0
+            $res.PeerCurlErr     = ""
+        } else {
+            $res.PeerCurlCode = $rcFb
+            $fbErr = (($fbRaw | ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" } }) | Where-Object { $_ -match 'curl:' } | Select-Object -First 1)
+            if ($fbErr) { $res.PeerCurlErr = $fbErr.Trim() }
         }
     }
 
@@ -314,9 +335,13 @@ function Test-EarnAppProxyHealth([string]$pHost, [string]$pPort, [string]$pUser,
     $lcTo  = if ($res.BrightSdkOk) { "connect-timeout = 5`nmax-time = 9" } else { "connect-timeout = 8`nmax-time = 14" }
     $lcRst = 0
     foreach ($pip in $lcIps) {
-        "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`n$lcTo" | & $cExe -4 -fsI --resolve "p.l-conn.net:443:$pip" -K - "https://p.l-conn.net" 2>$null | Out-Null
+        $lcRaw = ("proxy = `"$pxIpUrl`"`nnoproxy = `"`"`n$lcTo" | & $cExe -4 -fsSI --resolve "p.l-conn.net:443:$pip" -K - "https://p.l-conn.net" 2>&1)
         $rcLc = $LASTEXITCODE
-        if (-not $res.BrightSdkOk) { $res.PeerCurlCode = $rcLc }
+        if (-not $res.BrightSdkOk) {
+            $res.PeerCurlCode = $rcLc
+            $lcErr = (($lcRaw | ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" } }) | Where-Object { $_ -match 'curl:' } | Select-Object -First 1)
+            if ($lcErr) { $res.PeerCurlErr = $lcErr.Trim() }
+        }
         if ($rcLc -eq 0) {
             $res.LConnOk = $true
             break
@@ -647,9 +672,18 @@ while ($true) {
                 WARN "PeerJS SNI Test : DIBLOKIR / RESET TLS di semua domain PeerJS (curl exit 35)."
             } elseif ($pf.PeerCurlCode -eq 28) {
                 WARN "PeerJS SNI Test : Timeout sementara di server PeerJS (curl exit 28 -- proxy agak lambat, BUKAN blokir CUJO AI)."
+            } elseif ($pf.PeerCurlCode -eq 97) {
+                $errDet = if ($pf.PeerCurlErr) { " [$($pf.PeerCurlErr)]" } else { "" }
+                if ($pf.PeerCurlErr -match 'ruleset|\(2\)|refused|\(5\)') {
+                    $hasRisk = $true
+                    WARN "PeerJS SNI Test : Proxy/exit menolak koneksi SOCKS5 ke PeerJS (curl exit 97)$errDet"
+                } else {
+                    WARN "PeerJS SNI Test : Koneksi SOCKS5 sempat kedip saat tes PeerJS (curl exit 97 -- BUKAN blokir CUJO AI)$errDet"
+                }
             } else {
                 $hasRisk = $true
-                WARN "PeerJS SNI Test : Gagal menghubungi PeerJS via proxy (curl exit $($pf.PeerCurlCode))."
+                $errDet = if ($pf.PeerCurlErr) { " [$($pf.PeerCurlErr)]" } else { "" }
+                WARN "PeerJS SNI Test : Gagal menghubungi PeerJS via proxy (curl exit $($pf.PeerCurlCode))$errDet."
             }
         }
 
@@ -657,8 +691,8 @@ while ($true) {
             WARN "Mode non-interaktif (-ProxyInput): tetap lanjut install (ganti session nanti via 'proxy-change')."
             break
         }
-        if (-not $hasRisk -and $pf.PeerCurlCode -eq 28) {
-            $ansPf = Read-Host "  Proxy residential terdeteksi CLEAN (hanya timeout saat tes). Lanjut install? [L] Lanjut | [R] Ganti [L/r]"
+        if (-not $hasRisk -and ($pf.PeerCurlCode -eq 28 -or $pf.PeerCurlCode -eq 97)) {
+            $ansPf = Read-Host "  Proxy residential CLEAN (hanya timeout/kedip SOCKS5 saat tes). Lanjut install? [L] Lanjut | [R] Ganti [L/r]"
             if ($ansPf -notmatch '^[Rr]') { break }
         } else {
             $ansPf = Read-Host "  Ganti ke session/proxy lain sekarang? [R] Ganti | [L] Lanjut [R/l]"
@@ -2558,7 +2592,7 @@ function Get-VmHostIpHint {
 }
 
 function Test-ProxyChangePeerJs([string]$h, [string]$p, [string]$u, [string]$pw, [string]$verifiedIp, [string]$scheme = "socks5") {
-    $res = [ordered]@{ Org = ""; Country = ""; Asn = ""; City = ""; Region = ""; IsMobile = $false; IsHosting = $false; EarnAppBlocked = $false; PeerOk = $false; BrightSdkOk = $false; LConnOk = $false; SmartSniBypass = $false; CurlCode = -1; CtrlOk = $false; BlockUrl = "" }
+    $res = [ordered]@{ Org = ""; Country = ""; Asn = ""; City = ""; Region = ""; IsMobile = $false; IsHosting = $false; EarnAppBlocked = $false; PeerOk = $false; BrightSdkOk = $false; LConnOk = $false; SmartSniBypass = $false; CurlCode = -1; CurlErr = ""; CtrlOk = $false; BlockUrl = "" }
     $curlExe = "$env:SystemRoot\System32\curl.exe"
     if (-not (Test-Path $curlExe)) { return $res }
 
@@ -2628,17 +2662,36 @@ function Test-ProxyChangePeerJs([string]$h, [string]$p, [string]$u, [string]$pw,
     $bsRst   = 0
     foreach ($pip in $peerIps) {
         $goodIp = $pip
-        "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 8`nmax-time = 14" | & $curlExe -4 -fsI --resolve "proxyjs.bright-sdk.com:443:$pip" -K - "https://proxyjs.bright-sdk.com" 2>$null | Out-Null
+        $bsRaw = ("proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 8`nmax-time = 14" | & $curlExe -4 -fsSI --resolve "proxyjs.bright-sdk.com:443:$pip" -K - "https://proxyjs.bright-sdk.com" 2>&1)
         $rcBs = $LASTEXITCODE
         $res.CurlCode = $rcBs
         if ($rcBs -eq 0) {
             $res.BrightSdkOk = $true
             $res.CtrlOk      = $true
+            $res.CurlErr     = ""
             break
         }
+        $eLine = (($bsRaw | ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" } }) | Where-Object { $_ -match 'curl:' } | Select-Object -First 1)
+        if ($eLine) { $res.CurlErr = $eLine.Trim() }
         if ($rcBs -eq 35) {
             $bsRst++
             if ($bsRst -ge 2) { break }
+        }
+    }
+
+    if (-not $res.BrightSdkOk -and ($res.CurlCode -eq 97 -or $res.CurlCode -eq 28)) {
+        Start-Sleep -Milliseconds 1500
+        $fbRaw = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 8`nmax-time = 14" | & $curlExe -4 -fsSI -K - "https://proxyjs.bright-sdk.com" 2>&1)
+        $rcFb = $LASTEXITCODE
+        if ($rcFb -eq 0) {
+            $res.BrightSdkOk = $true
+            $res.CtrlOk      = $true
+            $res.CurlCode    = 0
+            $res.CurlErr     = ""
+        } else {
+            $res.CurlCode = $rcFb
+            $fbE = (($fbRaw | ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" } }) | Where-Object { $_ -match 'curl:' } | Select-Object -First 1)
+            if ($fbE) { $res.CurlErr = $fbE.Trim() }
         }
     }
 
@@ -2884,7 +2937,8 @@ while ($true) {
         } elseif ($pj.CurlCode -eq 35) {
             Write-Host "    [!] PeerJS SNI : DIBLOKIR / RESET TLS di semua domain PeerJS (curl 35)!" -ForegroundColor Red
         } else {
-            Write-Host "    [!] PeerJS SNI gagal via proxy (curl exit $($pj.CurlCode)) -- cek 'earnapp-status' beberapa saat lagi." -ForegroundColor Yellow
+            $eDet = if ($pj.CurlErr) { " [$($pj.CurlErr)]" } else { "" }
+            Write-Host "    [!] PeerJS SNI gagal via proxy (curl exit $($pj.CurlCode))$eDet -- cek 'earnapp-status' beberapa saat lagi." -ForegroundColor Yellow
         }
         if (-not $wasCliNewProxy -and ($pj.BlockUrl -or $pj.CurlCode -eq 35 -or $pj.EarnAppBlocked -or $pj.IsHosting)) {
             $again = Read-Host "  Ganti ke proxy / session lain sekarang? [Y/n]"
