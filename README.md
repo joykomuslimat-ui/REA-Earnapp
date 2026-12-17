@@ -1,6 +1,6 @@
-# REA-Earnapp — EarnApp Windows Full SOCKS5 Tunnel + Official `sdk-win` + SmartSNI + Pro Console (v5.2)
+# REA-Earnapp — EarnApp Windows Full SOCKS5/HTTP Tunnel (Remote & Lokal) + Official `sdk-win` + SmartSNI + Pro Console (v5.3)
 
-Solusi Windows one-liner penuh untuk menjalankan **EarnApp Windows resmi** (`luminati_net_updater_win_earnapp_com` / `net_updater32.exe` -> **UUID `sdk-win-...` asli, terdeteksi Windows, Online & Earning**) melalui **SOCKS5 proxy system-wide (WinTun + `tun2socks`)**, **fail-closed Kill-Switch (`DefaultOutboundAction=Block`, IPv4 + IPv6)**, **Dynamic SmartSNI Anti-xFi / Anti-CUJO Engine**, **Smart Self-Heal**, **Pro Console TUI (`ea-console`)**, **Host Multi-VM Fleet Monitor (`vm-monitor.ps1`)**, dan **VMware Safe Diet Optimizer (`diet-vmx.ps1`)**.
+Solusi Windows one-liner penuh untuk menjalankan **EarnApp Windows resmi** (`luminati_net_updater_win_earnapp_com` / `net_updater32.exe` -> **UUID `sdk-win-...` asli, terdeteksi Windows, Online & Earning**) melalui **SOCKS5/HTTP proxy system-wide (WinTun + `tun2socks`)** baik **Proxy Remote Website (`host:port:user:pass`)** maupun **Proxy Lokal Desktop (`IP:PORT` No-Auth seperti LokiProxy Desktop, 922S5, PIA S5, ABCProxy, CherryProxy)**, lengkap dengan **fail-closed Kill-Switch (`DefaultOutboundAction=Block`, IPv4 + IPv6)**, **Dynamic SmartSNI Anti-xFi / Anti-CUJO Engine**, **Smart Self-Heal**, **Pro Console TUI (`ea-console`)**, **Host Multi-VM Fleet Monitor (`vm-monitor.ps1`)**, **Host Local Proxy Share Helper (`HOST-PROXY-SHARE.bat`)**, dan **VMware Safe Diet Optimizer (`diet-vmx.ps1`)**.
 
 ---
 
@@ -27,7 +27,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager
 
 ---
 
-## Yang Baru di v5.2
+## Yang Baru di v5.3
+- **Full Support Proxy Lokal Desktop (`IP:PORT` No-Auth) & On-Link Subnet Routing**:
+  - Mendukung penuh aplikasi proxy desktop di PC Host (**LokiProxy Desktop, 922S5, PIA S5, ABCProxy, CherryProxy**) dengan format **`IP:PORT`** tanpa username/password (mis. `192.168.x.1:60001` atau `192.168.1.8:60001`) maupun proxy remote website (`host:port:user:pass`) tanpa regresi sedikit pun.
+  - **Fix On-Link Same-Subnet Routing (`Test-IpOnLocalSubnet` / `Get-LocalSubnetAdapter`)**: Saat VM terhubung ke proxy lokal pada subnet yang sama (VMware NAT ke IP Host VMnet8 `.1`, Bridged ke IP LAN Host, atau VM dual-NIC Host-Only), supervisor otomatis memakai rute **On-link** langsung (tidak memaksa `/32` via gateway) & mengikat `tun2socks --interface` ke adapter yang tepat.
+  - **Guard Anti-Loopback (`127.0.0.1` / `localhost`) + Deteksi Otomatis IP Host VMware**: Installer & `proxy-change` otomatis menolak `127.0.0.1` (yang merujuk ke VM itu sendiri) dan menawarkan penggantian 1-klik ke IP Host VMware VMnet8 (`192.168.x.1:<port>`) yang terdeteksi otomatis.
+  - **Opsional HTTP Proxy (`http://[user:pass@]host:port`)**: Mendukung `PROXY_SCHEME=socks5` (default) maupun `http` secara menyeluruh (Pre-Flight, Supervisor, `tun2socks`, `proxy-change`, `earnapp-status`, `ea-console`), 100% kompatibel mundur dengan `proxy.conf` lama.
+  - **PC Host Helper 1-Klik (`HOST-PROXY-SHARE.bat` / `host-proxy-share.ps1`)**: Menampilkan IP VMnet8 & LAN PC Host, memindai port listening proxy desktop, membuka Windows Firewall PC Host **KHUSUS subnet LAN/VMware** (aman dari internet publik), dan menyediakan bridge `netsh portproxy` otomatis bila app proxy desktop terkunci di `127.0.0.1`.
+  - **UI Polish**: Label `[Lokal/No-Auth]` / `[Lokal/HTTP]` di `ea-console` & `earnapp-status`, serta perbaikan footer `vm-monitor.ps1` v5.3 agar `(NO-DATA=N)` tidak pernah terpotong.
+
+## Fitur Utama dari v5.2 (Tetap Aktif & Disempurnakan)
 - **Dynamic SmartSNI Anti-xFi / Anti-CUJO Engine (Terobosan Utama!)**:
   - Secara otomatis memverifikasi SPKI sertifikat live `proxyjs.brdtnet.com` & `proxyjs.bright-sdk.com` terhadap `sdk_cert_pins.json` BrightData melalui tunnel aktif.
   - Saat sertifikat `proxyjs.brdtnet.com` tidak cocok dengan `sdk_cert_pins.json` sementara `proxyjs.bright-sdk.com` valid, SmartSNI otomatis menambahkan `127.0.0.1 proxyjs.brdtnet.com # EarnAppTunnel-SmartSNI` ke file `hosts` + membersihkan cache DNS `conf.json` sehingga strategi `01_direct` pada `net_updater32.exe` langsung terhubung ke **`proxyjs.bright-sdk.com`** — **menembus blokir Comcast xFi (`safebrowse.io`) & Charter Spectrum Security Shield (`cujo.io`) secara 100% legal, zero-leak, dan otomatis kembali `STANDBY` bila suatu saat BrightData memperbarui pin SPKI-nya!**
@@ -47,8 +56,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager
 
 ---
 
-## Alur Otomatis Installer (v5.2)
-1. Memuat/meminta proxy SOCKS5 (`host:port`, `host:port:user:pass`, atau `socks5://user:pass@host:port`) dan opsional cookie EarnApp.
+## Alur Otomatis Installer (v5.3)
+1. Memuat/meminta proxy (`IP:port` lokal No-Auth, `host:port:user:pass`, `socks5://...`, atau `http://...`) dengan deteksi otomatis IP Host VMware + guard anti-`127.0.0.1` dan opsional cookie EarnApp.
 2. Membersihkan service lama, mengambil IP direct asli, mendeteksi sesi RDP admin (otomatis di-whitelist), dan menjalankan Pre-Flight Check Multi-Domain (IP type, `is_ip_blocked`, `proxyjs.bright-sdk.com`, & `p.l-conn.net`).
 3. Mengunduh `nssm`, `tun2socks`, `wintun`, dan installer resmi `earnapp-setup-<VER>.exe` **sebelum** kill-switch diaktifkan (validasi PE header 32-bit/64-bit).
 4. Mengaktifkan Windows Firewall **Fail-Closed Kill-Switch (IPv4 + IPv6)** & menyalakan `EarnAppTunnel`, lalu memverifikasi **`Egress IP != Direct IP`** serta mengaktifkan **SmartSNI Engine** sebelum `net_updater32.exe` berjalan.
@@ -62,8 +71,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager
 ### Di dalam VM (CMD / PowerShell — Run as Administrator)
 | Perintah | Fungsi |
 |---|---|
-| `ea-console` | Dashboard Pro Console TUI v5.2 (box 78-kolom, SmartSNI badge, refresh paralel, ISP, earning + rate, Force Self-Heal, & optimasi VM). |
-| `proxy-change` | Ganti proxy SOCKS5 kapan saja (live reload + auto-clean stale JSCID + tes Multi-Domain SmartSNI/Hosting/Blocked, kill-switch tetap fail-closed). |
+| `ea-console` | Dashboard Pro Console TUI v5.3 (box 78-kolom, label `[Lokal/No-Auth]`/`[HTTP]`, SmartSNI badge, refresh paralel, ISP, earning + rate, Force Self-Heal, & optimasi VM). |
+| `proxy-change` | Ganti proxy Remote/Lokal (`IP:PORT`, `host:port:user:pass`, `socks5://`, `http://`) kapan saja (auto-fix `127.0.0.1`, live reload + auto-clean stale JSCID + tes SmartSNI/Hosting/Blocked, kill-switch tetap fail-closed). |
 | `earnapp-status` | Status detail `EarnAppTunnel`, `luminati_net_updater_win_earnapp_com`, `SmartSNI`, `TCP_EST`, `JSCID` (deteksi stale), BrightData Events, DNS, Egress IP/ISP, Link, & Earning + Rate. |
 | `earnapp-link` | Auto-link device `sdk-win-...` ke akun EarnApp lewat proxy aktif memakai Full Cookie Header / JSON Cookie-Editor (opsional `-DeviceName "VM-01"`). |
 | `earnapp-new-node` | Reset UUID/JSCID & buat UUID `sdk-win-...` baru lewat proxy aktif (opsional `-Token "..." -DeviceName "VM-01"`). |
@@ -74,8 +83,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager
 ### Di PC Host VMware (Windows Host)
 | File / Perintah | Fungsi |
 |---|---|
-| `VM-MONITOR.bat` / `vm-monitor.ps1` | Dashboard Multi-VM Fleet Monitor v5.2 live (baca `guestinfo.earnapp` semua VM lewat `vmrun.exe`, indikator SmartSNI `OK*`, total earning semua VM, export CSV). |
-| `DIET-VMX.bat` / `diet-vmx.ps1` | Optimizer `.vmx` aman v5.2 (matikan `.vmem` disk thrashing, GPU 3D, Audio, USB 2.0; otomatis skip VM running/suspended + auto-backup). |
+| `VM-MONITOR.bat` / `vm-monitor.ps1` | Dashboard Multi-VM Fleet Monitor v5.3 live (baca `guestinfo.earnapp` semua VM lewat `vmrun.exe`, indikator SmartSNI `OK*`, total earning semua VM, export CSV). |
+| `HOST-PROXY-SHARE.bat` / `host-proxy-share.ps1` | Helper PC Host v5.3 untuk membuka proxy desktop lokal (`LokiProxy Desktop`, `922S5`, `PIA S5`) ke VMware secara aman (deteksi IP VMnet8/LAN, scan port, Firewall khusus LAN/VMware, & bridge `127.0.0.1`). |
+| `DIET-VMX.bat` / `diet-vmx.ps1` | Optimizer `.vmx` aman v5.3 (matikan `.vmem` disk thrashing, GPU 3D, Audio, USB 2.0; otomatis skip VM running/suspended + auto-backup). |
 
 ---
 

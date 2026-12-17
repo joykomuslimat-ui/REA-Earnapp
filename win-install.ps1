@@ -1,8 +1,8 @@
 #Requires -RunAsAdministrator
 # ==============================================================================
-#  EarnApp Windows Full SOCKS5 Tunnel + Official Windows Bandwidth Engine (v5.2)
+#  EarnApp Windows Full SOCKS5/HTTP Tunnel + Official Windows Bandwidth Engine (v5.3)
 #  - Universal 32-bit (x86) & 64-bit (x64) OS support with PE header verification
-#  - Full SOCKS5 TUN tunnel (tun2socks + WinTun)
+#  - Full SOCKS5/HTTP TUN tunnel (Remote & Local/LAN On-Link, tun2socks + WinTun)
 #  - Fail-closed Windows Firewall Kill-Switch (IPv4 + IPv6, RDP/LAN safe)
 #  - Dynamic SmartSNI Anti-xFi/Anti-CUJO Engine (auto-bypasses Comcast safebrowse & Charter CUJO)
 #  - Pre-Flight Check: Multi-Domain PeerJS, Hosting/DC, & EarnApp IP Block
@@ -41,8 +41,8 @@ $WT_ARCH   = if ($IS_OS_64) { "amd64" } else { "x86" }
 
 try { if (-not $CheckOnly -and $Host.UI -and $Host.UI.RawUI) { Clear-Host } } catch {}
 HR
-Write-Host "  EARNAPP WINDOWS + FULL SOCKS5 PROXY INSTALLER (v5.2)" -ForegroundColor Cyan
-Write-Host "  Universal x86/x64 | SmartSNI Anti-xFi/CUJO | Smart Self-Heal" -ForegroundColor DarkGray
+Write-Host "  EARNAPP WINDOWS + FULL SOCKS5/HTTP PROXY INSTALLER (v5.3)" -ForegroundColor Cyan
+Write-Host "  Remote & Lokal IP:PORT | SmartSNI Anti-xFi/CUJO | Smart Self-Heal" -ForegroundColor DarkGray
 HR
 Write-Host ""
 
@@ -77,29 +77,71 @@ if (-not $CheckOnly) {
 # ------------------------------------------------------------------------------
 # STEP 1 - Proxy input & optional EarnApp auto-link token (memory-only)
 # ------------------------------------------------------------------------------
-LOG "Memuat konfigurasi proxy SOCKS5..."
+LOG "Memuat konfigurasi proxy (SOCKS5 / Lokal IP:PORT / HTTP)..."
 $wasCliProxy = [bool]($ProxyInput -and $ProxyInput.Trim())
-$PH = ""; $PP = ""; $PU = ""; $PW = ""
+$PH = ""; $PP = ""; $PU = ""; $PW = ""; $PSCH = "socks5"
 $ENABLE_KS = if ($NoKillSwitch) { "0" } else { "1" }
 $cfgLoaded = $false
 
+function Get-VmHostIpHint {
+    try {
+        $rt = Get-NetRoute -DestinationPrefix "0.0.0.0/0" -AddressFamily IPv4 -EA SilentlyContinue |
+              Where-Object { $_.InterfaceAlias -ne $TUN_NAME -and $_.NextHop -and $_.NextHop -ne "0.0.0.0" } |
+              Sort-Object @{ Expression = { $_.RouteMetric + $_.InterfaceMetric } } |
+              Select-Object -First 1
+        if ($rt -and $rt.NextHop -match '^(192\.168\.\d{1,3}|10\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2[0-9]|3[0-1])\.\d{1,3})\.2$') {
+            return "$($Matches[1]).1"
+        }
+    } catch {}
+    return ""
+}
+
+function Test-IsPrivateIpHost([string]$h) {
+    if ($h -match '^10\.' -or $h -match '^192\.168\.' -or $h -match '^172\.(1[6-9]|2[0-9]|3[0-1])\.') { return $true }
+    return $false
+}
+
+function Format-ProxyDisplay([string]$h, [string]$p, [string]$u, [string]$sch) {
+    $sc = if ($sch -and $sch.Trim().ToLower() -eq "http") { "http" } else { "socks5" }
+    $isLoc = Test-IsPrivateIpHost $h
+    if ($u) {
+        $schTag = if ($sc -eq "http") { " [HTTP]" } else { "" }
+        return "${h}:${p} (${u}:********)${schTag}"
+    }
+    if ($isLoc) {
+        return "${h}:${p}$(if ($sc -eq 'http') { ' [Lokal/HTTP]' } else { ' [Lokal/No-Auth]' })"
+    }
+    return "${h}:${p}$(if ($sc -eq 'http') { ' [HTTP/No-Auth]' } else { ' [No-Auth]' })"
+}
+
 function Parse-Socks5Spec([string]$rawSpec) {
     $spec = if ($rawSpec) { $rawSpec.Trim() } else { "" }
-    if (-not $spec) { return @{ Ok = $false; Error = "Input proxy kosong." } }
-    $rh = ""; $rp = ""; $ru = ""; $rpw = ""
-    if ($spec -match '^socks5h?://') {
+    if (-not $spec) { return @{ Ok = $false; IsLoopback = $false; Error = "Input proxy kosong." } }
+    if ($spec -match '^(?i)https://') {
+        return @{ Ok = $false; IsLoopback = $false; Error = "Skema https:// tidak didukung. Gunakan IP:PORT, socks5://..., atau http://..." }
+    }
+    $rh = ""; $rp = ""; $ru = ""; $rpw = ""; $rsch = "socks5"
+    if ($spec -match '^(?i)(socks5h?|http)://') {
+        $rawSc = $Matches[1].ToLower()
+        $rsch = if ($rawSc -eq "http") { "http" } else { "socks5" }
         try {
             $uri = [System.Uri]$spec
-            $rh = $uri.Host
-            $rp = [string]$uri.Port
+            $rh = $uri.Host.Trim('[', ']')
+            if ($spec -match ':\d+(?:/|$)') {
+                $rp = [string]$uri.Port
+            } else {
+                $rp = ""
+            }
             if ($uri.UserInfo) {
                 $ui = $uri.UserInfo -split ':', 2
                 $ru = [uri]::UnescapeDataString($ui[0])
                 $rpw = if ($ui.Count -ge 2) { [uri]::UnescapeDataString($ui[1]) } else { "" }
             }
         } catch {
-            return @{ Ok = $false; Error = "Format URL SOCKS5 tidak valid." }
+            return @{ Ok = $false; IsLoopback = $false; Error = "Format URL proxy tidak valid. Contoh: socks5://user:pass@host:port atau http://192.168.1.8:60001" }
         }
+    } elseif ($spec -match '^\[::1\](?::(\d+))?$') {
+        $rh = "::1"; $rp = if ($Matches[1]) { $Matches[1] } else { "" }
     } else {
         $parts = $spec -split ':', 4
         $rh = $parts[0]
@@ -107,19 +149,31 @@ function Parse-Socks5Spec([string]$rawSpec) {
         $ru = if ($parts.Count -ge 3) { $parts[2] } else { "" }
         $rpw = if ($parts.Count -ge 4) { $parts[3] } else { "" }
     }
+    if ($rh -match '^(?i)(127\.|0\.0\.0\.0$|localhost$|::1$)') {
+        $portHint = if ($rp -match '^\d+$' -and [int]$rp -ge 1 -and [int]$rp -le 65535) { $rp } else { "60001" }
+        return @{
+            Ok            = $false
+            IsLoopback    = $true
+            SuggestedPort = $portHint
+            User          = $ru
+            Pass          = $rpw
+            Scheme        = $rsch
+            Error         = "Alamat '$rh' adalah loopback VM ini sendiri (bukan PC Host)! Untuk proxy desktop PC Host (mis. LokiProxy Desktop), pakai IP Host VMware (192.168.x.1:$portHint) atau IP LAN PC Host (192.168.1.x:$portHint)."
+        }
+    }
     if (-not $rh -or $rh -notmatch '^[A-Za-z0-9.\-]+$' -or $rh.StartsWith('.') -or $rh.EndsWith('.')) {
-        return @{ Ok = $false; Error = "Host proxy tidak valid. Gunakan IPv4 atau nama domain." }
+        return @{ Ok = $false; IsLoopback = $false; Error = "Host proxy tidak valid. Gunakan IPv4 atau nama domain." }
     }
     if ($rp -notmatch '^\d+$' -or [int]$rp -lt 1 -or [int]$rp -gt 65535) {
-        return @{ Ok = $false; Error = "Port proxy harus angka 1-65535." }
+        return @{ Ok = $false; IsLoopback = $false; Error = "Port proxy harus angka 1-65535." }
     }
     if (($ru -and -not $rpw) -or (-not $ru -and $rpw)) {
-        return @{ Ok = $false; Error = "Username dan password harus diisi berpasangan." }
+        return @{ Ok = $false; IsLoopback = $false; Error = "Username dan password harus diisi berpasangan." }
     }
-    return @{ Ok = $true; Host = $rh; Port = $rp; User = $ru; Pass = $rpw; Error = "" }
+    return @{ Ok = $true; IsLoopback = $false; Host = $rh; Port = $rp; User = $ru; Pass = $rpw; Scheme = $rsch; Error = "" }
 }
 
-function Test-EarnAppProxyHealth([string]$pHost, [string]$pPort, [string]$pUser, [string]$pPass) {
+function Test-EarnAppProxyHealth([string]$pHost, [string]$pPort, [string]$pUser, [string]$pPass, [string]$pScheme = "socks5") {
     $res = [ordered]@{
         ProxyAlive      = $false
         EgressIp        = ""
@@ -161,9 +215,10 @@ function Test-EarnAppProxyHealth([string]$pHost, [string]$pPort, [string]$pUser,
         } catch {}
     }
 
+    $sc       = if ($pScheme -and $pScheme.Trim().ToLower() -eq "http") { "http" } else { "socks5" }
     $authPart = if ($pUser) { "$([uri]::EscapeDataString($pUser)):$([uri]::EscapeDataString($pPass))@" } else { "" }
-    $pxDomUrl = "socks5h://${authPart}${targetHost}:${pPort}"
-    $pxIpUrl  = "socks5://${authPart}${targetHost}:${pPort}"
+    $pxDomUrl = if ($sc -eq "http") { "http://${authPart}${targetHost}:${pPort}" } else { "socks5h://${authPart}${targetHost}:${pPort}" }
+    $pxIpUrl  = if ($sc -eq "http") { "http://${authPart}${targetHost}:${pPort}" } else { "socks5://${authPart}${targetHost}:${pPort}" }
 
     foreach ($ep in @("https://api.ipify.org", "https://icanhazip.com", "https://checkip.amazonaws.com")) {
         $raw = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 5`nmax-time = 8" | & $cExe -4 -fs -K - $ep 2>$null | Out-String).Trim()
@@ -298,21 +353,24 @@ if ((Test-Path $CFG_FILE) -and -not $ForceReconfigure -and -not $ProxyInput) {
         if ($line -match '^(\w+)=(.*)$') { $raw[$Matches[1]] = $Matches[2] }
     }
     if ($raw['PROXY_HOST'] -and $raw['PROXY_PORT']) {
+        $rawSc = if ($raw['PROXY_SCHEME'] -and $raw['PROXY_SCHEME'].Trim().ToLower() -eq 'http') { "http" } else { "socks5" }
         if ($CheckOnly) {
             $PH = $raw['PROXY_HOST'].Trim(); $PP = $raw['PROXY_PORT'].Trim()
             $PU = if ($raw['PROXY_USER']) { $raw['PROXY_USER'] } else { "" }
             $PW = if ($raw['PROXY_PASS']) { $raw['PROXY_PASS'] } else { "" }
+            $PSCH = $rawSc
             $cfgLoaded = $true
         } else {
             Write-Host ""
             Write-Host "  Konfigurasi proxy tersimpan ditemukan:" -ForegroundColor Cyan
-            Write-Host "    $($raw['PROXY_HOST']):$($raw['PROXY_PORT'])$(if ($raw['PROXY_USER']) { " (user: $($raw['PROXY_USER']))" })" -ForegroundColor White
+            Write-Host ("    " + (Format-ProxyDisplay $raw['PROXY_HOST'].Trim() $raw['PROXY_PORT'].Trim() $(if ($raw['PROXY_USER']) { $raw['PROXY_USER'] } else { "" }) $rawSc)) -ForegroundColor White
             $useOld = Read-Host "  Gunakan proxy ini? (Y = pakai / n = masukkan proxy baru) [Y/n]"
             if ($useOld -notmatch '^[Nn]') {
                 $PH = $raw['PROXY_HOST'].Trim()
                 $PP = $raw['PROXY_PORT'].Trim()
                 $PU = if ($raw['PROXY_USER']) { $raw['PROXY_USER'] } else { "" }
                 $PW = if ($raw['PROXY_PASS']) { $raw['PROXY_PASS'] } else { "" }
+                $PSCH = $rawSc
                 $cfgLoaded = $true
                 OK "Memakai konfigurasi proxy tersimpan."
             }
@@ -320,27 +378,58 @@ if ((Test-Path $CFG_FILE) -and -not $ForceReconfigure -and -not $ProxyInput) {
     }
 }
 
+$vmHostHint = Get-VmHostIpHint
+
 if (-not $cfgLoaded) {
-    if (-not $ProxyInput) {
+    if ($wasCliProxy) {
+        $parsed = Parse-Socks5Spec $ProxyInput
+        if (-not $parsed.Ok) { ERR $parsed.Error }
+        $PH = $parsed.Host; $PP = $parsed.Port; $PU = $parsed.User; $PW = $parsed.Pass; $PSCH = $parsed.Scheme
+    } else {
         Write-Host ""
-        Write-Host "Format proxy SOCKS5 yang didukung:" -ForegroundColor Yellow
-        Write-Host "  host:port"
-        Write-Host "  host:port:username:password"
-        Write-Host "  socks5://username:password@host:port"
-        Write-Host "Contoh: global.rpip.lokiproxy.com:35001:USER123:pass456" -ForegroundColor DarkGray
+        Write-Host "Format proxy yang didukung (Remote Website & Lokal Desktop):" -ForegroundColor Yellow
+        Write-Host "  IP:port                              (Proxy Lokal No-Auth, mis. LokiProxy Desktop)"
+        Write-Host "  host:port:username:password          (Proxy Remote Website)"
+        Write-Host "  socks5://[user:pass@]host:port"
+        Write-Host "  http://[user:pass@]host:port         (Opsional HTTP Proxy)"
+        Write-Host "Contoh remote : global.rpip.lokiproxy.com:35001:USER123:pass456" -ForegroundColor DarkGray
+        if ($vmHostHint) {
+            Write-Host "Contoh lokal  : ${vmHostHint}:60001  (IP Host VMware terdeteksi otomatis) atau 192.168.1.x:60001" -ForegroundColor DarkCyan
+        } else {
+            Write-Host "Contoh lokal  : 192.168.1.8:60001    (IP LAN PC Host, BUKAN 127.0.0.1)" -ForegroundColor DarkCyan
+        }
         Write-Host ""
-        $ProxyInput = Read-Host "Masukkan proxy SOCKS5"
+        while ($true) {
+            $ProxyInput = Read-Host "Masukkan proxy (IP:port atau host:port:user:pass)"
+            $parsed = Parse-Socks5Spec $ProxyInput
+            if ($parsed.Ok) {
+                $PH = $parsed.Host; $PP = $parsed.Port; $PU = $parsed.User; $PW = $parsed.Pass; $PSCH = $parsed.Scheme
+                break
+            }
+            WARN $parsed.Error
+            if ($parsed.IsLoopback -and $vmHostHint) {
+                $sugSpec = "${vmHostHint}:$($parsed.SuggestedPort)"
+                $ansSug = Read-Host "  Gunakan IP Host VMware terdeteksi ($sugSpec) saja? [Y/n]"
+                if ($ansSug -notmatch '^[Nn]') {
+                    $PH = $vmHostHint; $PP = $parsed.SuggestedPort; $PU = $parsed.User; $PW = $parsed.Pass; $PSCH = $parsed.Scheme
+                    OK "Otomatis beralih ke IP Host VMware: ${PH}:${PP}"
+                    break
+                }
+            }
+        }
     }
-    $parsed = Parse-Socks5Spec $ProxyInput
-    if (-not $parsed.Ok) { ERR $parsed.Error }
-    $PH = $parsed.Host; $PP = $parsed.Port; $PU = $parsed.User; $PW = $parsed.Pass
 } else {
-    $parsedCheck = Parse-Socks5Spec $(if ($PU) { "${PH}:${PP}:${PU}:${PW}" } else { "${PH}:${PP}" })
+    $checkSpec = if ($PSCH -eq "http") {
+        if ($PU) { "http://$([uri]::EscapeDataString($PU)):$([uri]::EscapeDataString($PW))@${PH}:${PP}" } else { "http://${PH}:${PP}" }
+    } else {
+        if ($PU) { "${PH}:${PP}:${PU}:${PW}" } else { "${PH}:${PP}" }
+    }
+    $parsedCheck = Parse-Socks5Spec $checkSpec
     if (-not $parsedCheck.Ok) { ERR $parsedCheck.Error }
 }
 
 if ($CheckOnly) {
-    LOG "Mode -CheckOnly: menguji proxy ${PH}:${PP} tanpa mengubah service/tunnel..."
+    LOG "Mode -CheckOnly: menguji proxy $($PSCH.ToUpper()) ${PH}:${PP} tanpa mengubah service/tunnel..."
     $ksProfChk = Get-NetFirewallProfile -Profile Public -EA SilentlyContinue
     $ksRulesChk = @(Get-NetFirewallRule -Group $FW_GROUP -EA SilentlyContinue)
     if ($ksProfChk -and $ksProfChk.DefaultOutboundAction -eq 'Block' -and $ksRulesChk.Count -gt 0 -and (Test-Path $CFG_FILE)) {
@@ -358,7 +447,7 @@ if ($CheckOnly) {
             exit 2
         }
     }
-    $chk = Test-EarnAppProxyHealth $PH $PP $PU $PW
+    $chk = Test-EarnAppProxyHealth $PH $PP $PU $PW $PSCH
     if (-not $chk.ProxyAlive) {
         WARN "Proxy MATI / tidak merespons (${PH}:${PP})."
         exit 2
@@ -402,7 +491,8 @@ if (-not $EarnAppToken -and -not $wasCliProxy) {
 Write-Host ""
 Write-Host "Konfigurasi:" -ForegroundColor Cyan
 Write-Host "  OS Arch     : $ARCH_STR (nssm=$NSSM_ARCH, tun2socks=$T2S_ARCH, wintun=$WT_ARCH)"
-Write-Host "  Proxy       : ${PH}:${PP}$(if ($PU) { " (${PU}:********)" })"
+Write-Host "  Proxy       : $(Format-ProxyDisplay $PH $PP $PU $PSCH)"
+Write-Host "  Protokol    : $($PSCH.ToUpper())$(if (Test-IsPrivateIpHost $PH) { ' (Proxy Lokal LAN / VMware Host)' } else { ' (Proxy Remote)' })"
 Write-Host "  Kill-Switch : $(if ($ENABLE_KS -eq '1') { 'ENABLED (Fail-Closed Full IPv4+IPv6)' } else { 'DISABLED' })"
 Write-Host "  Mode App    : Official Windows EarnApp $(if ($Headless -and -not $KeepGui) { '(Headless - hemat ~150 MB RAM/VM)' } else { '(GUI minimized - menjaga status Online)' })"
 Write-Host "  Auto-Link   : $(if ($EarnAppToken) { 'ENABLED (via active SOCKS5 proxy, memory-only)' } else { 'Manual / earnapp-link' })"
@@ -501,10 +591,15 @@ OK "IP asli (direct): $ORIGINAL_IP"
 # STEP 2.5 - Pre-Flight Proxy, Residential Type, EarnApp Block & PeerJS Check
 # ------------------------------------------------------------------------------
 while ($true) {
-    LOG "Pre-Flight Check: memverifikasi proxy ${PH}:${PP}, kualitas IP, & akses PeerJS EarnApp..."
-    $pf = Test-EarnAppProxyHealth $PH $PP $PU $PW
+    LOG "Pre-Flight Check: memverifikasi proxy $($PSCH.ToUpper()) ${PH}:${PP}, kualitas IP, & akses PeerJS EarnApp..."
+    $pf = Test-EarnAppProxyHealth $PH $PP $PU $PW $PSCH
     if (-not $pf.ProxyAlive) {
         WARN "Proxy ${PH}:${PP} tidak merespons atau auth ditolak saat ini."
+        if (Test-IsPrivateIpHost $PH) {
+            Write-Host "  [Tip Proxy Lokal] Pastikan di PC Host:" -ForegroundColor Cyan
+            Write-Host "    1) App proxy desktop (LokiProxy/dll) listen di 0.0.0.0 atau IP Host (bukan 127.0.0.1 saja)" -ForegroundColor Gray
+            Write-Host "    2) Jalankan HOST-PROXY-SHARE.bat di PC Host untuk buka Firewall LAN/VMware port $PP" -ForegroundColor Gray
+        }
         if ($wasCliProxy) {
             WARN "Melanjutkan install dengan Fail-Closed Kill-Switch (supervisor akan auto-retry saat proxy aktif)."
             break
@@ -570,14 +665,23 @@ while ($true) {
             if ($ansPf -match '^[Ll]') { break }
         }
     }
-    $newRaw = Read-Host "  Masukkan proxy SOCKS5 baru"
+    $newRaw = Read-Host "  Masukkan proxy baru (IP:port atau host:port:user:pass)"
     $np = Parse-Socks5Spec $newRaw
     if (-not $np.Ok) {
         WARN $np.Error
+        if ($np.IsLoopback -and $vmHostHint) {
+            $sugSpec2 = "${vmHostHint}:$($np.SuggestedPort)"
+            $ansSug2 = Read-Host "  Gunakan IP Host VMware terdeteksi ($sugSpec2) saja? [Y/n]"
+            if ($ansSug2 -notmatch '^[Nn]') {
+                $PH = $vmHostHint; $PP = $np.SuggestedPort; $PU = $np.User; $PW = $np.Pass; $PSCH = $np.Scheme
+                OK "Menguji proxy pengganti: $(Format-ProxyDisplay $PH $PP $PU $PSCH)"
+                continue
+            }
+        }
         continue
     }
-    $PH = $np.Host; $PP = $np.Port; $PU = $np.User; $PW = $np.Pass
-    OK "Menguji proxy pengganti: ${PH}:${PP}$(if ($PU) { " ($PU)" })"
+    $PH = $np.Host; $PP = $np.Port; $PU = $np.User; $PW = $np.Pass; $PSCH = $np.Scheme
+    OK "Menguji proxy pengganti: $(Format-ProxyDisplay $PH $PP $PU $PSCH)"
 }
 
 # ------------------------------------------------------------------------------
@@ -750,6 +854,7 @@ $cfgLines = @(
     "PROXY_PORT=$PP",
     "PROXY_USER=$PU",
     "PROXY_PASS=$PW",
+    "PROXY_SCHEME=$PSCH",
     "EXPECTED_DIRECT_IP=$ORIGINAL_IP",
     "ENABLE_KILL_SWITCH=$ENABLE_KS"
 )
@@ -767,9 +872,9 @@ OK "Config tersimpan: $CFG_FILE"
 LOG "Menulis proxy-supervisor.ps1 & perintah CLI..."
 
 $supervisorScript = @'
-# EarnApp Proxy Supervisor for Windows (v5.2)
+# EarnApp Proxy Supervisor for Windows (v5.3)
 # Equivalent: start-proxy.sh (Linux gf1_decoded.sh)
-# Full SOCKS5 TUN tunnel + fail-closed Windows Firewall kill-switch + SmartSNI + auto-reconnect.
+# Full SOCKS5/HTTP TUN tunnel (Remote & Local/LAN On-Link) + Fail-Closed Kill-Switch + SmartSNI + Auto-Reconnect.
 
 $ErrorActionPreference = "Continue"
 
@@ -879,11 +984,81 @@ function Encode-UriPart([string]$s) {
     return [uri]::EscapeDataString($s)
 }
 
+function Normalize-ProxyScheme([string]$scheme) {
+    if ($scheme -and $scheme.Trim().ToLower() -eq "http") { return "http" }
+    return "socks5"
+}
+
+function Get-CurlProxyScheme([string]$scheme, [bool]$remoteDns = $true) {
+    $s = Normalize-ProxyScheme $scheme
+    if ($s -eq "http") { return "http" }
+    if ($remoteDns) { return "socks5h" }
+    return "socks5"
+}
+
 function Make-ProxyUrl([string]$h, [string]$p, [string]$u, [string]$pw, [string]$scheme = "socks5") {
+    $sc = if ($scheme) { $scheme.Trim().ToLower() } else { "socks5" }
     if ($u) {
-        return "${scheme}://$(Encode-UriPart $u):$(Encode-UriPart $pw)@${h}:${p}"
+        return "${sc}://$(Encode-UriPart $u):$(Encode-UriPart $pw)@${h}:${p}"
     }
-    return "${scheme}://${h}:${p}"
+    return "${sc}://${h}:${p}"
+}
+
+function Convert-IPv4ToInt64([string]$ip) {
+    if ($ip -notmatch '^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$') { return [int64]-1 }
+    $o0 = [int64]$Matches[1]; $o1 = [int64]$Matches[2]; $o2 = [int64]$Matches[3]; $o3 = [int64]$Matches[4]
+    if ($o0 -gt 255 -or $o1 -gt 255 -or $o2 -gt 255 -or $o3 -gt 255) { return [int64]-1 }
+    return ($o0 * [int64]16777216) + ($o1 * [int64]65536) + ($o2 * [int64]256) + $o3
+}
+
+function Test-Ipv4InPrefix([string]$targetIp, [string]$localIp, [int]$prefixLen) {
+    if ($prefixLen -lt 1 -or $prefixLen -gt 32) { return $false }
+    $tNum = Convert-IPv4ToInt64 $targetIp
+    $lNum = Convert-IPv4ToInt64 $localIp
+    if ($tNum -lt 0 -or $lNum -lt 0) { return $false }
+    $div = [Math]::Pow(2, 32 - $prefixLen)
+    return ([int64][Math]::Floor([double]$tNum / $div) -eq [int64][Math]::Floor([double]$lNum / $div))
+}
+
+function Test-PrivateIPv4([string]$ip) {
+    if ($ip -match '^10\.' -or $ip -match '^192\.168\.' -or $ip -match '^172\.(1[6-9]|2[0-9]|3[0-1])\.') { return $true }
+    return $false
+}
+
+function Get-LocalSubnetAdapter([string]$targetIp, [int]$preferIfIndex = 0) {
+    $tNum = Convert-IPv4ToInt64 $targetIp
+    if ($tNum -lt 0) { return $null }
+    try {
+        $addrs = @(Get-NetIPAddress -AddressFamily IPv4 -EA SilentlyContinue | Where-Object {
+            $_.InterfaceAlias -ne $TUN_NAME -and
+            $_.IPAddress -notmatch '^127\.' -and
+            $_.IPAddress -notmatch '^169\.254\.' -and
+            $_.PrefixLength -ge 1 -and $_.PrefixLength -le 32
+        })
+        if ($preferIfIndex -gt 0) {
+            $addrs = @($addrs | Sort-Object @{ Expression = { if ([int]$_.InterfaceIndex -eq $preferIfIndex) { 0 } else { 1 } } }, @{ Expression = { -[int]$_.PrefixLength } })
+        } else {
+            $addrs = @($addrs | Sort-Object @{ Expression = { -[int]$_.PrefixLength } })
+        }
+        foreach ($a in $addrs) {
+            if (Test-Ipv4InPrefix $targetIp $a.IPAddress ([int]$a.PrefixLength)) {
+                $adp = Get-NetAdapter -InterfaceIndex ([int]$a.InterfaceIndex) -EA SilentlyContinue
+                if ($adp -and $adp.Status -eq 'Up') {
+                    return @{
+                        InterfaceAlias = $adp.Name
+                        IfIndex        = [int]$adp.ifIndex
+                        LocalIP        = $a.IPAddress
+                        PrefixLength   = [int]$a.PrefixLength
+                    }
+                }
+            }
+        }
+    } catch {}
+    return $null
+}
+
+function Test-IpOnLocalSubnet([string]$targetIp, [int]$ifIndex = 0) {
+    return ($null -ne (Get-LocalSubnetAdapter $targetIp $ifIndex))
 }
 
 function Get-PhysicalGateway {
@@ -930,13 +1105,20 @@ function Resolve-ProxyIPs([string]$hostname) {
 }
 
 function Add-BypassRoute([string]$ip, [string]$gw, [int]$ifIndex) {
-    if (-not $ip -or -not $gw) { return }
+    if (-not $ip) { return $false }
     route delete $ip mask 255.255.255.255 2>$null | Out-Null
+    # Jika IP berada di subnet lokal (On-link, mis. VMware Host .1 atau Bridged LAN Host),
+    # JANGAN paksa /32 via gateway karena rute /24 On-link Windows sudah menang terhadap /1 TUN!
+    if (Test-IpOnLocalSubnet $ip $ifIndex) {
+        return $false
+    }
+    if (-not $gw) { return $false }
     if ($ifIndex -gt 0) {
         route add $ip mask 255.255.255.255 $gw metric 1 IF $ifIndex 2>$null | Out-Null
     } else {
         route add $ip mask 255.255.255.255 $gw metric 1 2>$null | Out-Null
     }
+    return $true
 }
 
 function Remove-HostRoute([string]$ip) {
@@ -1171,16 +1353,21 @@ function Wait-RetryOrReload([int]$seconds, $cfgMtime = $null) {
     }
 }
 
-function Test-Proxy([string]$ip, [string]$port, [string]$u, [string]$pw) {
+function Test-Proxy([string]$ip, [string]$port, [string]$u, [string]$pw, [string]$scheme = "socks5") {
     if (-not (Test-TcpPort $ip ([int]$port) 4000)) {
-        $script:LAST_TEST_ERR = "TCP unreachable (${ip}:${port})"
+        if (Test-PrivateIPv4 $ip) {
+            $script:LAST_TEST_ERR = "TCP unreachable (${ip}:${port} -- pastikan app proxy PC Host listen di 0.0.0.0/IP Host & Firewall PC Host terbuka via HOST-PROXY-SHARE.bat)"
+        } else {
+            $script:LAST_TEST_ERR = "TCP unreachable (${ip}:${port})"
+        }
         return $null
     }
 
     $curlExe = "$env:SystemRoot\System32\curl.exe"
     if (-not (Test-Path $curlExe)) { $curlExe = "curl.exe" }
 
-    $proxyCfgUrl = Make-ProxyUrl $ip $port $u $pw "socks5h"
+    $curlScheme  = Get-CurlProxyScheme $scheme $true
+    $proxyCfgUrl = Make-ProxyUrl $ip $port $u $pw $curlScheme
     foreach ($ep in @("https://api.ipify.org", "https://icanhazip.com", "https://checkip.amazonaws.com")) {
         if (Test-ReloadPending) {
             $script:LAST_TEST_ERR = "reloading config baru"
@@ -1238,14 +1425,15 @@ function Check-Egress {
     return $null
 }
 
-function Sync-ClockUtc([string]$proxyIp, [string]$proxyPort, [string]$proxyUser, [string]$proxyPass) {
+function Sync-ClockUtc([string]$proxyIp, [string]$proxyPort, [string]$proxyUser, [string]$proxyPass, [string]$scheme = "socks5") {
     try {
         $curlExe = "$env:SystemRoot\System32\curl.exe"
         if (-not (Test-Path $curlExe)) { $curlExe = "curl.exe" }
         $rawDate = ""
         $targets = @()
         if ($proxyIp -and $proxyPort) {
-            $pUrl = Make-ProxyUrl $proxyIp $proxyPort $proxyUser $proxyPass "socks5h"
+            $curlScheme = Get-CurlProxyScheme $scheme $true
+            $pUrl = Make-ProxyUrl $proxyIp $proxyPort $proxyUser $proxyPass $curlScheme
             $targets += @{ Proxy = $pUrl; Url = "https://api.ipify.org" }
             $targets += @{ Proxy = $pUrl; Url = "http://api.ipify.org" }
             $targets += @{ Proxy = $pUrl; Url = "http://icanhazip.com" }
@@ -1525,12 +1713,12 @@ function Get-BrightDataJscid {
     return ""
 }
 
-function Test-PeerJsReachable([string]$proxyIp, [string]$proxyPort, [string]$u, [string]$pw) {
+function Test-PeerJsReachable([string]$proxyIp, [string]$proxyPort, [string]$u, [string]$pw, [string]$scheme = "socks5") {
     $res = @{ Ok = $false; BrightSdkOk = $false; LConnOk = $false; SmartSniBypass = $false; Rc = -1; BlockUrl = ""; ProbeIp = "" }
     $curlExe = "$env:SystemRoot\System32\curl.exe"
     if (-not (Test-Path $curlExe) -or -not $proxyIp -or -not $proxyPort) { return $res }
-    $pxIpUrl  = Make-ProxyUrl $proxyIp $proxyPort $u $pw "socks5"
-    $pxDomUrl = Make-ProxyUrl $proxyIp $proxyPort $u $pw "socks5h"
+    $pxIpUrl  = Make-ProxyUrl $proxyIp $proxyPort $u $pw (Get-CurlProxyScheme $scheme $false)
+    $pxDomUrl = Make-ProxyUrl $proxyIp $proxyPort $u $pw (Get-CurlProxyScheme $scheme $true)
     $peerIps  = @("15.197.193.114", "3.33.193.183", "3.93.139.27")
 
     # 1. Uji jalur utama SmartSNI: proxyjs.bright-sdk.com (lolos Comcast xFi & Charter CUJO!)
@@ -1666,7 +1854,7 @@ function Update-EgressMetaCache([string]$curIp) {
     return $meta
 }
 
-function Publish-GuestInfoTelemetry([string]$curIp, [string]$curBlkState, [bool]$jscidHealthyFlag, [int]$nuTcp, [string]$proxyLabel, [bool]$fetchStats) {
+function Publish-GuestInfoTelemetry([string]$curIp, [string]$curBlkState, [bool]$jscidHealthyFlag, [int]$nuTcp, [string]$proxyLabel, [bool]$fetchStats, [string]$proxyScheme = "socks5") {
     try {
         $vmtd = @(
             "C:\Program Files\VMware\VMware Tools\vmtoolsd.exe",
@@ -1750,10 +1938,11 @@ function Publish-GuestInfoTelemetry([string]$curIp, [string]$curBlkState, [bool]
         }
 
         $payloadObj = [ordered]@{
-            v            = "5.2"
+            v            = "5.3"
             ts           = [int][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
             arch         = $(if ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" })
             proxy        = $proxyLabel
+            proxy_scheme = (Normalize-ProxyScheme $proxyScheme)
             egress_ip    = $curIp
             isp          = $meta.isp
             asn          = $meta.asn
@@ -1862,8 +2051,8 @@ function Cleanup {
 Register-EngineEvent -SourceIdentifier PowerShell.Exiting -Action { Cleanup } -EA SilentlyContinue | Out-Null
 
 WL "=================================================="
-WL " SUPERVISOR AKTIF -- EarnApp Windows Tunnel v5.2"
-WL " Full SOCKS5 + Fail-Closed Kill-Switch + SmartSNI"
+WL " SUPERVISOR AKTIF -- EarnApp Windows Tunnel v5.3"
+WL " Full SOCKS5/HTTP (Remote+Lokal) | Fail-Closed | SmartSNI"
 WL " Pemantauan adaptif ${CHECK_INTERVAL}s/${STABLE_INTERVAL}s | Reconnect ${RETRY_DELAY}s"
 WL "=================================================="
 
@@ -1892,6 +2081,7 @@ try {
         $PP          = $cfg["PROXY_PORT"].Trim()
         $PU          = if ($cfg["PROXY_USER"]) { $cfg["PROXY_USER"] } else { "" }
         $PW          = if ($cfg["PROXY_PASS"]) { $cfg["PROXY_PASS"] } else { "" }
+        $PSCH        = Normalize-ProxyScheme $(if ($cfg["PROXY_SCHEME"]) { $cfg["PROXY_SCHEME"] } else { "socks5" })
         $EXPECTED_IP = if ($cfg["EXPECTED_DIRECT_IP"]) { $cfg["EXPECTED_DIRECT_IP"].Trim() } else { "" }
         $ENABLE_KS   = if ($cfg.ContainsKey("ENABLE_KILL_SWITCH")) { $cfg["ENABLE_KILL_SWITCH"].Trim() -ne "0" } else { $true }
         $RDP_IP      = if ($cfg["RDP_ADMIN_IP"]) { $cfg["RDP_ADMIN_IP"].Trim() } else { Get-RdpAdminIP }
@@ -1899,6 +2089,17 @@ try {
         if ($PP -notmatch '^\d+$' -or [int]$PP -lt 1 -or [int]$PP -gt 65535) {
             WL "[WARN] Port proxy tidak valid: $PP"
             Start-Sleep -Seconds $RETRY_DELAY
+            continue
+        }
+
+        $cfgMtimePre = (Get-Item $CONFIG_PATH -EA SilentlyContinue).LastWriteTimeUtc
+        if ($PH -match '^(?i)(127\.|0\.0\.0\.0$|localhost$|::1$)') {
+            Apply-KillSwitch "" "" $ENABLE_KS $RDP_IP
+            Stop-EarnAppSDK
+            Remove-Item $TARGET_IP_FILE -Force -EA SilentlyContinue
+            "PROXY_DOWN: Loopback $PH bukan IP PC Host" | Set-Content $DOWN_FLAG_FILE -Encoding UTF8 -EA SilentlyContinue
+            WL "[ERROR] PROXY_HOST=$PH adalah alamat loopback VM ini (bukan PC Host)! Gunakan IP Host VMware (mis. 192.168.x.1) atau IP LAN PC Host via 'proxy-change'."
+            Wait-RetryOrReload $RETRY_DELAY $cfgMtimePre
             continue
         }
 
@@ -1917,12 +2118,14 @@ try {
 
         # Pastikan DNS bypass & DNS lock siap sebelum resolve proxy host
         foreach ($dns in $DNS_SERVERS) {
-            Add-BypassRoute $dns $gw.NextHop $gw.IfIndex
-            if ($script:ROUTED_IPS -notcontains $dns) { $script:ROUTED_IPS += $dns }
+            if (Add-BypassRoute $dns $gw.NextHop $gw.IfIndex) {
+                if ($script:ROUTED_IPS -notcontains $dns) { $script:ROUTED_IPS += $dns }
+            }
         }
         if ($RDP_IP -match '^\d{1,3}(\.\d{1,3}){3}$') {
-            Add-BypassRoute $RDP_IP $gw.NextHop $gw.IfIndex
-            if ($script:ROUTED_IPS -notcontains $RDP_IP) { $script:ROUTED_IPS += $RDP_IP }
+            if (Add-BypassRoute $RDP_IP $gw.NextHop $gw.IfIndex) {
+                if ($script:ROUTED_IPS -notcontains $RDP_IP) { $script:ROUTED_IPS += $RDP_IP }
+            }
         }
         Lock-DNS
 
@@ -1936,21 +2139,30 @@ try {
             continue
         }
 
-        $PROXY_IP   = $proxyCandidates[0]
-        $PROXY_TEST = $null
-        $cfgMtimePre = (Get-Item $CONFIG_PATH -EA SilentlyContinue).LastWriteTimeUtc
+        $PROXY_IP        = $proxyCandidates[0]
+        $PROXY_TEST      = $null
+        $proxyIfaceAlias = $gw.InterfaceAlias
 
         foreach ($candIp in $proxyCandidates) {
             if ($candIp -ne $script:PREV_PROXY_IP) {
                 if ($script:PREV_PROXY_IP) { Remove-HostRoute $script:PREV_PROXY_IP }
                 $script:PREV_PROXY_IP = $candIp
             }
-            Add-BypassRoute $candIp $gw.NextHop $gw.IfIndex
-            if ($script:ROUTED_IPS -notcontains $candIp) { $script:ROUTED_IPS += $candIp }
+            $localAdp = Get-LocalSubnetAdapter $candIp $gw.IfIndex
+            if ($localAdp) {
+                route delete $candIp mask 255.255.255.255 2>$null | Out-Null
+                $proxyIfaceAlias = $localAdp.InterfaceAlias
+                WL "[ROUTE] Proxy lokal $candIp berada di subnet lokal (On-link via $($localAdp.InterfaceAlias)) -- rute langsung tanpa gateway."
+            } else {
+                if (Add-BypassRoute $candIp $gw.NextHop $gw.IfIndex) {
+                    if ($script:ROUTED_IPS -notcontains $candIp) { $script:ROUTED_IPS += $candIp }
+                }
+                $proxyIfaceAlias = $gw.InterfaceAlias
+            }
             Apply-KillSwitch $candIp $PP $ENABLE_KS $RDP_IP
 
-            WL "[TEST] Menguji proxy ${PH}:${PP} ($candIp)..."
-            $PROXY_TEST = Test-Proxy $candIp $PP $PU $PW
+            WL "[TEST] Menguji proxy $($PSCH.ToUpper()) ${PH}:${PP} ($candIp)..."
+            $PROXY_TEST = Test-Proxy $candIp $PP $PU $PW $PSCH
             if ($PROXY_TEST) {
                 $PROXY_IP = $candIp
                 break
@@ -1967,7 +2179,7 @@ try {
             Wait-RetryOrReload $RETRY_DELAY $cfgMtimePre
             continue
         }
-        WL "[OK] Proxy SOCKS5 aktif! Egress IP via proxy: $PROXY_TEST"
+        WL "[OK] Proxy $($PSCH.ToUpper()) aktif! Egress IP via proxy: $PROXY_TEST"
 
         if (-not (Test-Path $T2S_EXE)) {
             WL "[ERROR] tun2socks.exe tidak ditemukan di $T2S_EXE"
@@ -1976,11 +2188,11 @@ try {
         }
 
         Stop-Tun2Socks
-        $purl = Make-ProxyUrl $PROXY_IP $PP $PU $PW
-        WL "[TUN] Menjalankan tun2socks (iface=$($gw.InterfaceAlias))..."
+        $purl = Make-ProxyUrl $PROXY_IP $PP $PU $PW $PSCH
+        WL "[TUN] Menjalankan tun2socks (iface=$proxyIfaceAlias, scheme=$PSCH)..."
         $t2sArgs = @(
             "--device", "`"$TUN_NAME`"",
-            "--interface", "`"$($gw.InterfaceAlias)`"",
+            "--interface", "`"$proxyIfaceAlias`"",
             "--proxy", "`"$purl`"",
             "--loglevel", "warning"
         )
@@ -2055,7 +2267,7 @@ try {
         $initEgress = Check-Egress
         $initBlkLabel = "CHECKING"
         if ($initEgress -and (-not $EXPECTED_IP -or $initEgress -ne $EXPECTED_IP)) {
-            if (-not $script:CLOCK_SYNCED) { Sync-ClockUtc $PROXY_IP $PP $PU $PW }
+            if (-not $script:CLOCK_SYNCED) { Sync-ClockUtc $PROXY_IP $PP $PU $PW $PSCH }
             # Jalankan SmartSNI check via tunnel SEBELUM net_updater32 mulai!
             Sync-PeerJsSmartSni $true | Out-Null
             $initEgress | Set-Content $TARGET_IP_FILE -Encoding ASCII -EA SilentlyContinue
@@ -2070,7 +2282,7 @@ try {
             $initJscid   = Get-BrightDataJscid
             $initNuTcp   = Get-NetUpdaterTcpCount
             $initJscidOk = [bool]($initJscid -and ($initNuTcp -gt 0 -or (-not ($initJscid -match '^(\d{1,3}(?:\.\d{1,3}){3})-' -and $Matches[1] -ne $initEgress))))
-            Publish-GuestInfoTelemetry $initEgress $initBlkLabel $initJscidOk $initNuTcp "${PH}:${PP}" $true
+            Publish-GuestInfoTelemetry $initEgress $initBlkLabel $initJscidOk $initNuTcp "${PH}:${PP}" $true $PSCH
         } else {
             WL "[WARN] Verifikasi awal egress belum tembus proxy (got: $initEgress), monitor lanjut..."
         }
@@ -2155,7 +2367,7 @@ try {
                 }
                 $lastGoodEgress = $eip
 
-                if (-not $script:CLOCK_SYNCED) { Sync-ClockUtc $PROXY_IP $PP $PU $PW }
+                if (-not $script:CLOCK_SYNCED) { Sync-ClockUtc $PROXY_IP $PP $PU $PW $PSCH }
                 # Periodic SmartSNI check (setiap 6 jam, ringan 2 TLS handshake via tunnel)
                 Sync-PeerJsSmartSni $false | Out-Null
 
@@ -2199,7 +2411,7 @@ try {
                         $jscidStallSec += $tickDt
                         if ($jscidStallSec -ge $jscidBackoffSec) {
                             $jscidStallSec = 0
-                            $pj = Test-PeerJsReachable $PROXY_IP $PP $PU $PW
+                            $pj = Test-PeerJsReachable $PROXY_IP $PP $PU $PW $PSCH
                             if ($pj.Ok) {
                                 Remove-Item $PEER_ALERT_FILE -Force -EA SilentlyContinue
                                 if ($pj.SmartSniBypass) {
@@ -2276,7 +2488,7 @@ try {
                 $elapsedTel = ((Get-Date) - $lastTelemetryAt).TotalSeconds
                 if ($forceTelemetry -or $elapsedTel -ge $TELEMETRY_SEC) {
                     $blkLabel = if (-not $blkCheckedOnce) { "CHECKING" } elseif ($wasIpBlocked) { "BLOCKED" } else { "CLEAN" }
-                    Publish-GuestInfoTelemetry $eip $blkLabel $jscidHealthy $nuTcp "${PH}:${PP}" $true
+                    Publish-GuestInfoTelemetry $eip $blkLabel $jscidHealthy $nuTcp "${PH}:${PP}" $true $PSCH
                     $lastTelemetryAt = Get-Date
                 }
             } elseif ($EXPECTED_IP -and $eip -eq $EXPECTED_IP) {
@@ -2332,7 +2544,20 @@ if (-not (Test-Path $CONFIG_PATH)) {
     exit 1
 }
 
-function Test-ProxyChangePeerJs([string]$h, [string]$p, [string]$u, [string]$pw, [string]$verifiedIp) {
+function Get-VmHostIpHint {
+    try {
+        $rt = Get-NetRoute -DestinationPrefix "0.0.0.0/0" -AddressFamily IPv4 -EA SilentlyContinue |
+              Where-Object { $_.InterfaceAlias -ne "EarnAppTun0" -and $_.NextHop -and $_.NextHop -ne "0.0.0.0" } |
+              Sort-Object @{ Expression = { $_.RouteMetric + $_.InterfaceMetric } } |
+              Select-Object -First 1
+        if ($rt -and $rt.NextHop -match '^(192\.168\.\d{1,3}|10\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2[0-9]|3[0-1])\.\d{1,3})\.2$') {
+            return "$($Matches[1]).1"
+        }
+    } catch {}
+    return ""
+}
+
+function Test-ProxyChangePeerJs([string]$h, [string]$p, [string]$u, [string]$pw, [string]$verifiedIp, [string]$scheme = "socks5") {
     $res = [ordered]@{ Org = ""; Country = ""; Asn = ""; City = ""; Region = ""; IsMobile = $false; IsHosting = $false; EarnAppBlocked = $false; PeerOk = $false; BrightSdkOk = $false; LConnOk = $false; SmartSniBypass = $false; CurlCode = -1; CtrlOk = $false; BlockUrl = "" }
     $curlExe = "$env:SystemRoot\System32\curl.exe"
     if (-not (Test-Path $curlExe)) { return $res }
@@ -2351,9 +2576,10 @@ function Test-ProxyChangePeerJs([string]$h, [string]$p, [string]$u, [string]$pw,
         } catch {}
     }
 
+    $sc   = if ($scheme -and $scheme.Trim().ToLower() -eq "http") { "http" } else { "socks5" }
     $auth = if ($u) { "$([uri]::EscapeDataString($u)):$([uri]::EscapeDataString($pw))@" } else { "" }
-    $pxDomUrl = "socks5h://${auth}${sniHost}:${p}"
-    $pxIpUrl  = "socks5://${auth}${sniHost}:${p}"
+    $pxDomUrl = if ($sc -eq "http") { "http://${auth}${sniHost}:${p}" } else { "socks5h://${auth}${sniHost}:${p}" }
+    $pxIpUrl  = if ($sc -eq "http") { "http://${auth}${sniHost}:${p}" } else { "socks5://${auth}${sniHost}:${p}" }
 
     $ipApiTarget = if ($verifiedIp) { "http://ip-api.com/json/$verifiedIp`?fields=status,countryCode,regionName,city,isp,org,as,mobile,hosting,query" } else { "http://ip-api.com/json?fields=status,countryCode,regionName,city,isp,org,as,mobile,hosting,query" }
     $rawIa = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 4`nmax-time = 7" | & $curlExe -4 -fs -K - $ipApiTarget 2>$null | Out-String).Trim()
@@ -2451,6 +2677,7 @@ function Test-ProxyChangePeerJs([string]$h, [string]$p, [string]$u, [string]$pw,
 }
 
 $wasCliNewProxy = [bool]($Proxy -and $Proxy.Trim())
+$vmHostHint     = Get-VmHostIpHint
 
 while ($true) {
     $old = @{}
@@ -2458,19 +2685,26 @@ while ($true) {
         $line = $_.TrimStart([char]0xFEFF).TrimEnd("`r")
         if ($line -match '^(\w+)=(.*)$') { $old[$Matches[1]] = $Matches[2] }
     }
+    $oldSch = if ($old['PROXY_SCHEME'] -and $old['PROXY_SCHEME'].Trim().ToLower() -eq 'http') { "HTTP" } else { "SOCKS5" }
 
     Write-Host ""
     Write-Host "  ================================================" -ForegroundColor Cyan
-    Write-Host "    EARNAPP PROXY CHANGE (LIVE RELOAD v5.2)" -ForegroundColor Cyan
+    Write-Host "    EARNAPP PROXY CHANGE (LIVE RELOAD v5.3)" -ForegroundColor Cyan
     Write-Host "  ================================================" -ForegroundColor Cyan
-    Write-Host "  Proxy saat ini : $($old['PROXY_HOST']):$($old['PROXY_PORT'])" -ForegroundColor DarkGray
+    Write-Host "  Proxy saat ini : $($old['PROXY_HOST']):$($old['PROXY_PORT']) [$oldSch]" -ForegroundColor DarkGray
     Write-Host ""
 
     if (-not $Proxy) {
-        Write-Host "  Format yang didukung:" -ForegroundColor Yellow
-        Write-Host "    host:port"
-        Write-Host "    host:port:username:password"
-        Write-Host "    socks5://username:password@host:port"
+        Write-Host "  Format yang didukung (Remote Website & Lokal Desktop):" -ForegroundColor Yellow
+        Write-Host "    IP:port                              (Lokal No-Auth, mis. LokiProxy Desktop)"
+        Write-Host "    host:port:username:password          (Remote Website)"
+        Write-Host "    socks5://[user:pass@]host:port"
+        Write-Host "    http://[user:pass@]host:port         (Opsional HTTP Proxy)"
+        if ($vmHostHint) {
+            Write-Host "  Tip lokal VMware : ${vmHostHint}:60001 (IP Host VMware terdeteksi otomatis)" -ForegroundColor DarkCyan
+        } else {
+            Write-Host "  Tip lokal LAN    : 192.168.1.x:60001 (pakai IP PC Host, BUKAN 127.0.0.1)" -ForegroundColor DarkCyan
+        }
         Write-Host ""
         $Proxy = Read-Host "  Masukkan proxy baru (kosongkan untuk batal)"
     }
@@ -2481,28 +2715,55 @@ while ($true) {
         exit 0
     }
 
-    $h = ""; $p = ""; $u = ""; $pw = ""
-    if ($Proxy -match '^socks5h?://') {
+    if ($Proxy -match '^(?i)https://') {
+        Write-Host "[ERROR] Skema https:// tidak didukung. Gunakan IP:PORT, socks5://..., atau http://..." -ForegroundColor Red
+        if ($wasCliNewProxy) { exit 1 }
+        $Proxy = ""; continue
+    }
+
+    $h = ""; $p = ""; $u = ""; $pw = ""; $sch = "socks5"
+    if ($Proxy -match '^(?i)(socks5h?|http)://') {
+        $sch = if ($Matches[1].ToLower() -eq "http") { "http" } else { "socks5" }
         try {
             $uri = [System.Uri]$Proxy
-            $h = $uri.Host
-            $p = [string]$uri.Port
+            $h = $uri.Host.Trim('[', ']')
+            $p = if ($Proxy -match ':\d+(?:/|$)') { [string]$uri.Port } else { "" }
             if ($uri.UserInfo) {
                 $ui = $uri.UserInfo -split ':', 2
                 $u  = [uri]::UnescapeDataString($ui[0])
                 $pw = if ($ui.Count -ge 2) { [uri]::UnescapeDataString($ui[1]) } else { "" }
             }
         } catch {
-            Write-Host "[ERROR] Format URL SOCKS5 tidak valid." -ForegroundColor Red
+            Write-Host "[ERROR] Format URL proxy tidak valid." -ForegroundColor Red
             if ($wasCliNewProxy) { exit 1 }
             $Proxy = ""; continue
         }
+    } elseif ($Proxy -match '^\[::1\](?::(\d+))?$') {
+        $h = "::1"; $p = if ($Matches[1]) { $Matches[1] } else { "" }
     } else {
         $parts = $Proxy -split ':', 4
         $h  = $parts[0]
         $p  = if ($parts.Count -ge 2) { $parts[1] } else { "" }
         $u  = if ($parts.Count -ge 3) { $parts[2] } else { "" }
         $pw = if ($parts.Count -ge 4) { $parts[3] } else { "" }
+    }
+
+    if ($h -match '^(?i)(127\.|0\.0\.0\.0$|localhost$|::1$)') {
+        $pSug = if ($p -match '^\d+$' -and [int]$p -ge 1 -and [int]$p -le 65535) { $p } else { "60001" }
+        Write-Host "[ERROR] '$h' adalah alamat loopback VM ini sendiri (bukan PC Host)!" -ForegroundColor Red
+        Write-Host "        Untuk proxy desktop di PC Host (mis. LokiProxy Desktop), pakai IP Host VMware (192.168.x.1:$pSug) atau IP LAN PC Host." -ForegroundColor Yellow
+        if (-not $wasCliNewProxy -and $vmHostHint) {
+            $ansSw = Read-Host "  Gunakan IP Host VMware terdeteksi (${vmHostHint}:${pSug}) saja? [Y/n]"
+            if ($ansSw -notmatch '^[Nn]') {
+                $h = $vmHostHint; $p = $pSug
+                Write-Host "[+] Otomatis beralih ke IP Host VMware: ${h}:${p}" -ForegroundColor Green
+            } else {
+                $Proxy = ""; continue
+            }
+        } else {
+            if ($wasCliNewProxy) { exit 1 }
+            $Proxy = ""; continue
+        }
     }
 
     if (-not $h -or $h -notmatch '^[A-Za-z0-9.\-]+$' -or $h.StartsWith('.') -or $h.EndsWith('.')) {
@@ -2530,6 +2791,7 @@ while ($true) {
         "PROXY_PORT=$p",
         "PROXY_USER=$u",
         "PROXY_PASS=$pw",
+        "PROXY_SCHEME=$sch",
         "EXPECTED_DIRECT_IP=$expectedDirect",
         "ENABLE_KILL_SWITCH=$enableKs"
     )
@@ -2582,12 +2844,12 @@ while ($true) {
     if ($verifiedIp) {
         $bwSvc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
         Write-Host "[+] SUKSES! Tunnel aktif dengan proxy baru!" -ForegroundColor Green
-        Write-Host "    Proxy      : ${h}:${p}" -ForegroundColor Cyan
+        Write-Host "    Proxy      : ${h}:${p} [$($sch.ToUpper())$(if (-not $u -and ($h -match '^10\.|^192\.168\.|^172\.(1[6-9]|2[0-9]|3[0-1])\.')) { ' | Lokal/No-Auth' })]" -ForegroundColor Cyan
         Write-Host "    Egress IP  : $verifiedIp (Direct: $(if ($expectedDirect) { $expectedDirect } else { 'unknown' }))" -ForegroundColor Green
         if ($bwSvc) {
             Write-Host "    BW Service : $($bwSvc.Status) (luminati_net_updater_win_earnapp_com)" -ForegroundColor Green
         }
-        $pj = Test-ProxyChangePeerJs $h $p $u $pw $verifiedIp
+        $pj = Test-ProxyChangePeerJs $h $p $u $pw $verifiedIp $sch
         if ($pj.Org) {
             $locTxt = if ($pj.City) { " - $($pj.City)$(if ($pj.Region) { ", $($pj.Region)" })" } else { "" }
             $typeStr = if ($pj.IsHosting) { " [HOSTING/DC]" } elseif ($pj.IsMobile) { " [MOBILE]" } else { " [RESIDENTIAL]" }
@@ -2635,6 +2897,9 @@ while ($true) {
     } else {
         Write-Host "[!] Proxy baru belum terverifikasi dalam 35 detik." -ForegroundColor Yellow
         if ($lastAlert) { Write-Host "    Status: $lastAlert" -ForegroundColor Red }
+        if ($h -match '^10\.|^192\.168\.|^172\.(1[6-9]|2[0-9]|3[0-1])\.') {
+            Write-Host "    [Tip Proxy Lokal] Pastikan app proxy desktop di PC Host listen di 0.0.0.0 / IP Host & Firewall PC Host mengizinkan port $p (jalankan HOST-PROXY-SHARE.bat di PC Host)." -ForegroundColor Cyan
+        }
         Write-Host "    Supervisor tetap auto-retry di background." -ForegroundColor Yellow
         Write-Host "    Jika proxy mati/habis, jalankan lagi: proxy-change" -ForegroundColor Cyan
         break
@@ -2648,7 +2913,7 @@ Write-Host ""
     Set-Content "C:\Windows\System32\proxy-change.bat" -Encoding ASCII
 
 $statusScript = @'
-# EarnApp Tunnel & Official Windows Bandwidth Status (v5.2)
+# EarnApp Tunnel & Official Windows Bandwidth Status (v5.3)
 $BASE_DIR   = "C:\ProgramData\EarnAppTunnel"
 $CFG_FILE   = "$BASE_DIR\proxy.conf"
 $UUID_FILE  = "$BASE_DIR\uuid.txt"
@@ -2715,7 +2980,7 @@ function Find-RealEarnAppUuid {
 
 Write-Host ""
 Write-Host "==============================================================" -ForegroundColor Cyan
-Write-Host " EARNAPP WINDOWS TUNNEL STATUS (v5.2 | $ARCH_STR)" -ForegroundColor Cyan
+Write-Host " EARNAPP WINDOWS TUNNEL STATUS (v5.3 | $ARCH_STR)" -ForegroundColor Cyan
 Write-Host "==============================================================" -ForegroundColor Cyan
 
 $s1  = Get-Service "EarnAppTunnel" -EA SilentlyContinue
@@ -2787,7 +3052,7 @@ if (Test-Path $PEER_ALERT) {
 }
 $t2sUdpErr = Select-String -Path "$BASE_DIR\logs\tun2socks_err.log" -Pattern 'listen udp :0:.*invalid argument' -EA SilentlyContinue | Select-Object -Last 1
 if ($t2sUdpErr) {
-    Write-Host "  TUN UDP Health   : ERROR (listen udp :0 invalid argument - jalankan ulang installer v5.2)" -ForegroundColor Red
+    Write-Host "  TUN UDP Health   : ERROR (listen udp :0 invalid argument - jalankan ulang installer v5.3)" -ForegroundColor Red
 }
 if ($tun -and $tun.Status -eq "Up" -and ((-not $jscidVal) -or $jscidStale) -and (Test-Path "$env:SystemRoot\System32\curl.exe")) {
     $sniCfg = @{}
@@ -2799,6 +3064,7 @@ if ($tun -and $tun.Status -eq "Up" -and ((-not $jscidVal) -or $jscidStale) -and 
     }
     $sniPH = $sniCfg["PROXY_HOST"]; $sniPP = $sniCfg["PROXY_PORT"]
     $sniPU = $sniCfg["PROXY_USER"]; $sniPW = $sniCfg["PROXY_PASS"]
+    $sniSc = if ($sniCfg["PROXY_SCHEME"] -and $sniCfg["PROXY_SCHEME"].Trim().ToLower() -eq "http") { "http" } else { "socks5" }
     if ($sniPH -and $sniPP) {
         $sniHost = $sniPH
         try {
@@ -2806,8 +3072,8 @@ if ($tun -and $tun.Status -eq "Up" -and ((-not $jscidVal) -or $jscidStale) -and 
             if ($af -and $af.RemoteAddress -match '^(\d{1,3}(?:\.\d{1,3}){3})(?:/32)?$') { $sniHost = $Matches[1] }
         } catch {}
         $sniAuth = if ($sniPU) { "$([uri]::EscapeDataString($sniPU)):$([uri]::EscapeDataString($sniPW))@" } else { "" }
-        $sniDomUrl = "socks5h://${sniAuth}${sniHost}:${sniPP}"
-        $sniIpUrl  = "socks5://${sniAuth}${sniHost}:${sniPP}"
+        $sniDomUrl = if ($sniSc -eq "http") { "http://${sniAuth}${sniHost}:${sniPP}" } else { "socks5h://${sniAuth}${sniHost}:${sniPP}" }
+        $sniIpUrl  = if ($sniSc -eq "http") { "http://${sniAuth}${sniHost}:${sniPP}" } else { "socks5://${sniAuth}${sniHost}:${sniPP}" }
         $cSt = "$env:SystemRoot\System32\curl.exe"
         $stPeerIps = @("15.197.193.114", "3.33.193.183", "3.93.139.27")
         $stGoodIp  = "15.197.193.114"
@@ -2856,6 +3122,7 @@ if ($tun -and $tun.Status -eq "Up" -and ((-not $jscidVal) -or $jscidStale) -and 
 }
 
 $directIp = ""
+$cfgSchemeUpper = "SOCKS5"
 if (Test-Path $CFG_FILE) {
     $cfg = @{}
     Get-Content $CFG_FILE -Encoding UTF8 -EA SilentlyContinue | ForEach-Object {
@@ -2863,8 +3130,15 @@ if (Test-Path $CFG_FILE) {
         if ($l -match '^(\w+)=(.*)$') { $cfg[$Matches[1]] = $Matches[2] }
     }
     $directIp = $cfg["EXPECTED_DIRECT_IP"]
+    $cfgSchemeUpper = if ($cfg["PROXY_SCHEME"] -and $cfg["PROXY_SCHEME"].Trim().ToLower() -eq "http") { "HTTP" } else { "SOCKS5" }
+    $isLocCfg = ($cfg["PROXY_HOST"] -match '^10\.|^192\.168\.|^172\.(1[6-9]|2[0-9]|3[0-1])\.')
+    $pxBadge = if (-not $cfg["PROXY_USER"] -and $isLocCfg) {
+        if ($cfgSchemeUpper -eq "HTTP") { " [Lokal/HTTP]" } else { " [Lokal/No-Auth]" }
+    } elseif ($cfgSchemeUpper -eq "HTTP") {
+        " [HTTP]"
+    } else { "" }
     Write-Host ""
-    Write-Host ("  Proxy            : {0}:{1}" -f $cfg["PROXY_HOST"], $cfg["PROXY_PORT"]) -ForegroundColor White
+    Write-Host ("  Proxy            : {0}:{1}{2}" -f $cfg["PROXY_HOST"], $cfg["PROXY_PORT"], $pxBadge) -ForegroundColor White
     if ($cfg["PROXY_USER"]) { Write-Host ("  Auth User        : {0}" -f $cfg["PROXY_USER"]) -ForegroundColor DarkGray }
     if ($directIp) { Write-Host ("  Direct IP        : {0}" -f $directIp) -ForegroundColor Yellow }
 }
@@ -2888,7 +3162,7 @@ if ($liveIp) {
         Write-Host ("  Live Egress IP   : {0}  [!! LEAK - DIRECT IP !!]" -f $liveIp) -ForegroundColor Red
     } else {
         $tunnelHealthy = $true
-        Write-Host ("  Live Egress IP   : {0} (MASKED via SOCKS5)" -f $liveIp) -ForegroundColor Green
+        Write-Host ("  Live Egress IP   : {0} (MASKED via {1})" -f $liveIp, $cfgSchemeUpper) -ForegroundColor Green
         if (Test-Path $curlExe) {
             $rawAsn = ("noproxy = `"*`"" | & $curlExe -4 -fs --connect-timeout 3 --max-time 5 -K - "https://brdtest.com/myip.json" 2>$null | Out-String).Trim()
             if ($LASTEXITCODE -eq 0 -and $rawAsn -match '^\s*\{') {
@@ -3668,12 +3942,12 @@ if ($Token) {
 
 $consoleScript = @'
 #Requires -RunAsAdministrator
-# REA-EarnApp Pro Console v5.2 (78-Col Box TUI + SmartSNI Anti-xFi/CUJO + Zero-Cookie Telemetry)
+# REA-EarnApp Pro Console v5.3 (78-Col Box TUI + Remote/Local Proxy + SmartSNI + Zero-Cookie)
 $ErrorActionPreference = "Continue"
 $ProgressPreference    = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$APP_VER        = "v5.2"
+$APP_VER        = "v5.3"
 $BASE           = "C:\ProgramData\EarnAppTunnel"
 $BIN            = "$BASE\bin"
 $LOGS           = "$BASE\logs"
@@ -4147,7 +4421,17 @@ function Render-Dashboard {
     $nuMb  = if ($nuP)  { [int][Math]::Round($nuP.WorkingSet64 / 1MB, 0) } else { 0 }
 
     $proxyRaw  = if ($cfg['PROXY_HOST'] -and $cfg['PROXY_PORT']) { "$($cfg['PROXY_HOST']):$($cfg['PROXY_PORT'])" } else { "" }
-    $proxyDisp = if ($proxyRaw) { "$proxyRaw$(if ($cfg['PROXY_USER']) { " ($($cfg['PROXY_USER']))" } else { ' [No-Auth]' })" } else { "(Belum diatur - tekan [1])" }
+    $pSchLow   = if ($cfg['PROXY_SCHEME'] -and $cfg['PROXY_SCHEME'].Trim().ToLower() -eq 'http') { "http" } else { "socks5" }
+    $isLocPx   = ($cfg['PROXY_HOST'] -match '^10\.|^192\.168\.|^172\.(1[6-9]|2[0-9]|3[0-1])\.')
+    $proxyDisp = if ($proxyRaw) {
+        if ($cfg['PROXY_USER']) {
+            "$proxyRaw ($($cfg['PROXY_USER']))$(if ($pSchLow -eq 'http') { ' [HTTP]' })"
+        } elseif ($isLocPx) {
+            "$proxyRaw$(if ($pSchLow -eq 'http') { ' [Lokal/HTTP]' } else { ' [Lokal/No-Auth]' })"
+        } else {
+            "$proxyRaw$(if ($pSchLow -eq 'http') { ' [HTTP/No-Auth]' } else { ' [No-Auth]' })"
+        }
+    } else { "(Belum diatur - tekan [1])" }
 
     if ($script:CONSOLE_NEEDS_CLS) {
         Write-Host "  [*] Memuat status live (parallel)..." -ForegroundColor DarkGray
@@ -4219,10 +4503,11 @@ function Render-Dashboard {
     }
 
     $snap = [ordered]@{
-        v            = "5.2"
+        v            = "5.3"
         ts           = [int][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
         arch         = $ARCH_TAG
         proxy        = $proxyRaw
+        proxy_scheme = $pSchLow
         egress_ip    = $ipNowRef
         isp          = $meta.isp
         asn          = $meta.asn
@@ -4294,7 +4579,7 @@ function Render-Dashboard {
     Write-BoxSplit "Cache / VMTools" (Get-CacheSummary) "DarkGray" "GuestInfo" $(if ($vmToolsOk) { "OK" } else { "Local JSON" }) $(if ($vmToolsOk) { "Green" } else { "DarkGray" }); $drawnLines++
 
     Write-BoxSep; $drawnLines++
-    Write-BoxRaw " [1] Ganti Proxy SOCKS5 (Pre-Flight Anti-CUJO + Live Reload)" "White"; $drawnLines++
+    Write-BoxRaw " [1] Ganti Proxy (Remote SOCKS5 / Lokal IP:PORT / HTTP + Anti-CUJO)" "White"; $drawnLines++
     Write-BoxRaw " [2] Link Akun (Cookie) / Reset & Buat UUID Node Baru" "Green"; $drawnLines++
     Write-BoxRaw " [3] Force Self-Heal (Clean Live Reload Tunnel + net_updater32)" "Yellow"; $drawnLines++
     Write-BoxRaw " [4] Status Detail (earnapp-status) & Log Supervisor" "Cyan"; $drawnLines++
@@ -4877,7 +5162,7 @@ if ($bwReady) {
     }
     if (-not $peerOk) {
         WARN "net_updater32 belum menghasilkan JSCID (PeerJS ready) dalam 60 detik."
-        $s8 = Test-EarnAppProxyHealth $PH $PP $PU $PW
+        $s8 = Test-EarnAppProxyHealth $PH $PP $PU $PW $PSCH
         if ($s8.PeerJsOk) {
             $via8 = if ($s8.SmartSniBypass) { "SmartSNI (proxyjs.bright-sdk.com -- bypass xFi/CUJO)" } else { "PeerJS (bright-sdk & l-conn)" }
             WARN "Koneksi $via8 OK! Supervisor akan memantau & auto-heal net_updater32 di background (cek 'earnapp-status' / 'ea-console')."
@@ -4947,7 +5232,7 @@ if ($UUID -and $EarnAppToken) {
 # ------------------------------------------------------------------------------
 Write-Host ""
 HR
-Write-Host "          INSTALASI SELESAI (WINDOWS OFFICIAL v5.2)" -ForegroundColor Green
+Write-Host "          INSTALASI SELESAI (WINDOWS OFFICIAL v5.3)" -ForegroundColor Green
 HR
 Write-Host ""
 Write-Host "  UUID        : $(if ($UUID) { $UUID } else { '(menunggu klik I Agree di EarnApp)' })" -ForegroundColor Green
@@ -4967,7 +5252,7 @@ if (Test-Path "$BASE\earnapp-status.ps1") {
 HR
 Write-Host "  Perintah CMD / PowerShell (Run as Administrator):" -ForegroundColor Cyan
 Write-Host "    ea-console                 -- buka dashboard live auto-refresh (Pro Console TUI)" -ForegroundColor Green
-Write-Host "    proxy-change               -- ganti proxy SOCKS5 kapan saja (+ cek CUJO AI)" -ForegroundColor White
+Write-Host "    proxy-change               -- ganti proxy Remote/Lokal IP:PORT kapan saja (+ cek CUJO)" -ForegroundColor White
 Write-Host "    earnapp-status             -- cek status tunnel, IP, BW service, & UUID" -ForegroundColor White
 Write-Host "    earnapp-link               -- auto-link device ke akun pakai token/cookie" -ForegroundColor White
 Write-Host "    earnapp-new-node           -- reset & buat UUID sdk-win baru via proxy" -ForegroundColor White

@@ -1,4 +1,4 @@
-# REA-EarnApp Host Multi-VM Monitor (v5.2)
+# REA-EarnApp Host Multi-VM Monitor (v5.3)
 # Membaca telemetri VMware Tools GuestInfo (guestinfo.earnapp) dari semua VM yang berjalan
 # di PC Host secara langsung (tembus Kill-Switch, 0% trafik proxy, tanpa perlu login VM).
 param(
@@ -10,7 +10,7 @@ param(
 
 $ErrorActionPreference = "Continue"
 $ProgressPreference    = "SilentlyContinue"
-$APP_VER               = "v5.2"
+$APP_VER               = "v5.3"
 $script:NEEDS_CLS      = $true
 $script:LAST_LINES     = 0
 
@@ -273,9 +273,9 @@ function Render-FleetTable($rows, [string]$vmrunExe, [int]$rfSec) {
     }
 
     Write-Host $sepBar -ForegroundColor DarkCyan; $lines++
-    $rfTxt = if ($rfSec -gt 0) { "ON (${rfSec}s)" } else { "OFF" }
-    $foot  = "Auto-Refresh: $rfTxt  |  [R] Refresh  |  [E] Export CSV  |  [A] Interval  |  [Q] Quit  |  OK*=SmartSNI"
-    if ($noDataCnt -gt 0) { $foot += "  (NO-DATA=$noDataCnt)" }
+    $rfTxt = if ($rfSec -gt 0) { "${rfSec}s" } else { "OFF" }
+    $foot  = "Auto-Refresh: $rfTxt | [R] Refresh | [E] CSV | [A] Interval | [Q] Quit | OK*=SmartSNI"
+    if ($noDataCnt -gt 0) { $foot += " (NO-DATA=$noDataCnt)" }
     Write-Host ("| " + (Fit-Col $foot ($W - 4)) + " |") -ForegroundColor Gray; $lines++
     Write-Host $topBar -ForegroundColor Cyan; $lines++
 

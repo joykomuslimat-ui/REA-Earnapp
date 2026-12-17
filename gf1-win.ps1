@@ -1,7 +1,7 @@
-# EarnApp Windows One-Liner Entry Point (v5.2)
-# Tanpa param() -- aman dijalankan langsung via iwr ... | iex maupun -File
+# EarnApp Windows One-Liner Entry Point (v5.3)
+# Tanpa param() -- aman dijalankan langsung via curl.exe/iwr ... | iex maupun -File
 # ONE-LINER (CMD as Administrator):
-#   powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; iwr -useb 'https://raw.githubusercontent.com/joykomuslimat-ui/REA-Earnapp/main/gf1-win.ps1' | iex"
+#   powershell -NoProfile -ExecutionPolicy Bypass -Command "curl.exe -4 -fsSL --noproxy '*' 'https://raw.githubusercontent.com/joykomuslimat-ui/REA-Earnapp/main/gf1-win.ps1' | Out-String | iex"
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
@@ -20,7 +20,7 @@ if (-not $isAdmin) {
 $tmp = "$env:TEMP\earnapp-install-$([System.Guid]::NewGuid().ToString('N').Substring(0,8)).ps1"
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 try {
-    Write-Host "[*] Mengunduh installer v5.2..." -ForegroundColor Yellow
+    Write-Host "[*] Mengunduh installer v5.3..." -ForegroundColor Yellow
     $cb = [long]([DateTime]::UtcNow - [datetime]'1970-01-01').TotalSeconds
     $url = "https://raw.githubusercontent.com/joykomuslimat-ui/REA-Earnapp/main/win-install.ps1?cb=$cb"
     $downloaded = $false
@@ -66,7 +66,7 @@ try {
         exit 1
     }
 
-    Write-Host "[*] Menjalankan installer v5.2..." -ForegroundColor Yellow
+    Write-Host "[*] Menjalankan installer v5.3..." -ForegroundColor Yellow
     $fwd = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $tmp)
     if ($args -and $args.Count -gt 0) { $fwd += $args }
     & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" @fwd
