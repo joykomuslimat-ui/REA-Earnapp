@@ -1,4 +1,4 @@
-# EarnApp Windows One-Liner Entry Point
+# EarnApp Windows One-Liner Entry Point (v5.2)
 # Tanpa param() -- aman dijalankan langsung via iwr ... | iex maupun -File
 # ONE-LINER (CMD as Administrator):
 #   powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; iwr -useb 'https://raw.githubusercontent.com/joykomuslimat-ui/REA-Earnapp/main/gf1-win.ps1' | iex"
@@ -20,13 +20,52 @@ if (-not $isAdmin) {
 $tmp = "$env:TEMP\earnapp-install-$([System.Guid]::NewGuid().ToString('N').Substring(0,8)).ps1"
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 try {
-    Write-Host "[*] Mengunduh installer..." -ForegroundColor Yellow
-    $wc = New-Object System.Net.WebClient
-    $wc.Headers.Add("Cache-Control", "no-cache")
+    Write-Host "[*] Mengunduh installer v5.2..." -ForegroundColor Yellow
     $cb = [long]([DateTime]::UtcNow - [datetime]'1970-01-01').TotalSeconds
-    $content = $wc.DownloadString("https://raw.githubusercontent.com/joykomuslimat-ui/REA-Earnapp/main/win-install.ps1?cb=$cb")
-    [System.IO.File]::WriteAllText($tmp, $content, $utf8NoBom)
-    Write-Host "[*] Menjalankan installer..." -ForegroundColor Yellow
+    $url = "https://raw.githubusercontent.com/joykomuslimat-ui/REA-Earnapp/main/win-install.ps1?cb=$cb"
+    $downloaded = $false
+    $lastErr = ""
+
+    for ($try = 1; $try -le 3; $try++) {
+        try {
+            $wc = New-Object System.Net.WebClient
+            $wc.Headers.Add("Cache-Control", "no-cache")
+            $content = $wc.DownloadString($url)
+            if ($content -and $content.Length -gt 10000 -and $content -match 'EARNAPP WINDOWS') {
+                [System.IO.File]::WriteAllText($tmp, $content, $utf8NoBom)
+                $downloaded = $true
+                break
+            }
+        } catch {
+            $lastErr = $_.Exception.Message
+        }
+        $cExe = "$env:SystemRoot\System32\curl.exe"
+        if (Test-Path $cExe) {
+            & $cExe -4 -fsSL --connect-timeout 10 --max-time 30 $url -o $tmp 2>$null
+            if ($LASTEXITCODE -eq 0 -and (Test-Path $tmp) -and (Get-Item $tmp).Length -gt 10000) {
+                $downloaded = $true
+                break
+            }
+        }
+        if ($try -lt 3) {
+            Write-Host "    [retry $try/3] Gagal unduh installer, mencoba ulang..." -ForegroundColor DarkGray
+            Start-Sleep -Seconds 2
+        }
+    }
+
+    if (-not $downloaded) {
+        Write-Host ""
+        Write-Host "[X] Gagal mengunduh win-install.ps1 dari GitHub: $lastErr" -ForegroundColor Red
+        $ksRules = @(Get-NetFirewallRule -Group "EarnAppKillSwitch" -EA SilentlyContinue)
+        if ($ksRules.Count -gt 0) {
+            Write-Host "[!] Terdeteksi Kill-Switch Fail-Closed sedang aktif di VM ini." -ForegroundColor Yellow
+            Write-Host "    Jika proxy sebelumnya mati/habis, ganti proxy dulu via 'proxy-change'" -ForegroundColor Cyan
+            Write-Host "    atau matikan kill-switch sementara via 'proxy-killswitch-disable', lalu ulangi one-liner." -ForegroundColor Cyan
+        }
+        exit 1
+    }
+
+    Write-Host "[*] Menjalankan installer v5.2..." -ForegroundColor Yellow
     $fwd = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $tmp)
     if ($args -and $args.Count -gt 0) { $fwd += $args }
     & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" @fwd

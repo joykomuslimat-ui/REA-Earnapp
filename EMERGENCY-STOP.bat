@@ -1,8 +1,9 @@
 @echo off
 :: ============================================================
-::  EARNAPP EMERGENCY STOP
+::  EARNAPP EMERGENCY STOP (v5.2)
 ::  Matikan semua: TUN tunnel, proxy supervisor, EarnApp SDK
-::  + hapus kill switch firewall + restore DNS & routing normal
+::  + hapus kill switch firewall + bersihkan SmartSNI hosts
+::  + restore DNS & routing normal
 ::  Double-click as Administrator
 :: ============================================================
 
@@ -15,7 +16,7 @@ if %errorlevel% neq 0 (
 
 echo.
 echo ============================================================
-echo   EARNAPP EMERGENCY STOP
+echo   EARNAPP EMERGENCY STOP (v5.2)
 echo ============================================================
 echo.
 
@@ -46,11 +47,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "Set-NetFirewallProfile -Profile Domain,Public,Private -DefaultOutboundAction Allow -EA SilentlyContinue; Remove-NetFirewallRule -Group 'EarnAppKillSwitch' -EA SilentlyContinue | Out-Null; Get-NetFirewallRule -EA SilentlyContinue | Where-Object { $_.DisplayName -match 'EarnApp' } | Remove-NetFirewallRule -EA SilentlyContinue | Out-Null"
 echo     [OK] Firewall rules dihapus.
 
-:: --- 4. Hapus TUN routes ---
-echo [4/6] Menghapus TUN routing...
+:: --- 4. Hapus TUN routes & SmartSNI hosts entry ---
+echo [4/6] Menghapus TUN routing ^& entry SmartSNI hosts...
 route delete 0.0.0.0   mask 128.0.0.0 >nul 2>&1
 route delete 128.0.0.0 mask 128.0.0.0 >nul 2>&1
-echo     [OK] TUN routes dihapus.
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "$hf = \"$env:SystemRoot\System32\drivers\etc\hosts\"; if (Test-Path $hf) { try { $hl = @(Get-Content -Path $hf -Encoding UTF8 -EA SilentlyContinue); if ($hl | Where-Object { $_ -match '# EarnAppTunnel-SmartSNI' }) { $cl = @($hl | Where-Object { $_ -notmatch '# EarnAppTunnel-SmartSNI' }); $fi = Get-Item $hf -Force -EA SilentlyContinue; if ($fi -and ($fi.Attributes -band [System.IO.FileAttributes]::ReadOnly)) { $fi.Attributes = ($fi.Attributes -bxor [System.IO.FileAttributes]::ReadOnly) }; [System.IO.File]::WriteAllLines($hf, $cl, (New-Object System.Text.UTF8Encoding($false))) } } catch {} }; Remove-Item 'C:\ProgramData\EarnAppTunnel\proxy_down.txt','C:\ProgramData\EarnAppTunnel\peer_alert.txt','C:\ProgramData\EarnAppTunnel\smartsni_state.txt' -Force -EA SilentlyContinue"
+echo     [OK] TUN routes & SmartSNI hosts dibersihkan.
 
 :: --- 5. Restore DNS ke kondisi semula / DHCP ---
 echo [5/6] Restore DNS...
@@ -86,4 +89,3 @@ echo.
 echo   Untuk start ulang tunnel: jalankan SETUP-SERVICES.bat atau win-install.ps1
 echo.
 pause
-

@@ -1,6 +1,6 @@
-# REA-Earnapp — EarnApp Windows Full SOCKS5 Tunnel + Official `sdk-win` + Pro Console (v5.1)
+# REA-Earnapp — EarnApp Windows Full SOCKS5 Tunnel + Official `sdk-win` + SmartSNI + Pro Console (v5.2)
 
-Solusi Windows one-liner penuh untuk menjalankan **EarnApp Windows resmi** (`luminati_net_updater_win_earnapp_com` / `net_updater32.exe` -> **UUID `sdk-win-...` asli, terdeteksi Windows, Online & Earning**) melalui **SOCKS5 proxy system-wide (WinTun + `tun2socks`)**, **fail-closed Kill-Switch (`DefaultOutboundAction=Block`, IPv4 + IPv6)**, **Pre-Flight Anti-CUJO AI**, **Smart Self-Heal**, **Pro Console TUI (`ea-console`)**, dan **Host Multi-VM Fleet Monitor (`vm-monitor.ps1`)**.
+Solusi Windows one-liner penuh untuk menjalankan **EarnApp Windows resmi** (`luminati_net_updater_win_earnapp_com` / `net_updater32.exe` -> **UUID `sdk-win-...` asli, terdeteksi Windows, Online & Earning**) melalui **SOCKS5 proxy system-wide (WinTun + `tun2socks`)**, **fail-closed Kill-Switch (`DefaultOutboundAction=Block`, IPv4 + IPv6)**, **Dynamic SmartSNI Anti-xFi / Anti-CUJO Engine**, **Smart Self-Heal**, **Pro Console TUI (`ea-console`)**, **Host Multi-VM Fleet Monitor (`vm-monitor.ps1`)**, dan **VMware Safe Diet Optimizer (`diet-vmx.ps1`)**.
 
 ---
 
@@ -20,35 +20,38 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager
 ```cmd
 powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; & ([scriptblock]::Create((iwr -useb 'https://raw.githubusercontent.com/joykomuslimat-ui/REA-Earnapp/main/gf1-win.ps1').Content)) -ProxyInput 'HOST:PORT:USER:PASS' -EarnAppToken 'FULL_COOKIE_HEADER' -DeviceName 'VM-01'"
 ```
-> - **Zero-dependency:** `gf1-win.ps1` mengunduh `win-install.ps1` terbaru langsung via `.NET WebClient` (`Cache-Control: no-cache`, tanpa Python) lalu meneruskan parameter CLI dan otomatis mengunduh `nssm.exe`, `tun2socks.exe`, `wintun.dll`, serta installer resmi `earnapp-setup-<VER>.exe` sesuai arsitektur OS (**32-bit x86** atau **64-bit x64**) dengan validasi PE header.
+> - **Zero-dependency:** `gf1-win.ps1` mengunduh `win-install.ps1` terbaru (auto-retry 3x + fallback `curl.exe`, tanpa Python) lalu mengunduh `nssm.exe`, `tun2socks.exe`, `wintun.dll`, serta installer resmi `earnapp-setup-<VER>.exe` sesuai arsitektur OS (**32-bit x86** atau **64-bit x64**) dengan validasi PE header.
 > - **`-EarnAppToken`** menerima **Full Cookie Header** dari Chrome (**Cookie-Editor -> Export -> Header String**), JSON Cookie-Editor, atau token sesi. Cookie hanya dipakai di memori via stdin `curl -K -` dan **tidak pernah disimpan ke disk**.
-> - **Mode GUI vs Headless:** Secara default `earnapp.exe` dibiarkan berjalan **minimized di tray** agar status dashboard tetap Online. Tambahkan `-Headless` di akhir perintah jika ingin GUI ditutup otomatis & autostart GUI dimatikan setelah service bandwidth aktif, atau jalankan `gui-off` / menu `[5]` di `ea-console` untuk mode shell Non-GUI hemat RAM.
+> - **Mode GUI vs Headless:** Secara default `earnapp.exe` berjalan **minimized di tray**. Tambahkan `-Headless` untuk menutup GUI setelah service aktif, atau jalankan `gui-off` / menu `[5]->[C]` di `ea-console` untuk mode shell Non-GUI hemat RAM.
 
 ---
 
-## Yang Baru di v5.1 (Termasuk Fitur Utama v5.0)
-- **Fix Bug `-CheckOnly` & Pre-Flight Firewall Guard**: `Test-EarnAppProxyHealth` hanya memakai ulang IP rule firewall jika host & port cocok dengan `proxy.conf` aktif, serta memberi peringatan jelas jika Kill-Switch mengunci outbound saat menguji host/port proxy lain di VM yang sudah terinstall.
-- **Fix Menu `[3] Force Self-Heal` di `ea-console`**: kini memakai single clean live-reload ke supervisor (tidak lagi double-restart atau menyalakan `net_updater32` sebelum `EarnAppTun0` naik) sambil memantau progress tunnel secara realtime.
-- **Supervisor Adaptive Polling & Smart Self-Heal v5.1**:
-  - Polling adaptif **`10s` (startup/recovery) / `25s` (stabil)** untuk menghemat ~60% request cek IP lewat proxy berkuota, dengan timer watchdog berbasis detik real.
-  - Multi-exit safe pada cek `JSCID` (tidak false-positive restart jika `TCP_EST > 0`), fallback UUID otomatis dari `lum_sdk_install_id`, cache ISP/ASN/Geo per-IP (`egress_meta.json`), dan status awal telemetry `CHECKING` hingga cek `is_ip_blocked` pertama selesai.
-  - Tetap mencakup Smart Self-Heal rotasi IP upstream, watchdog `JSCID` ber-backoff anti-CUJO + `peer_alert.txt`, dan auto-recovery `BLOCKED -> CLEAN`.
-- **Upgrade Tampilan `ea-console` v5.1**:
-  - Layout box **78 kolom fix (anti-wrap di CMD 80 kolom)**, refresh halus tanpa kedip (`SetCursorPosition`), dan fetch live **paralel `curl.exe`** agar UI tidak freeze saat refresh (default interval **60 detik**, bisa diatur di `[5]->[A]`).
-  - Menampilkan **Badge Status Utama**, **ISP / ASN / Geo**, **Rate (`$/GB`)**, **RAM proses (`t2s` & `nu`)**, **Cache binary `4/4`**, **Earning + selisih sesi**, serta opsi `[5]->[E]` **Optimasi VM Non-GUI Hemat RAM** (mematikan service non-esensial sambil menjaga Windows Firewall `BFE`/`mpssvc` tetap aktif).
-- **Host Multi-VM Fleet Monitor (`vm-monitor.ps1` / `VM-MONITOR.bat`)**: jalankan di **PC Host VMware** untuk melihat seluruh VM berjalan dalam 1 tabel live (Status, Egress IP, ISP/Geo, JSCID, IP Clean/Blocked, Linked, Earning tiap VM + **Total Earning semua VM**, dan export CSV) langsung dari `guestinfo.earnapp` (**0% trafik proxy, tembus Kill-Switch**).
-- **Universal x86/x64 + Pre-Flight Anti-CUJO AI**: otomatis mendukung Windows 32-bit & 64-bit, mengecek tipe IP (Residential / Mobile / Hosting-DC), `is_ip_blocked`, dan tes `p.l-conn.net` terhadap Security Shield / CUJO AI (Charter-Spectrum, Comcast-Xfinity, Cox, Telus, Rogers, Sky, EE, Vodafone, dll.).
-
-> Catatan jujur: tidak ada script yang bisa menembus blokir CUJO AI di router exit ISP. Online tidaknya node tetap bergantung pada IP exit yang bebas filter `p.l-conn.net`; v5.1 membantu mendeteksi lebih awal, memantau seluruh VM dari Host, dan pulih otomatis saat IP berganti.
+## Yang Baru di v5.2
+- **Dynamic SmartSNI Anti-xFi / Anti-CUJO Engine (Terobosan Utama!)**:
+  - Secara otomatis memverifikasi SPKI sertifikat live `proxyjs.brdtnet.com` & `proxyjs.bright-sdk.com` terhadap `sdk_cert_pins.json` BrightData melalui tunnel aktif.
+  - Saat sertifikat `proxyjs.brdtnet.com` tidak cocok dengan `sdk_cert_pins.json` sementara `proxyjs.bright-sdk.com` valid, SmartSNI otomatis menambahkan `127.0.0.1 proxyjs.brdtnet.com # EarnAppTunnel-SmartSNI` ke file `hosts` + membersihkan cache DNS `conf.json` sehingga strategi `01_direct` pada `net_updater32.exe` langsung terhubung ke **`proxyjs.bright-sdk.com`** — **menembus blokir Comcast xFi (`safebrowse.io`) & Charter Spectrum Security Shield (`cujo.io`) secara 100% legal, zero-leak, dan otomatis kembali `STANDBY` bila suatu saat BrightData memperbarui pin SPKI-nya!**
+- **Multi-Domain PeerJS Pre-Flight & Watchdog (`proxyjs.bright-sdk.com` + `p.l-conn.net`)**:
+  - Installer Pre-Flight, `-CheckOnly`, `proxy-change`, `earnapp-status`, dan supervisor kini menguji **kedua** domain PeerJS serta mengenali `safebrowse.io`. IP Comcast xFi / Charter Spectrum yang lolos `proxyjs.bright-sdk.com` langsung lulus sebagai **`OK via SmartSNI`** — tidak perlu membuang proxy harian yang masih bisa earning!
+- **Stale `*.jscid` Hygiene & Deteksi IP Lama**:
+  - File `*.jscid` lama (tanpa menyentuh `lum_sdk_install_id` / UUID) otomatis dibersihkan saat ganti proxy (`proxy-change`), rotasi IP upstream, reload, Force Self-Heal, dan instalasi ulang.
+  - `earnapp-status`, `ea-console`, dan GuestInfo telemetry memverifikasi kesesuaian prefix IP pada `JSCID` (aman untuk multi-exit saat `TCP_EST > 0`) agar status tidak pernah false-positive `ONLINE` untuk IP lama.
+- **Anti-Flicker Earnings Telemetry & Multi-IP Proxy Failover**:
+  - `Publish-GuestInfoTelemetry` dan `ea-console` mempertahankan angka `earned`/`bw_mb`/`rate` terakhir untuk UUID yang sama bila `get_bw_stats` timeout sesaat (tidak lagi berkedip jadi `-` di `VM-MONITOR.bat`).
+  - `Resolve-ProxyIPs` mendukung multi-IP DNS failover untuk host proxy SOCKS5.
+  - Instalasi `luminati_net_updater_win_earnapp_com` di Step 8 dipicu lebih cepat begitu `net_updater32.exe` + `lum_sdk.dll` siap.
+- **Host Tools Lengkap (`VM-MONITOR.bat` + `DIET-VMX.bat`)**:
+  - `vm-monitor.ps1` v5.2 menampilkan indikator **`OK*`** untuk VM yang aktif via SmartSNI, warna `AGE` otomatis (`Yellow` >= 15m, `DarkYellow` >= 1h), dan kolom `SmartSni` di CSV export.
+  - `diet-vmx.ps1` / `DIET-VMX.bat` v5.2 mengoptimalkan file `.vmx` VM yang sedang mati (`mainMem.useNamedFile=FALSE`, GPU 3D/VRAM/Audio/USB 2.0 OFF, backup otomatis, 100% aman untuk network/disk/UUID/VMware Tools) untuk memangkas beban disk & RAM Host VMware.
+- **Cleanup Sempurna**: `EMERGENCY-STOP.bat` dan `proxy-killswitch-disable` otomatis melepas entry `# EarnAppTunnel-SmartSNI` dari `hosts` & membersihkan seluruh file state sementara.
 
 ---
 
-## Alur Otomatis Installer (v5.1)
+## Alur Otomatis Installer (v5.2)
 1. Memuat/meminta proxy SOCKS5 (`host:port`, `host:port:user:pass`, atau `socks5://user:pass@host:port`) dan opsional cookie EarnApp.
-2. Membersihkan service lama, mengambil IP direct asli, mendeteksi sesi RDP admin (otomatis di-whitelist), dan menjalankan Pre-Flight Check proxy (IP type, `is_ip_blocked`, & PeerJS SNI `p.l-conn.net`).
-3. Mengunduh `nssm`, `tun2socks`, `wintun`, dan installer resmi `earnapp-setup-<VER>.exe` **sebelum** kill-switch diaktifkan (memverifikasi PE header sesuai 32-bit/64-bit).
-4. Mengaktifkan Windows Firewall **Fail-Closed Kill-Switch (IPv4 + IPv6)** & menyalakan `EarnAppTunnel`, lalu memverifikasi **`Egress IP != Direct IP`**.
-5. Menginstall & menjalankan **EarnApp Windows resmi** (`earnapp.exe` + service `luminati_net_updater_win_earnapp_com`) **di dalam tunnel SOCKS5**, lalu membaca UUID **`sdk-win-<32hex>` asli**.
+2. Membersihkan service lama, mengambil IP direct asli, mendeteksi sesi RDP admin (otomatis di-whitelist), dan menjalankan Pre-Flight Check Multi-Domain (IP type, `is_ip_blocked`, `proxyjs.bright-sdk.com`, & `p.l-conn.net`).
+3. Mengunduh `nssm`, `tun2socks`, `wintun`, dan installer resmi `earnapp-setup-<VER>.exe` **sebelum** kill-switch diaktifkan (validasi PE header 32-bit/64-bit).
+4. Mengaktifkan Windows Firewall **Fail-Closed Kill-Switch (IPv4 + IPv6)** & menyalakan `EarnAppTunnel`, lalu memverifikasi **`Egress IP != Direct IP`** serta mengaktifkan **SmartSNI Engine** sebelum `net_updater32.exe` berjalan.
+5. Menginstall & menjalankan **EarnApp Windows resmi** (`earnapp.exe` + service `luminati_net_updater_win_earnapp_com`) **di dalam tunnel SOCKS5**, memverifikasi `UUID sdk-win-...` + `JSCID` segar.
 6. Jika cookie diberikan, langsung memanggil `rotate_xsrf` + `POST /dashboard/api/link_device` (+ opsional `PUT /edit_device/<uuid>`) **100% melalui tunnel proxy**.
 
 ---
@@ -58,19 +61,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager
 ### Di dalam VM (CMD / PowerShell — Run as Administrator)
 | Perintah | Fungsi |
 |---|---|
-| `ea-console` | Dashboard Pro Console TUI v5.1 (box 78-kolom, refresh paralel, status badge, ISP, earning + rate, self-heal, & optimasi VM). |
-| `proxy-change` | Ganti proxy SOCKS5 kapan saja (live reload + tes Anti-CUJO/Hosting/Blocked + restart service EarnApp, kill-switch tetap fail-closed). |
-| `earnapp-status` | Status detail `EarnAppTunnel`, `luminati_net_updater_win_earnapp_com`, `TCP_EST`, `JSCID`, BrightData Events, DNS, Egress IP/ISP, Link, & Earning + Rate. |
+| `ea-console` | Dashboard Pro Console TUI v5.2 (box 78-kolom, SmartSNI badge, refresh paralel, ISP, earning + rate, Force Self-Heal, & optimasi VM). |
+| `proxy-change` | Ganti proxy SOCKS5 kapan saja (live reload + auto-clean stale JSCID + tes Multi-Domain SmartSNI/Hosting/Blocked, kill-switch tetap fail-closed). |
+| `earnapp-status` | Status detail `EarnAppTunnel`, `luminati_net_updater_win_earnapp_com`, `SmartSNI`, `TCP_EST`, `JSCID` (deteksi stale), BrightData Events, DNS, Egress IP/ISP, Link, & Earning + Rate. |
 | `earnapp-link` | Auto-link device `sdk-win-...` ke akun EarnApp lewat proxy aktif memakai Full Cookie Header / JSON Cookie-Editor (opsional `-DeviceName "VM-01"`). |
-| `earnapp-new-node` | Reset `*jscid*` & buat UUID `sdk-win-...` baru lewat proxy aktif (opsional `-Token "..." -DeviceName "VM-01"`). |
+| `earnapp-new-node` | Reset UUID/JSCID & buat UUID `sdk-win-...` baru lewat proxy aktif (opsional `-Token "..." -DeviceName "VM-01"`). |
 | `gui-off` / `gui-on` | Ganti shell Windows VM antara **Mode Non-GUI (`cmd.exe /k ea-console`)** hemat RAM dan **Desktop GUI (`explorer.exe`)**. |
-| `proxy-killswitch-disable` | Darurat: matikan EarnApp (set startup `Manual`) & nonaktifkan kill-switch (konfirmasi `YES`) agar internet direct aktif kembali. |
-| `EMERGENCY-STOP.bat` | Klik kanan -> Run as Administrator untuk menghentikan seluruh tunnel & EarnApp, menghapus kill-switch/TUN routes, dan memulihkan DNS. |
+| `proxy-killswitch-disable` | Darurat: matikan EarnApp (set startup `Manual`), bersihkan SmartSNI hosts, & nonaktifkan kill-switch (konfirmasi `YES`). |
+| `EMERGENCY-STOP.bat` | Klik kanan -> Run as Administrator untuk menghentikan seluruh tunnel & EarnApp, menghapus kill-switch/TUN routes/SmartSNI hosts, dan memulihkan DNS. |
 
 ### Di PC Host VMware (Windows Host)
 | File / Perintah | Fungsi |
 |---|---|
-| `VM-MONITOR.bat` / `vm-monitor.ps1` | Dashboard Multi-VM Fleet Monitor live (baca `guestinfo.earnapp` semua VM lewat `vmrun.exe`, total earning semua VM, export CSV). |
+| `VM-MONITOR.bat` / `vm-monitor.ps1` | Dashboard Multi-VM Fleet Monitor v5.2 live (baca `guestinfo.earnapp` semua VM lewat `vmrun.exe`, indikator SmartSNI `OK*`, total earning semua VM, export CSV). |
+| `DIET-VMX.bat` / `diet-vmx.ps1` | Optimizer `.vmx` aman v5.2 (matikan `.vmem` disk thrashing, GPU 3D, Audio, USB 2.0; otomatis skip VM running/suspended + auto-backup). |
 
 ---
 

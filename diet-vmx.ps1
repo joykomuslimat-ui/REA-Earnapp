@@ -1,0 +1,216 @@
+# REA-EarnApp VMware VMX Safe Diet Optimizer (v5.2)
+# Mengoptimalkan file .vmx agar VM jauh lebih ringan di HDD/RAM Host
+# TANPA mengubah jaringan (ethernet), disk (nvme/scsi), UUID/MAC, RAM/CPU,
+# mouse/keyboard (usb_xhci tetap aman), atau VMware Tools / Clipboard / GuestInfo.
+#
+# Keamanan otomatis:
+# - Otomatis SKIP VM yang sedang RUNNING (terdaftar di vmrun list atau ada file *.vmem aktif)
+# - Otomatis SKIP VM yang sedang SUSPENDED (ada file *.vmss)
+# - Selalu membuat backup <vmname>.vmx.bak-<timestamp> sebelum mengubah file .vmx
+param(
+    [string]$VmRoot = "E:\Virtual Machine",
+    [string]$SingleVmx = "",
+    [switch]$DryRun,
+    [switch]$RestoreLatest
+)
+
+$ErrorActionPreference = "Stop"
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+function Find-VmrunExe {
+    $cands = @(
+        "C:\Program Files (x86)\VMware\VMware Workstation\vmrun.exe",
+        "C:\Program Files\VMware\VMware Workstation\vmrun.exe",
+        "C:\Program Files (x86)\VMware\VMware VIX\vmrun.exe",
+        "C:\Program Files\VMware\VMware VIX\vmrun.exe"
+    )
+    foreach ($rk in @(
+        "HKLM:\SOFTWARE\WOW6432Node\VMware, Inc.\VMware Workstation",
+        "HKLM:\SOFTWARE\VMware, Inc.\VMware Workstation",
+        "HKLM:\SOFTWARE\WOW6432Node\VMware, Inc.\VMware Player",
+        "HKLM:\SOFTWARE\VMware, Inc.\VMware Player"
+    )) {
+        try {
+            $ip = (Get-ItemProperty -Path $rk -Name "InstallPath" -EA SilentlyContinue).InstallPath
+            if ($ip) { $cands += (Join-Path $ip "vmrun.exe") }
+        } catch {}
+    }
+    foreach ($p in $cands) {
+        if ($p -and (Test-Path $p)) { return $p }
+    }
+    $cmd = Get-Command "vmrun.exe" -EA SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    return ""
+}
+
+function Get-RunningVmxSet([string]$vmrunExe) {
+    $set = @{}
+    if (-not $vmrunExe) { return $set }
+    $out = & $vmrunExe list 2>$null
+    foreach ($ln in @($out)) {
+        if ($ln -and $ln -notmatch '^Total running VMs:' -and $ln -match '\.vmx\s*$') {
+            $norm = [System.IO.Path]::GetFullPath($ln.Trim()).ToLowerInvariant()
+            $set[$norm] = $true
+        }
+    }
+    return $set
+}
+
+function Set-VmxKey([System.Collections.Generic.List[string]]$lines, [string]$key, [string]$val) {
+    $pat = '^\s*' + [regex]::Escape($key) + '\s*=\s*"(.*)"\s*$'
+    $foundIdx = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -match $pat) {
+            if ($Matches[1] -eq $val) { return $false }
+            $lines[$i] = "$key = `"$val`""
+            $foundIdx = $i
+            break
+        }
+    }
+    if ($foundIdx -lt 0) {
+        $lines.Add("$key = `"$val`"")
+    }
+    return $true
+}
+
+# Daftar setting diet 100% aman (network, disk, UUID, MAC, memsize, CPU, xHCI HID, VMware Tools TIDAK disentuh)
+$SAFE_DIET_SETTINGS = [ordered]@{
+    "mainMem.useNamedFile"      = "FALSE"
+    "MemTrimRate"               = "0"
+    "sched.mem.pshare.enable"   = "FALSE"
+    "MemAllowAutoScaleDown"     = "FALSE"
+    "mks.enable3d"              = "FALSE"
+    "svga.vramSize"             = "16777216"
+    "svga.graphicsMemoryKB"     = "16384"
+    "sound.present"             = "FALSE"
+    "usb.present"               = "FALSE"
+    "ehci.present"              = "FALSE"
+    "touchscreen.vusb.present"  = "FALSE"
+    "floppy0.present"           = "FALSE"
+}
+
+Write-Host "======================================================================" -ForegroundColor Cyan
+Write-Host "  REA-EARNAPP VMX SAFE DIET OPTIMIZER (v5.2)" -ForegroundColor Cyan
+Write-Host "  Hemat Disk HDD (.vmem OFF) + GPU 3D/VRAM/Audio OFF | Network & Tools Aman" -ForegroundColor DarkGray
+Write-Host "======================================================================" -ForegroundColor Cyan
+if ($DryRun) { Write-Host "[MODE] DRY-RUN (simulasi saja, tidak mengubah file apa pun)" -ForegroundColor Yellow }
+if ($RestoreLatest) { Write-Host "[MODE] RESTORE BACKUP TERBARU" -ForegroundColor Yellow }
+Write-Host ""
+
+$vmrunExe = Find-VmrunExe
+$runSet   = Get-RunningVmxSet $vmrunExe
+
+$vmxFiles = @()
+if ($SingleVmx) {
+    if (-not (Test-Path $SingleVmx)) {
+        Write-Host "[ERROR] File .vmx tidak ditemukan: $SingleVmx" -ForegroundColor Red
+        exit 1
+    }
+    $vmxFiles = @(Get-Item $SingleVmx)
+} else {
+    if (-not (Test-Path $VmRoot)) {
+        Write-Host "[ERROR] Folder VM tidak ditemukan: $VmRoot" -ForegroundColor Red
+        exit 1
+    }
+    $vmxFiles = @(Get-ChildItem -Path $VmRoot -Recurse -File -Filter "*.vmx" -EA SilentlyContinue | Sort-Object FullName)
+}
+
+if ($vmxFiles.Count -eq 0) {
+    Write-Host "[!] Tidak ditemukan file .vmx di: $VmRoot" -ForegroundColor Yellow
+    exit 0
+}
+
+$cntApplied = 0
+$cntAlready = 0
+$cntSkipped = 0
+$cntRestored = 0
+
+foreach ($f in $vmxFiles) {
+    $full = [System.IO.Path]::GetFullPath($f.FullName)
+    $dir  = $f.DirectoryName
+    $name = $f.BaseName
+
+    $isRunning = $runSet.ContainsKey($full.ToLowerInvariant()) -or (@(Get-ChildItem -Path $dir -File -Filter "*.vmem" -EA SilentlyContinue).Count -gt 0)
+    $isSusp    = @(Get-ChildItem -Path $dir -File -Filter "*.vmss" -EA SilentlyContinue).Count -gt 0
+
+    if ($isRunning) {
+        Write-Host ("  [SKIP - RUNNING  ] {0,-18} -> VM sedang menyala! Matikan dulu (Shut Down Guest) lalu jalankan lagi." -f $name) -ForegroundColor Yellow
+        $cntSkipped++
+        continue
+    }
+    if ($isSusp) {
+        Write-Host ("  [SKIP - SUSPENDED] {0,-18} -> VM sedang Suspended (.vmss)! Resume lalu Shut Down Guest dulu." -f $name) -ForegroundColor Yellow
+        $cntSkipped++
+        continue
+    }
+
+    if ($RestoreLatest) {
+        $bak = Get-ChildItem -Path $dir -File -Filter "$($f.Name).bak-*" -EA SilentlyContinue |
+               Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if (-not $bak) {
+            Write-Host ("  [NO BACKUP       ] {0,-18} -> Tidak ada file backup .bak-*" -f $name) -ForegroundColor DarkGray
+            continue
+        }
+        if ($DryRun) {
+            Write-Host ("  [DRY-RESTORE     ] {0,-18} -> Akan dipulihkan dari $($bak.Name)" -f $name) -ForegroundColor Cyan
+        } else {
+            Copy-Item -Path $bak.FullName -Destination $full -Force
+            Write-Host ("  [RESTORED        ] {0,-18} -> Dipulihkan dari $($bak.Name)" -f $name) -ForegroundColor Green
+        }
+        $cntRestored++
+        continue
+    }
+
+    $rawLines = Get-Content -Path $full -Encoding UTF8
+    $list = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($ln in @($rawLines)) { $list.Add([string]$ln) }
+
+    $changedKeys = @()
+    foreach ($k in $SAFE_DIET_SETTINGS.Keys) {
+        if (Set-VmxKey $list $k $SAFE_DIET_SETTINGS[$k]) {
+            $changedKeys += "$k=$($SAFE_DIET_SETTINGS[$k])"
+        }
+    }
+
+    # Jika ada ISO CD-ROM terpasang di sata0:1, set startConnected = FALSE agar tidak baca ISO di HDD tiap boot
+    $hasCdIso = ($rawLines -join "`n") -match '(?m)^\s*sata0:1\.deviceType\s*=\s*"cdrom-image"\s*$'
+    if ($hasCdIso) {
+        if (Set-VmxKey $list "sata0:1.startConnected" "FALSE") {
+            $changedKeys += "sata0:1.startConnected=FALSE"
+        }
+    }
+
+    if ($changedKeys.Count -eq 0) {
+        Write-Host ("  [SUDAH OPTIMAL   ] {0,-18} -> Semua setting diet aman sudah terpasang." -f $name) -ForegroundColor Green
+        $cntAlready++
+        continue
+    }
+
+    if ($DryRun) {
+        Write-Host ("  [DRY-RUN         ] {0,-18} -> {1} setting akan diubah: {2}" -f $name, $changedKeys.Count, ($changedKeys -join ", ")) -ForegroundColor Cyan
+        $cntApplied++
+    } else {
+        $ts = Get-Date -Format "yyyyMMdd-HHmmss"
+        $bakPath = "$full.bak-$ts"
+        Copy-Item -Path $full -Destination $bakPath -Force
+        [System.IO.File]::WriteAllLines($full, $list.ToArray(), $utf8NoBom)
+        Write-Host ("  [DIET OK         ] {0,-18} -> {1} setting dioptimalkan (backup: {2})" -f $name, $changedKeys.Count, [System.IO.Path]::GetFileName($bakPath)) -ForegroundColor Green
+        Write-Host ("                     Perubahan: {0}" -f ($changedKeys -join ", ")) -ForegroundColor DarkGray
+        $cntApplied++
+    }
+}
+
+Write-Host ""
+Write-Host "----------------------------------------------------------------------" -ForegroundColor DarkCyan
+if ($RestoreLatest) {
+    Write-Host "  Ringkasan: Dipulihkan=$cntRestored | Dilewati(Running/Suspended)=$cntSkipped" -ForegroundColor Cyan
+} else {
+    Write-Host "  Ringkasan: Dioptimalkan=$cntApplied | Sudah Optimal=$cntAlready | Dilewati(Running/Suspended)=$cntSkipped" -ForegroundColor Cyan
+    if ($cntSkipped -gt 0) {
+        Write-Host "  Tip: VM yang sedang jalan/suspended dilewati demi keamanan. Matikan (Shut Down), lalu klik ganda DIET-VMX.bat lagi." -ForegroundColor Yellow
+    }
+    if ($cntApplied -gt 0 -and -not $DryRun) {
+        Write-Host "  Catatan: Jika tab VM tersebut sedang terbuka di VMware Workstation, tutup tabnya atau restart VMware Workstation agar setting baru terbaca penuh." -ForegroundColor DarkGray
+    }
+}
+Write-Host "======================================================================" -ForegroundColor Cyan

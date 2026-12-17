@@ -1,11 +1,12 @@
 #Requires -RunAsAdministrator
 # ==============================================================================
-#  EarnApp Windows Full SOCKS5 Tunnel + Official Windows Bandwidth Engine (v5.1)
+#  EarnApp Windows Full SOCKS5 Tunnel + Official Windows Bandwidth Engine (v5.2)
 #  - Universal 32-bit (x86) & 64-bit (x64) OS support with PE header verification
 #  - Full SOCKS5 TUN tunnel (tun2socks + WinTun)
 #  - Fail-closed Windows Firewall Kill-Switch (IPv4 + IPv6, RDP/LAN safe)
-#  - Pre-Flight Check: PeerJS SNI, 2026 CUJO AI / Router Shield, Hosting/DC, & EarnApp IP Block
-#  - Smart Self-Heal Supervisor: Upstream IP Rotation, JSCID Watchdog, & Block-Recovery
+#  - Dynamic SmartSNI Anti-xFi/Anti-CUJO Engine (auto-bypasses Comcast safebrowse & Charter CUJO)
+#  - Pre-Flight Check: Multi-Domain PeerJS, Hosting/DC, & EarnApp IP Block
+#  - Smart Self-Heal Supervisor: Upstream IP Rotation, Stale-JSCID Clean, & Block-Recovery
 #  - Official Windows EarnApp (earnapp.exe + luminati_net_updater_win_earnapp_com -> sdk-win-...)
 #  - Built-in Pro Console TUI (ea-console) + Zero-Cookie Live Earnings + VMware GuestInfo
 # ==============================================================================
@@ -40,8 +41,8 @@ $WT_ARCH   = if ($IS_OS_64) { "amd64" } else { "x86" }
 
 try { if (-not $CheckOnly -and $Host.UI -and $Host.UI.RawUI) { Clear-Host } } catch {}
 HR
-Write-Host "  EARNAPP WINDOWS + FULL SOCKS5 PROXY INSTALLER (v5.1)" -ForegroundColor Cyan
-Write-Host "  Universal x86/x64 | Anti-CUJO Pre-Flight | Smart Self-Heal" -ForegroundColor DarkGray
+Write-Host "  EARNAPP WINDOWS + FULL SOCKS5 PROXY INSTALLER (v5.2)" -ForegroundColor Cyan
+Write-Host "  Universal x86/x64 | SmartSNI Anti-xFi/CUJO | Smart Self-Heal" -ForegroundColor DarkGray
 HR
 Write-Host ""
 
@@ -131,6 +132,9 @@ function Test-EarnAppProxyHealth([string]$pHost, [string]$pPort, [string]$pUser,
         IsHosting       = $false
         EarnAppBlocked  = $false
         PeerJsOk        = $false
+        BrightSdkOk     = $false
+        LConnOk         = $false
+        SmartSniBypass  = $false
         PeerCurlCode    = -1
         CtrlBrightSdkOk = $false
         BlockRedirect   = ""
@@ -229,32 +233,59 @@ function Test-EarnAppProxyHealth([string]$pHost, [string]$pPort, [string]$pUser,
         } catch {}
     }
 
-    # Test PeerJS IP+SNI lintas 3 IP BrightData (Global Accelerator + direct) dengan timeout longgar untuk residential
-    $peerIps = @("3.33.193.183", "15.197.193.114", "3.93.139.27")
-    $lastPeerIp = "3.33.193.183"
-    $tlsResetHits = 0
+    # Multi-Domain PeerJS Probe (v5.2 SmartSNI):
+    # 1. Uji proxyjs.bright-sdk.com terlebih dulu (jalur SmartSNI 01_direct, lolos Comcast xFi & Charter CUJO!)
+    $peerIps = @("15.197.193.114", "3.33.193.183", "3.93.139.27")
+    $goodIp  = "15.197.193.114"
+    $bsRst   = 0
     foreach ($pip in $peerIps) {
-        $lastPeerIp = $pip
-        "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 8`nmax-time = 14" | & $cExe -4 -fsI --resolve "p.l-conn.net:443:$pip" -K - "https://p.l-conn.net" 2>$null | Out-Null
-        $res.PeerCurlCode = $LASTEXITCODE
-        if ($res.PeerCurlCode -eq 0) {
-            $res.PeerJsOk = $true
-            return $res
+        $goodIp = $pip
+        "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 8`nmax-time = 14" | & $cExe -4 -fsI --resolve "proxyjs.bright-sdk.com:443:$pip" -K - "https://proxyjs.bright-sdk.com" 2>$null | Out-Null
+        $rcBs = $LASTEXITCODE
+        $res.PeerCurlCode = $rcBs
+        if ($rcBs -eq 0) {
+            $res.BrightSdkOk     = $true
+            $res.CtrlBrightSdkOk = $true
+            break
         }
-        if ($res.PeerCurlCode -eq 35) {
-            $tlsResetHits++
-            if ($tlsResetHits -ge 2) { break }
+        if ($rcBs -eq 35) {
+            $bsRst++
+            if ($bsRst -ge 2) { break }
         }
     }
 
-    "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 6`nmax-time = 10" | & $cExe -4 -fsI --resolve "proxyjs.bright-sdk.com:443:$lastPeerIp" -K - "https://proxyjs.bright-sdk.com" 2>$null | Out-Null
-    if ($LASTEXITCODE -eq 0) { $res.CtrlBrightSdkOk = $true }
+    # 2. Uji p.l-conn.net (jalur 02_ip). Jika bright-sdk sudah OK, cukup cek 1 IP untuk deteksi shield xFi/CUJO
+    $lcIps = if ($res.BrightSdkOk) { @($goodIp) } else { $peerIps }
+    $lcTo  = if ($res.BrightSdkOk) { "connect-timeout = 5`nmax-time = 9" } else { "connect-timeout = 8`nmax-time = 14" }
+    $lcRst = 0
+    foreach ($pip in $lcIps) {
+        "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`n$lcTo" | & $cExe -4 -fsI --resolve "p.l-conn.net:443:$pip" -K - "https://p.l-conn.net" 2>$null | Out-Null
+        $rcLc = $LASTEXITCODE
+        if (-not $res.BrightSdkOk) { $res.PeerCurlCode = $rcLc }
+        if ($rcLc -eq 0) {
+            $res.LConnOk = $true
+            break
+        }
+        if ($rcLc -eq 35) {
+            $lcRst++
+            if ($lcRst -ge 2) { break }
+        }
+    }
 
-    $httpOut = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 6`nmax-time = 10" | & $cExe -4 -si -H "Host: p.l-conn.net" -K - "http://1.1.1.1" 2>$null | Out-String)
-    if ($httpOut -match '(?im)^Location:\s*(https?://\S+)') {
-        $loc = $Matches[1].Trim()
-        if ($loc -match 'cujo\.io|charter|spectrum|xfinity|comcast|cox\.|telus|rogers|shaw\.ca|videotron|sky\.com|vodafone|bt\.com|ee\.co\.uk|t-mobile|f-secure|plume|bitdefender|mcafee|netgear|armor|opendns|umbrella|cleanbrowsing|adguard|nextdns|fortiguard|block\.|warn\.html|blocked') {
-            $res.BlockRedirect = $loc
+    if ($res.BrightSdkOk -or $res.LConnOk) {
+        $res.PeerJsOk = $true
+        if ($res.BrightSdkOk -and (-not $res.LConnOk)) {
+            $res.SmartSniBypass = $true
+        }
+    }
+
+    if (-not $res.LConnOk) {
+        $httpOut = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 5`nmax-time = 8" | & $cExe -4 -si -H "Host: p.l-conn.net" -K - "http://1.1.1.1" 2>$null | Out-String)
+        if ($httpOut -match '(?im)^Location:\s*(https?://\S+)') {
+            $loc = $Matches[1].Trim()
+            if ($loc -match 'safebrowse\.io|cujo\.io|charter|spectrum|xfinity|comcast|cox\.|telus|rogers|shaw\.ca|videotron|sky\.com|vodafone|bt\.com|ee\.co\.uk|t-mobile|f-secure|plume|bitdefender|mcafee|netgear|armor|opendns|umbrella|cleanbrowsing|adguard|nextdns|fortiguard|block\.|warn\.html|blocked') {
+                $res.BlockRedirect = $loc
+            }
         }
     }
     return $res
@@ -336,12 +367,17 @@ if ($CheckOnly) {
     OK "Egress IP       : $($chk.EgressIp) [$($chk.Country)] | $($chk.OrgName)$(if ($chk.Asn) { " (AS$($chk.Asn))" })"
     Write-Host "    Tipe Jaringan   : $netKind" -ForegroundColor $(if ($chk.IsHosting) { "Red" } elseif ($chk.IsMobile) { "Yellow" } else { "Green" })
     Write-Host "    EarnApp IP Check: $(if ($chk.EarnAppBlocked) { 'DIBLOKIR EARNAPP (is_ip_blocked=true)' } else { 'CLEAN (is_ip_blocked=false)' })" -ForegroundColor $(if ($chk.EarnAppBlocked) { "Red" } else { "Green" })
-    if ($chk.PeerJsOk) {
-        OK "PeerJS SNI Test : OK (p.l-conn.net:443 lancar -- bebas CUJO AI!)"
+    if ($chk.BrightSdkOk -and $chk.LConnOk) {
+        OK "PeerJS SNI Test : OK (proxyjs.bright-sdk.com & p.l-conn.net lancar -- bebas xFi/CUJO!)"
+    } elseif ($chk.SmartSniBypass) {
+        OK "PeerJS SNI Test : OK via SmartSNI! (proxyjs.bright-sdk.com lancar; blokir xFi/CUJO pada p.l-conn.net otomatis di-bypass!)"
+        if ($chk.BlockRedirect) { Write-Host "    Info Shield     : $($chk.BlockRedirect) (aman terlewati via SmartSNI)" -ForegroundColor DarkGray }
+    } elseif ($chk.PeerJsOk) {
+        OK "PeerJS SNI Test : OK (p.l-conn.net:443 lancar)"
     } elseif ($chk.BlockRedirect) {
-        WARN "PeerJS SNI Test : DIBLOKIR ROUTER EXIT ($($chk.BlockRedirect))"
+        WARN "PeerJS SNI Test : DIBLOKIR TOTAL ROUTER EXIT ($($chk.BlockRedirect))"
     } else {
-        WARN "PeerJS SNI Test : GAGAL / DIRESET (curl exit $($chk.PeerCurlCode))"
+        WARN "PeerJS SNI Test : GAGAL / DIRESET di semua domain PeerJS (curl exit $($chk.PeerCurlCode))"
     }
     $allGood = ($chk.ProxyAlive -and $chk.PeerJsOk -and (-not $chk.EarnAppBlocked) -and (-not $chk.IsHosting))
     exit $(if ($allGood) { 0 } else { 2 })
@@ -497,29 +533,28 @@ while ($true) {
         }
 
         if ($pf.PeerJsOk) {
-            OK "PeerJS SNI Test : OK (p.l-conn.net:443 lancar -- bebas CUJO AI / filter router!)"
+            if ($pf.SmartSniBypass) {
+                OK "PeerJS SNI Test : OK via SmartSNI! (proxyjs.bright-sdk.com:443 LANCAR -- otomatis bypass xFi/CUJO!)"
+                if ($pf.BlockRedirect) {
+                    Write-Host "    Info Shield     : p.l-conn.net kena $($pf.BlockRedirect), aman dilewati via SmartSNI!" -ForegroundColor DarkGray
+                }
+            } else {
+                OK "PeerJS SNI Test : OK (proxyjs.bright-sdk.com & p.l-conn.net lancar -- bebas xFi/CUJO!)"
+            }
             if (-not $hasRisk) { break }
         } else {
-            $isConfirmedBlock = $false
             if ($pf.BlockRedirect) {
-                $hasRisk = $true; $isConfirmedBlock = $true
-                WARN "PeerJS SNI Test : DIBLOKIR ROUTER EXIT ($($pf.BlockRedirect))"
-                WARN "Penyebab : Router rumah di IP ini (bukan seluruh ISP $($pf.OrgName)) mengaktifkan Security Shield / CUJO AI yang memblokir domain *.l-conn.net! IP lain di ISP yang sama tetap bisa lolos bila Security Shield-nya mati."
-                if ($pf.CtrlBrightSdkOk) {
-                    WARN "Bukti    : Server BrightData yg sama SUKSES untuk proxyjs.bright-sdk.com, tapi di-reset + redirect Security Shield untuk p.l-conn.net."
-                }
-            } elseif ($pf.PeerCurlCode -eq 35 -and $pf.CtrlBrightSdkOk) {
-                $hasRisk = $true; $isConfirmedBlock = $true
-                WARN "PeerJS SNI Test : DIBLOKIR FILTER SNI (p.l-conn.net:443 direset TLS / curl 35, sedangkan proxyjs.bright-sdk.com:443 di IP yg sama OK!)."
-                WARN "Penyebab : Router/gateway IP keluar ($($pf.OrgName)) memfilter SNI *.l-conn.net -- ganti ke session/IP keluar lain (ISP sama tetap bisa lolos bila filter mati)."
+                $hasRisk = $true
+                WARN "PeerJS SNI Test : DIBLOKIR TOTAL ROUTER EXIT ($($pf.BlockRedirect))"
+                WARN "Penyebab : Kedua domain PeerJS (proxyjs.bright-sdk.com & p.l-conn.net) diblokir router di IP ini ($($pf.OrgName))."
             } elseif ($pf.PeerCurlCode -eq 35) {
-                $hasRisk = $true; $isConfirmedBlock = $true
-                WARN "PeerJS SNI Test : DIBLOKIR / RESET TLS (p.l-conn.net:443 curl exit 35)."
+                $hasRisk = $true
+                WARN "PeerJS SNI Test : DIBLOKIR / RESET TLS di semua domain PeerJS (curl exit 35)."
             } elseif ($pf.PeerCurlCode -eq 28) {
-                WARN "PeerJS SNI Test : Timeout sementara di 3 server PeerJS (curl exit 28 -- proxy agak lambat, BUKAN blokir CUJO AI)."
+                WARN "PeerJS SNI Test : Timeout sementara di server PeerJS (curl exit 28 -- proxy agak lambat, BUKAN blokir CUJO AI)."
             } else {
                 $hasRisk = $true
-                WARN "PeerJS SNI Test : Gagal menghubungi p.l-conn.net via proxy (curl exit $($pf.PeerCurlCode))."
+                WARN "PeerJS SNI Test : Gagal menghubungi PeerJS via proxy (curl exit $($pf.PeerCurlCode))."
             }
         }
 
@@ -720,7 +755,10 @@ $cfgLines = @(
 )
 if ($RDP_ADMIN_IP) { $cfgLines += "RDP_ADMIN_IP=$RDP_ADMIN_IP" }
 [System.IO.File]::WriteAllLines($CFG_FILE, $cfgLines, $utf8NoBom)
-Remove-Item "$BASE\target_ip.txt", "$BASE\proxy_down.txt", "$BASE\peer_alert.txt", "$BASE\ip_block_state.txt" -Force -EA SilentlyContinue
+Remove-Item "$BASE\target_ip.txt", "$BASE\proxy_down.txt", "$BASE\peer_alert.txt", "$BASE\ip_block_state.txt", "$BASE\egress_meta.json" -Force -EA SilentlyContinue
+if (Test-Path "C:\ProgramData\BrightData") {
+    Get-ChildItem -Path "C:\ProgramData\BrightData" -Recurse -File -Filter "*.jscid" -EA SilentlyContinue | Remove-Item -Force -EA SilentlyContinue
+}
 OK "Config tersimpan: $CFG_FILE"
 
 # ------------------------------------------------------------------------------
@@ -729,30 +767,34 @@ OK "Config tersimpan: $CFG_FILE"
 LOG "Menulis proxy-supervisor.ps1 & perintah CLI..."
 
 $supervisorScript = @'
-# EarnApp Proxy Supervisor for Windows
+# EarnApp Proxy Supervisor for Windows (v5.2)
 # Equivalent: start-proxy.sh (Linux gf1_decoded.sh)
-# Full SOCKS5 TUN tunnel + fail-closed Windows Firewall kill-switch + auto-reconnect.
+# Full SOCKS5 TUN tunnel + fail-closed Windows Firewall kill-switch + SmartSNI + auto-reconnect.
 
 $ErrorActionPreference = "Continue"
 
-$BASE_DIR        = "C:\ProgramData\EarnAppTunnel"
-$CONFIG_PATH     = "$BASE_DIR\proxy.conf"
-$RELOAD_FLAG     = "$BASE_DIR\.reload"
-$ALT_RELOAD_FLAG = "$BASE_DIR\reload.flag"
-$T2S_EXE         = "$BASE_DIR\bin\tun2socks.exe"
-$SDK_EXE         = "$BASE_DIR\distributed_compute_sdk.exe"
-$LOG_DIR         = "$BASE_DIR\logs"
-$SUPERVISOR_LOG  = "$LOG_DIR\supervisor.log"
-$T2S_STDOUT_LOG  = "$LOG_DIR\tun2socks.log"
-$T2S_STDERR_LOG  = "$LOG_DIR\tun2socks_err.log"
-$DNS_BACKUP_PATH = "$BASE_DIR\dns_backup.json"
-$TARGET_IP_FILE  = "$BASE_DIR\target_ip.txt"
-$DOWN_FLAG_FILE  = "$BASE_DIR\proxy_down.txt"
-$PEER_ALERT_FILE = "$BASE_DIR\peer_alert.txt"
+$BASE_DIR         = "C:\ProgramData\EarnAppTunnel"
+$CONFIG_PATH      = "$BASE_DIR\proxy.conf"
+$RELOAD_FLAG      = "$BASE_DIR\.reload"
+$ALT_RELOAD_FLAG  = "$BASE_DIR\reload.flag"
+$T2S_EXE          = "$BASE_DIR\bin\tun2socks.exe"
+$SDK_EXE          = "$BASE_DIR\distributed_compute_sdk.exe"
+$LOG_DIR          = "$BASE_DIR\logs"
+$SUPERVISOR_LOG   = "$LOG_DIR\supervisor.log"
+$T2S_STDOUT_LOG   = "$LOG_DIR\tun2socks.log"
+$T2S_STDERR_LOG   = "$LOG_DIR\tun2socks_err.log"
+$DNS_BACKUP_PATH  = "$BASE_DIR\dns_backup.json"
+$TARGET_IP_FILE   = "$BASE_DIR\target_ip.txt"
+$DOWN_FLAG_FILE   = "$BASE_DIR\proxy_down.txt"
+$PEER_ALERT_FILE  = "$BASE_DIR\peer_alert.txt"
 $BLOCK_STATE_FILE = "$BASE_DIR\ip_block_state.txt"
 $LINK_CACHE_FILE  = "$BASE_DIR\last_linked.txt"
 $TELEMETRY_FILE   = "$BASE_DIR\telemetry.json"
 $EGRESS_META_FILE = "$BASE_DIR\egress_meta.json"
+$SMARTSNI_FILE    = "$BASE_DIR\smartsni_state.txt"
+$HOSTS_FILE       = "$env:SystemRoot\System32\drivers\etc\hosts"
+$SMARTSNI_TAG     = "# EarnAppTunnel-SmartSNI"
+$SHIELD_REGEX     = 'safebrowse\.io|cujo\.io|charter|spectrum|xfinity|comcast|cox\.|telus|rogers|shaw\.ca|videotron|sky\.com|vodafone|bt\.com|ee\.co\.uk|t-mobile|f-secure|plume|bitdefender|mcafee|netgear|armor|opendns|umbrella|cleanbrowsing|adguard|nextdns|fortiguard|block\.|warn\.html|blocked'
 
 $TUN_NAME        = "EarnAppTun0"
 $TUN_IP          = "198.18.0.1"
@@ -770,17 +812,18 @@ $CHECK_EPS       = @(
     "https://ifconfig.me"
 )
 
-$script:T2S_PROC        = $null
-$script:ROUTED_IPS      = @()
-$script:KS_SIG          = ""
-$script:PREV_PROXY_IP   = ""
-$script:NEEDS_EA        = $false
-$script:EP_IDX          = 0
-$script:DIRECT_IP_CACHE = ""
-$script:LAST_TEST_ERR   = ""
-$script:KS_ENABLED_LAST = $true
-$script:CLOCK_SYNCED    = $false
-$script:ZERO_TCP_COUNT  = 0
+$script:T2S_PROC         = $null
+$script:ROUTED_IPS       = @()
+$script:KS_SIG           = ""
+$script:PREV_PROXY_IP    = ""
+$script:NEEDS_EA         = $false
+$script:EP_IDX           = 0
+$script:DIRECT_IP_CACHE  = ""
+$script:LAST_TEST_ERR    = ""
+$script:KS_ENABLED_LAST  = $true
+$script:CLOCK_SYNCED     = $false
+$script:SMARTSNI_ACTIVE  = $false
+$script:SMARTSNI_LAST_AT = [DateTime]::MinValue
 
 if (-not (Test-Path $LOG_DIR)) {
     New-Item -ItemType Directory -Force -Path $LOG_DIR | Out-Null
@@ -804,6 +847,18 @@ function Trim-LogFile([string]$path, [int64]$maxBytes = 5242880) {
     } catch {}
 }
 
+function Get-InstalledEarnAppVersion {
+    foreach ($p in @("C:\Program Files (x86)\EarnApp\earnapp.exe", "C:\Program Files\EarnApp\earnapp.exe")) {
+        if (Test-Path $p) {
+            try {
+                $fv = (Get-Item $p -EA SilentlyContinue).VersionInfo.FileVersion
+                if ($fv -and $fv -match '(\d+\.\d+\.\d+)') { return $Matches[1] }
+            } catch {}
+        }
+    }
+    return "1.764.57"
+}
+
 function Load-Config {
     if (-not (Test-Path $CONFIG_PATH)) { return $null }
     $result = @{}
@@ -817,29 +872,6 @@ function Load-Config {
         }
     }
     return $result
-}
-
-function Save-ExpectedDirectIP([string]$ip) {
-    if ($ip -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { return }
-    $script:DIRECT_IP_CACHE = $ip
-    try {
-        if (-not (Test-Path $CONFIG_PATH)) { return }
-        $lines = @(Get-Content -Path $CONFIG_PATH -Encoding UTF8 -EA SilentlyContinue)
-        $updated = $false
-        $out = @()
-        foreach ($rawLine in $lines) {
-            $line = $rawLine.TrimStart([char]0xFEFF).TrimEnd("`r")
-            if ($line -match '^EXPECTED_DIRECT_IP=') {
-                $out += "EXPECTED_DIRECT_IP=$ip"
-                $updated = $true
-            } else {
-                $out += $line
-            }
-        }
-        if (-not $updated) { $out += "EXPECTED_DIRECT_IP=$ip" }
-        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-        [System.IO.File]::WriteAllLines($CONFIG_PATH, $out, $utf8NoBom)
-    } catch {}
 }
 
 function Encode-UriPart([string]$s) {
@@ -885,15 +917,16 @@ function Get-RdpAdminIP {
     return ""
 }
 
-function Resolve-ProxyIP([string]$hostname) {
-    if ($hostname -match '^\d{1,3}(\.\d{1,3}){3}$') { return $hostname }
+function Resolve-ProxyIPs([string]$hostname) {
+    if ($hostname -match '^\d{1,3}(\.\d{1,3}){3}$') { return ,@($hostname) }
     try {
-        $addr = [System.Net.Dns]::GetHostAddresses($hostname) |
+        $addrs = @([System.Net.Dns]::GetHostAddresses($hostname) |
             Where-Object { $_.AddressFamily -eq 'InterNetwork' } |
-            Select-Object -First 1
-        if ($addr) { return $addr.IPAddressToString }
+            ForEach-Object { $_.IPAddressToString } |
+            Select-Object -Unique)
+        if ($addrs.Count -gt 0) { return ,$addrs }
     } catch {}
-    return $null
+    return ,@()
 }
 
 function Add-BypassRoute([string]$ip, [string]$gw, [int]$ifIndex) {
@@ -1008,56 +1041,6 @@ function Restore-DNS {
     } catch {}
 }
 
-function Convert-IPToInt64([string]$ip) {
-    $b = [System.Net.IPAddress]::Parse($ip).GetAddressBytes()
-    [Array]::Reverse($b)
-    return [int64][BitConverter]::ToUInt32($b, 0)
-}
-
-function Convert-Int64ToIP([int64]$val) {
-    $b = [BitConverter]::GetBytes([uint32]$val)
-    [Array]::Reverse($b)
-    return ([System.Net.IPAddress]::new($b)).ToString()
-}
-
-function Get-ExcludedIPv4Ranges([string[]]$excludeCidrs) {
-    # Convert excluded IPs/CIDRs into sorted complement IPv4 ranges across 0.0.0.0 - 255.255.255.255
-    $intervals = @()
-    foreach ($entry in $excludeCidrs) {
-        if (-not $entry) { continue }
-        $parts = $entry -split '/'
-        $ipPart = $parts[0]
-        if ($ipPart -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { continue }
-        $prefix = if ($parts.Count -ge 2) { [int]$parts[1] } else { 32 }
-        $ipNum  = Convert-IPToInt64 $ipPart
-        $mask   = if ($prefix -eq 0) { [int64]0 } else { ([int64]0xFFFFFFFF -shl (32 - $prefix)) -band 0xFFFFFFFF }
-        $start  = $ipNum -band $mask
-        $end    = $start + ((-bnot $mask) -band 0xFFFFFFFF)
-        $intervals += [PSCustomObject]@{ Start = $start; End = $end }
-    }
-    $sorted = @($intervals | Sort-Object Start, End)
-    $merged = @()
-    foreach ($iv in $sorted) {
-        if ($merged.Count -eq 0 -or $iv.Start -gt ($merged[-1].End + 1)) {
-            $merged += [PSCustomObject]@{ Start = $iv.Start; End = $iv.End }
-        } elseif ($iv.End -gt $merged[-1].End) {
-            $merged[-1].End = $iv.End
-        }
-    }
-    $ranges = @()
-    [int64]$cursor = 0
-    foreach ($iv in $merged) {
-        if ($iv.Start -gt $cursor) {
-            $ranges += "$(Convert-Int64ToIP $cursor)-$(Convert-Int64ToIP ($iv.Start - 1))"
-        }
-        if ($iv.End -ge $cursor) { $cursor = $iv.End + 1 }
-    }
-    if ($cursor -le 4294967295) {
-        $ranges += "$(Convert-Int64ToIP $cursor)-255.255.255.255"
-    }
-    return $ranges
-}
-
 function Apply-KillSwitch([string]$proxyIP, [string]$proxyPort, [bool]$enableKs, [string]$rdpAdminIp) {
     $script:KS_ENABLED_LAST = $enableKs
     if (-not $enableKs) {
@@ -1081,17 +1064,12 @@ function Apply-KillSwitch([string]$proxyIP, [string]$proxyPort, [bool]$enableKs,
     } catch {}
 
     # Hapus rule lama lalu bangun Allowlist ketat + DefaultOutboundAction = Block (100% Fail-Closed IPv4 + IPv6!)
-    # Keunggulan DefaultOutboundAction=Block dibanding complement range:
-    # - tun2socks.exe bisa di-allow khusus untuk SOCKS5 UDP ASSOCIATE relay (IP/port dinamis dari provider proxy)
-    #   sehingga BrightData net_updater32.exe (UDP/TCP) 100% ONLINE melalui tunnel tanpa pernah bocor!
-    # - SEMUA aplikasi lain di non-TUN (IPv4 & IPv6) diblokir total oleh kernel WFP!
     Remove-NetFirewallRule -Group $FW_GROUP -EA SilentlyContinue | Out-Null
 
     $nonTunLocalIPv4 = @("0.0.0.0-126.255.255.255", "128.0.0.0-198.17.255.255", "198.18.0.2-255.255.255.255")
     $lanCidrs = @("10.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "255.255.255.255/32")
 
     # 1. Defense-in-depth: Blokir eksplisit net_updater32.exe, earnapp.exe, dan legacy SDK pada SEMUA non-TUN & IPv6
-    #    (termasuk memblokir upaya IP_UNICAST_IF physical NIC bypass dan direct DNS 53)
     $lockedExes = @(
         @{ Tag = "SDK";  Path = $SDK_EXE },
         @{ Tag = "NU86"; Path = "C:\Program Files (x86)\EarnApp\net_updater32.exe" },
@@ -1132,8 +1110,7 @@ function Apply-KillSwitch([string]$proxyIP, [string]$proxyPort, [bool]$enableKs,
             -Direction Outbound -Action Allow -RemoteAddress "$rdpAdminIp/32" -EA SilentlyContinue | Out-Null
     }
 
-    # 6. ALLOW DNS 53 (UDP/TCP) ke 8.8.8.8 / 1.1.1.1 (untuk dnscache & supervisor resolve host proxy;
-    #    net_updater32.exe & earnapp.exe tetap diblokir di rule #1 di atas!)
+    # 6. ALLOW DNS 53 (UDP/TCP) ke 1.1.1.1 / 8.8.8.8 (net_updater32 & earnapp tetap diblokir di rule #1!)
     New-NetFirewallRule -DisplayName "EarnApp-KS-Allow-DNS-UDP" -Group $FW_GROUP `
         -Direction Outbound -Action Allow -Protocol UDP -RemoteAddress $DNS_SERVERS -RemotePort "53" -EA SilentlyContinue | Out-Null
     New-NetFirewallRule -DisplayName "EarnApp-KS-Allow-DNS-TCP" -Group $FW_GROUP `
@@ -1330,6 +1307,202 @@ function Sync-ClockUtc([string]$proxyIp, [string]$proxyPort, [string]$proxyUser,
     }
 }
 
+# ==============================================================================
+# SmartSNI Anti-xFi / Anti-CUJO Engine (v5.2)
+# Mendeteksi secara dinamis jika SPKI sertifikat proxyjs.brdtnet.com tidak cocok
+# dengan BrightData sdk_cert_pins.json sementara proxyjs.bright-sdk.com valid.
+# Dengan mengarahkan DNS proxyjs.brdtnet.com -> 127.0.0.1 di hosts, strategi
+# 01_direct pada net_updater32.exe otomatis memilih proxyjs.bright-sdk.com yang
+# SPKI-nya valid & lolos blokir Comcast xFi (safebrowse.io) / Charter CUJO AI!
+# ==============================================================================
+function Get-CertSpkiSha256([byte[]]$der) {
+    if (-not $der -or $der.Length -lt 64) { return "" }
+    function Read-DerLen([byte[]]$b, [int]$p) {
+        $l = [int]$b[$p]; $p++
+        if ($l -lt 0x80) { return @($l, $p) }
+        $n = $l -band 0x7F
+        $val = 0
+        for ($i = 0; $i -lt $n; $i++) { $val = ($val -shl 8) -bor [int]$b[$p + $i] }
+        return @($val, ($p + $n))
+    }
+    function Read-DerTlv([byte[]]$b, [int]$p) {
+        $tag = [int]$b[$p]
+        $lr = Read-DerLen $b ($p + 1)
+        $ln = [int]$lr[0]; $st = [int]$lr[1]
+        return @($tag, $p, $st, ($st + $ln))
+    }
+    try {
+        $t0 = Read-DerTlv $der 0
+        $t1 = Read-DerTlv $der ([int]$t0[2])
+        $pos = [int]$t1[2]; $end1 = [int]$t1[3]
+        $elems = @()
+        while ($pos -lt $end1) {
+            $el = Read-DerTlv $der $pos
+            $elems += ,$el
+            $pos = [int]$el[3]
+        }
+        $idx = if ([int]$elems[0][0] -eq 0xA0) { 1 } else { 0 }
+        $spkiEl = $elems[$idx + 5]
+        $spkiStart = [int]$spkiEl[1]
+        $spkiLen   = [int]$spkiEl[3] - $spkiStart
+        $spkiBytes = New-Object byte[] $spkiLen
+        [Array]::Copy($der, $spkiStart, $spkiBytes, 0, $spkiLen)
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            return [Convert]::ToBase64String($sha.ComputeHash($spkiBytes))
+        } finally {
+            $sha.Dispose()
+        }
+    } catch { return "" }
+}
+
+function Get-RemoteTlsSpki([string]$ip, [int]$port, [string]$sni, [int]$timeoutMs = 7000) {
+    $tcp = $null; $ssl = $null
+    try {
+        $tcp = New-Object System.Net.Sockets.TcpClient
+        $ar = $tcp.BeginConnect($ip, $port, $null, $null)
+        if (-not $ar.AsyncWaitHandle.WaitOne($timeoutMs, $false)) { return "" }
+        $tcp.EndConnect($ar)
+        $tcp.ReceiveTimeout = $timeoutMs
+        $tcp.SendTimeout    = $timeoutMs
+        $script:capturedDer = $null
+        $cb = [System.Net.Security.RemoteCertificateValidationCallback]{
+            param($sender, $cert, $chain, $errs)
+            if ($cert) { $script:capturedDer = $cert.GetRawCertData() }
+            return $true
+        }
+        $ssl = New-Object System.Net.Security.SslStream($tcp.GetStream(), $false, $cb)
+        $ssl.AuthenticateAsClient($sni, $null, [System.Security.Authentication.SslProtocols]::Tls12, $false)
+        if ($script:capturedDer) { return (Get-CertSpkiSha256 $script:capturedDer) }
+        return ""
+    } catch {
+        return ""
+    } finally {
+        if ($ssl) { try { $ssl.Dispose() } catch {} }
+        if ($tcp) { try { $tcp.Close() } catch {} }
+    }
+}
+
+function Clear-BrdtnetDnsCache {
+    foreach ($root in @("C:\ProgramData\BrightData", "C:\ProgramData\luminati")) {
+        if (-not (Test-Path $root)) { continue }
+        Get-ChildItem -Path $root -Recurse -File -Filter "conf.json" -EA SilentlyContinue | ForEach-Object {
+            try {
+                $raw = Get-Content -Path $_.FullName -Raw -Encoding UTF8 -EA SilentlyContinue
+                if ($raw -and $raw -match 'proxyjs\.brdtnet\.com') {
+                    $j = $raw | ConvertFrom-Json -ErrorAction Stop
+                    if ($j.dns -and $j.dns.PSObject.Properties["proxyjs.brdtnet.com"]) {
+                        $j.dns.PSObject.Properties.Remove("proxyjs.brdtnet.com")
+                        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+                        [System.IO.File]::WriteAllText($_.FullName, ($j | ConvertTo-Json -Depth 10 -Compress), $utf8NoBom)
+                    }
+                }
+            } catch {}
+        }
+    }
+}
+
+function Set-SmartSniHostsEntry([bool]$enable) {
+    try {
+        $existing = if (Test-Path $HOSTS_FILE) { @(Get-Content -Path $HOSTS_FILE -Encoding UTF8 -EA SilentlyContinue) } else { @() }
+        $hadEntry = [bool]($existing | Where-Object { $_ -match [regex]::Escape($SMARTSNI_TAG) })
+        $filtered = @($existing | Where-Object { $_ -notmatch [regex]::Escape($SMARTSNI_TAG) })
+        if ($enable) {
+            $filtered += "127.0.0.1 proxyjs.brdtnet.com $SMARTSNI_TAG"
+        }
+        if ($enable -eq $hadEntry) { return $false }
+        if (Test-Path $HOSTS_FILE) {
+            try {
+                $fi = Get-Item $HOSTS_FILE -Force -EA SilentlyContinue
+                if ($fi -and ($fi.Attributes -band [System.IO.FileAttributes]::ReadOnly)) {
+                    $fi.Attributes = ($fi.Attributes -bxor [System.IO.FileAttributes]::ReadOnly)
+                }
+            } catch {}
+        }
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllLines($HOSTS_FILE, $filtered, $utf8NoBom)
+        ipconfig /flushdns 2>$null | Out-Null
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function Sync-PeerJsSmartSni([bool]$forceCheck = $false) {
+    $elapsedHrs = ((Get-Date) - $script:SMARTSNI_LAST_AT).TotalHours
+    if (-not $forceCheck -and $elapsedHrs -lt 6) { return $script:SMARTSNI_ACTIVE }
+
+    # Default pins (v1.677.512) jika sdk_cert_pins.json sementara gagal diambil
+    $pins = @(
+        "tf9QLkwylg1ngcBPcT2Q9wt2Zl8Olv1mkK+au4gB2oI=",
+        "LX0+nXiJHH9Ar7wi6bsnsSp+b9UwdEbZU/yIhTztnNE=",
+        "HMGRre14gBWdMGwWaW1aN5VIG3CrciqzjzuiAVPsdiM=",
+        "wIHfZlUAngOePwRt1Zmyfv/c6ms3sOo/CR8vwWPT54E=",
+        "Fyd/OwrYEnfPR0SEyVedydlOZ9dZZMLstEQyoi6oJIs="
+    )
+    $curlExe = "$env:SystemRoot\System32\curl.exe"
+    if (Test-Path $curlExe) {
+        $rawPins = ("noproxy = `"*`"`nconnect-timeout = 5`nmax-time = 8" | & $curlExe -4 -fsS -K - "https://clientsdk.bright-sdk.com/sdk_cert_pins.json" 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -eq 0 -and $rawPins -match '^\s*\{') {
+            try {
+                $pj = $rawPins | ConvertFrom-Json
+                if ($pj.pins_list) {
+                    $pl = $pj.pins_list | ConvertFrom-Json
+                    if ($pl.spki -and @($pl.spki).Count -gt 0) { $pins = @($pl.spki) }
+                }
+            } catch {}
+        }
+    }
+
+    $spkiBrdt   = ""
+    $spkiBright = ""
+    foreach ($gaIp in @("15.197.193.114", "3.33.193.183")) {
+        if (-not $spkiBrdt)   { $spkiBrdt   = Get-RemoteTlsSpki $gaIp 443 "proxyjs.brdtnet.com" 6000 }
+        if (-not $spkiBright) { $spkiBright = Get-RemoteTlsSpki $gaIp 443 "proxyjs.bright-sdk.com" 6000 }
+        if ($spkiBrdt -and $spkiBright) { break }
+    }
+
+    # Jika gagal cek TLS karena jaringan sibuk, pertahankan state SmartSNI yang sudah ada (jangan matikan!)
+    if (-not $spkiBrdt -or -not $spkiBright) {
+        $curHas = (Test-Path $HOSTS_FILE) -and ((Get-Content $HOSTS_FILE -Raw -EA SilentlyContinue) -match [regex]::Escape($SMARTSNI_TAG))
+        $script:SMARTSNI_ACTIVE = [bool]$curHas
+        return $script:SMARTSNI_ACTIVE
+    }
+
+    $script:SMARTSNI_LAST_AT = Get-Date
+    $brdtValid   = ($pins -contains $spkiBrdt)
+    $brightValid = ($pins -contains $spkiBright)
+
+    if ((-not $brdtValid) -and $brightValid) {
+        $changed = Set-SmartSniHostsEntry $true
+        Clear-BrdtnetDnsCache
+        $script:SMARTSNI_ACTIVE = $true
+        "ACTIVE|proxyjs.bright-sdk.com|$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" | Set-Content $SMARTSNI_FILE -Encoding ASCII -EA SilentlyContinue
+        if ($changed) {
+            $script:NEEDS_EA = $true
+            WL "[SMARTSNI] AKTIF! SPKI proxyjs.brdtnet.com tidak cocok dengan sdk_cert_pins; mengarahkan 01_direct -> proxyjs.bright-sdk.com (anti Comcast xFi & Charter CUJO)."
+        }
+    } else {
+        $changed = Set-SmartSniHostsEntry $false
+        $script:SMARTSNI_ACTIVE = $false
+        "STANDBY|brdt=$brdtValid,bright=$brightValid|$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" | Set-Content $SMARTSNI_FILE -Encoding ASCII -EA SilentlyContinue
+        if ($changed) {
+            $script:NEEDS_EA = $true
+            WL "[SMARTSNI] STANDBY (SPKI proxyjs.brdtnet.com sudah valid=$brdtValid, bright-sdk=$brightValid) -- entry hosts dibersihkan."
+        }
+    }
+    return $script:SMARTSNI_ACTIVE
+}
+
+function Clear-StaleBrightDataJscid {
+    try {
+        if (Test-Path "C:\ProgramData\BrightData") {
+            Get-ChildItem -Path "C:\ProgramData\BrightData" -Recurse -File -Filter "*.jscid" -EA SilentlyContinue |
+                Remove-Item -Force -EA SilentlyContinue
+        }
+    } catch {}
+}
+
 function Get-NetUpdaterTcpCount {
     try {
         $p = (Get-Process -Name "net_updater32" -EA SilentlyContinue | Select-Object -First 1).Id
@@ -1353,32 +1526,61 @@ function Get-BrightDataJscid {
 }
 
 function Test-PeerJsReachable([string]$proxyIp, [string]$proxyPort, [string]$u, [string]$pw) {
-    $res = @{ Ok = $false; Rc = -1; BlockUrl = ""; ProbeIp = "" }
+    $res = @{ Ok = $false; BrightSdkOk = $false; LConnOk = $false; SmartSniBypass = $false; Rc = -1; BlockUrl = ""; ProbeIp = "" }
     $curlExe = "$env:SystemRoot\System32\curl.exe"
     if (-not (Test-Path $curlExe) -or -not $proxyIp -or -not $proxyPort) { return $res }
     $pxIpUrl  = Make-ProxyUrl $proxyIp $proxyPort $u $pw "socks5"
     $pxDomUrl = Make-ProxyUrl $proxyIp $proxyPort $u $pw "socks5h"
-    $peerIps  = @("3.33.193.183", "15.197.193.114", "3.93.139.27")
-    $tlsResetHits = 0
+    $peerIps  = @("15.197.193.114", "3.33.193.183", "3.93.139.27")
+
+    # 1. Uji jalur utama SmartSNI: proxyjs.bright-sdk.com (lolos Comcast xFi & Charter CUJO!)
+    $bsRst = 0
     foreach ($pip in $peerIps) {
-        "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 8`nmax-time = 14" | & $curlExe -4 -fsI --resolve "p.l-conn.net:443:$pip" -K - "https://p.l-conn.net" 2>$null | Out-Null
-        $res.Rc = $LASTEXITCODE
+        "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 8`nmax-time = 14" | & $curlExe -4 -fsI --resolve "proxyjs.bright-sdk.com:443:$pip" -K - "https://proxyjs.bright-sdk.com" 2>$null | Out-Null
+        $rcBs = $LASTEXITCODE
+        $res.Rc = $rcBs
         $res.ProbeIp = $pip
-        if ($res.Rc -eq 0) {
-            $res.Ok = $true
-            return $res
+        if ($rcBs -eq 0) {
+            $res.BrightSdkOk = $true
+            break
         }
-        if ($res.Rc -eq 35) {
-            $tlsResetHits++
-            if ($tlsResetHits -ge 2) { break }
+        if ($rcBs -eq 35) {
+            $bsRst++
+            if ($bsRst -ge 2) { break }
         }
     }
+
+    # 2. Uji jalur fallback 02_ip: p.l-conn.net
+    #    Jika BrightSdkOk sudah OK, cukup probe 1 IP (IP yg sama) untuk deteksi apakah xFi/CUJO memblokir p.l-conn.net
+    $lcIps = if ($res.BrightSdkOk) { @($res.ProbeIp) } else { $peerIps }
+    $lcTo  = if ($res.BrightSdkOk) { "connect-timeout = 5`nmax-time = 9" } else { "connect-timeout = 8`nmax-time = 14" }
+    $lcRst = 0
+    foreach ($pip in $lcIps) {
+        "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`n$lcTo" | & $curlExe -4 -fsI --resolve "p.l-conn.net:443:$pip" -K - "https://p.l-conn.net" 2>$null | Out-Null
+        $rcLc = $LASTEXITCODE
+        if (-not $res.BrightSdkOk) { $res.Rc = $rcLc; $res.ProbeIp = $pip }
+        if ($rcLc -eq 0) {
+            $res.LConnOk = $true
+            break
+        }
+        if ($rcLc -eq 35) {
+            $lcRst++
+            if ($lcRst -ge 2) { break }
+        }
+    }
+
+    if ($res.BrightSdkOk -or $res.LConnOk) {
+        $res.Ok = $true
+        if ($res.BrightSdkOk -and (-not $res.LConnOk)) {
+            $res.SmartSniBypass = $true
+        }
+        return $res
+    }
+
     $httpOut = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 6`nmax-time = 10" | & $curlExe -4 -si -H "Host: p.l-conn.net" -K - "http://1.1.1.1" 2>$null | Out-String)
     if ($httpOut -match '(?im)^Location:\s*(https?://\S+)') {
         $loc = $Matches[1].Trim()
-        if ($loc -match 'cujo\.io|charter|spectrum|xfinity|comcast|cox\.|telus|rogers|shaw\.ca|videotron|sky\.com|vodafone|bt\.com|ee\.co\.uk|t-mobile|f-secure|plume|bitdefender|mcafee|netgear|armor|opendns|umbrella|cleanbrowsing|adguard|nextdns|fortiguard|block\.|warn\.html|blocked') {
-            $res.BlockUrl = $loc
-        }
+        if ($loc -match $SHIELD_REGEX) { $res.BlockUrl = $loc }
     }
     return $res
 }
@@ -1464,7 +1666,7 @@ function Update-EgressMetaCache([string]$curIp) {
     return $meta
 }
 
-function Publish-GuestInfoTelemetry([string]$curIp, [string]$curBlkState, [string]$jscidVal, [int]$nuTcp, [string]$proxyLabel, [bool]$fetchStats) {
+function Publish-GuestInfoTelemetry([string]$curIp, [string]$curBlkState, [bool]$jscidHealthyFlag, [int]$nuTcp, [string]$proxyLabel, [bool]$fetchStats) {
     try {
         $vmtd = @(
             "C:\Program Files\VMware\VMware Tools\vmtoolsd.exe",
@@ -1482,6 +1684,21 @@ function Publish-GuestInfoTelemetry([string]$curIp, [string]$curBlkState, [strin
         $diskFreeGb = if ($cDrv) { [Math]::Round($cDrv.Free / 1GB, 2) } else { 0 }
         $peerAlertStr = if (Test-Path $PEER_ALERT_FILE) { (Get-Content $PEER_ALERT_FILE -Raw -EA SilentlyContinue | Out-String).Trim() } else { "" }
 
+        # Pertahankan nilai earned/bw/rate terakhir untuk UUID yang sama bila API get_bw_stats timeout sesaat
+        $earnedVal = $null
+        $bwMbVal   = $null
+        $rateVal   = $null
+        if ($curUuid -and (Test-Path $TELEMETRY_FILE)) {
+            try {
+                $prevTel = Get-Content $TELEMETRY_FILE -Raw -Encoding UTF8 -EA SilentlyContinue | ConvertFrom-Json
+                if ($prevTel -and $prevTel.uuid -eq $curUuid) {
+                    if ($null -ne $prevTel.earned) { $earnedVal = $prevTel.earned }
+                    if ($null -ne $prevTel.bw_mb)  { $bwMbVal   = $prevTel.bw_mb }
+                    if ($null -ne $prevTel.rate)   { $rateVal   = $prevTel.rate }
+                }
+            } catch {}
+        }
+
         $linkedStr = "UNKNOWN"
         $cachedLkVal = ""
         if ($curUuid -and (Test-Path $LINK_CACHE_FILE)) {
@@ -1491,15 +1708,13 @@ function Publish-GuestInfoTelemetry([string]$curIp, [string]$curBlkState, [strin
                 $linkedStr = $cachedLkVal
             }
         }
-        $earnedVal = $null
-        $bwMbVal   = $null
-        $rateVal   = $null
 
         $curlExe = "$env:SystemRoot\System32\curl.exe"
         if ($curUuid -and $fetchStats -and (Test-Path $curlExe)) {
             $archTag = if ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" }
-            $qs = "uuid=$curUuid&appid=win_earnapp.com&version=1.764.57&arch=$archTag"
-            $baseCfg = "noproxy = `"*`"`nuser-agent = `"earnapp/1.764.57`"`nconnect-timeout = 5`nmax-time = 8"
+            $eaVer   = Get-InstalledEarnAppVersion
+            $qs = "uuid=$curUuid&appid=win_earnapp.com&version=$eaVer&arch=$archTag"
+            $baseCfg = "noproxy = `"*`"`nuser-agent = `"earnapp/$eaVer`"`nconnect-timeout = 5`nmax-time = 8"
             $rawLk = ($baseCfg | & $curlExe -4 -fsS -K - "https://client.earnapp.com/is_linked?$qs" 2>$null | Out-String).Trim()
             if ($LASTEXITCODE -eq 0 -and $rawLk -match '^\s*\{') {
                 try {
@@ -1535,7 +1750,7 @@ function Publish-GuestInfoTelemetry([string]$curIp, [string]$curBlkState, [strin
         }
 
         $payloadObj = [ordered]@{
-            v            = "5.1"
+            v            = "5.2"
             ts           = [int][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
             arch         = $(if ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" })
             proxy        = $proxyLabel
@@ -1544,7 +1759,8 @@ function Publish-GuestInfoTelemetry([string]$curIp, [string]$curBlkState, [strin
             asn          = $meta.asn
             country      = $meta.country
             ip_status    = $curBlkState
-            jscid_ready  = [bool]($jscidVal -ne "")
+            jscid_ready  = $jscidHealthyFlag
+            smartsni     = [bool]$script:SMARTSNI_ACTIVE
             peer_alert   = $peerAlertStr
             tcp_est      = $nuTcp
             tunnel       = "Running"
@@ -1608,9 +1824,11 @@ function Ensure-EarnAppSDK {
         if ($script:NEEDS_EA) {
             if ($svc.Name -eq "luminati_net_updater_win_earnapp_com") {
                 Set-Service $svc.Name -StartupType Automatic -EA SilentlyContinue
-                # Service BrightData menolak Stop-Service langsung -> kill proses net_updater32 agar buka socket segar
+                # Hapus *.jscid lama sebelum restart agar watchdog tidak membaca IP usang
                 Get-Process -Name "net_updater32" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
                 Start-Sleep -Seconds 2
+                Clear-StaleBrightDataJscid
+                if ($script:SMARTSNI_ACTIVE) { Clear-BrdtnetDnsCache }
                 Start-Service $svc.Name -EA SilentlyContinue
             } elseif ($svc.Status -eq "Running") {
                 Restart-Service $svc.Name -Force -EA SilentlyContinue
@@ -1634,8 +1852,8 @@ function Cleanup {
     foreach ($ip in $script:ROUTED_IPS) { Remove-HostRoute $ip }
     $script:ROUTED_IPS = @()
     # Fail-closed: JANGAN hapus kill-switch jika ENABLE_KILL_SWITCH masih aktif (1)
-    # sehingga tidak ada kebocoran IP saat service restart atau proxy-change.
     if (-not $script:KS_ENABLED_LAST) {
+        Set-SmartSniHostsEntry $false | Out-Null
         Restore-DNS
         Remove-KillSwitch
     }
@@ -1644,9 +1862,9 @@ function Cleanup {
 Register-EngineEvent -SourceIdentifier PowerShell.Exiting -Action { Cleanup } -EA SilentlyContinue | Out-Null
 
 WL "=================================================="
-WL " SUPERVISOR AKTIF -- EarnApp Windows Tunnel"
-WL " Full SOCKS5 + Fail-Closed Kill-Switch"
-WL " Pemantauan setiap ${CHECK_INTERVAL}s | Reconnect ${RETRY_DELAY}s"
+WL " SUPERVISOR AKTIF -- EarnApp Windows Tunnel v5.2"
+WL " Full SOCKS5 + Fail-Closed Kill-Switch + SmartSNI"
+WL " Pemantauan adaptif ${CHECK_INTERVAL}s/${STABLE_INTERVAL}s | Reconnect ${RETRY_DELAY}s"
 WL "=================================================="
 
 try {
@@ -1658,6 +1876,8 @@ try {
 
         if (Test-ReloadPending) {
             Clear-ReloadFlags
+            $script:NEEDS_EA = $true
+            Clear-StaleBrightDataJscid
             WL "[RELOAD] Reload flag terdeteksi, memuat konfigurasi baru..."
         }
 
@@ -1706,9 +1926,9 @@ try {
         }
         Lock-DNS
 
-        # Terapkan kill-switch awal sebelum resolve/test jika belum aktif
-        $PROXY_IP = Resolve-ProxyIP $PH
-        if (-not $PROXY_IP) {
+        # Multi-IP DNS resolve untuk PROXY_HOST (fallback jika IP #1 sementara unreachable)
+        $proxyCandidates = Resolve-ProxyIPs $PH
+        if ($proxyCandidates.Count -eq 0) {
             Apply-KillSwitch "" "" $ENABLE_KS $RDP_IP
             Stop-EarnAppSDK
             WL "[AUTO-RECONNECT] Gagal resolve $PH, retry ${RETRY_DELAY}s..."
@@ -1716,19 +1936,28 @@ try {
             continue
         }
 
-        if ($PROXY_IP -ne $script:PREV_PROXY_IP) {
-            if ($script:PREV_PROXY_IP) { Remove-HostRoute $script:PREV_PROXY_IP }
-            $script:PREV_PROXY_IP = $PROXY_IP
+        $PROXY_IP   = $proxyCandidates[0]
+        $PROXY_TEST = $null
+        $cfgMtimePre = (Get-Item $CONFIG_PATH -EA SilentlyContinue).LastWriteTimeUtc
+
+        foreach ($candIp in $proxyCandidates) {
+            if ($candIp -ne $script:PREV_PROXY_IP) {
+                if ($script:PREV_PROXY_IP) { Remove-HostRoute $script:PREV_PROXY_IP }
+                $script:PREV_PROXY_IP = $candIp
+            }
+            Add-BypassRoute $candIp $gw.NextHop $gw.IfIndex
+            if ($script:ROUTED_IPS -notcontains $candIp) { $script:ROUTED_IPS += $candIp }
+            Apply-KillSwitch $candIp $PP $ENABLE_KS $RDP_IP
+
+            WL "[TEST] Menguji proxy ${PH}:${PP} ($candIp)..."
+            $PROXY_TEST = Test-Proxy $candIp $PP $PU $PW
+            if ($PROXY_TEST) {
+                $PROXY_IP = $candIp
+                break
+            }
+            if (Test-ReloadPending) { break }
         }
 
-        Add-BypassRoute $PROXY_IP $gw.NextHop $gw.IfIndex
-        if ($script:ROUTED_IPS -notcontains $PROXY_IP) { $script:ROUTED_IPS += $PROXY_IP }
-
-        Apply-KillSwitch $PROXY_IP $PP $ENABLE_KS $RDP_IP
-
-        $cfgMtimePre = (Get-Item $CONFIG_PATH -EA SilentlyContinue).LastWriteTimeUtc
-        WL "[TEST] Menguji proxy ${PH}:${PP} ($PROXY_IP)..."
-        $PROXY_TEST = Test-Proxy $PROXY_IP $PP $PU $PW
         if (-not $PROXY_TEST) {
             $script:NEEDS_EA = $true
             Stop-EarnAppSDK
@@ -1827,32 +2056,42 @@ try {
         $initBlkLabel = "CHECKING"
         if ($initEgress -and (-not $EXPECTED_IP -or $initEgress -ne $EXPECTED_IP)) {
             if (-not $script:CLOCK_SYNCED) { Sync-ClockUtc $PROXY_IP $PP $PU $PW }
+            # Jalankan SmartSNI check via tunnel SEBELUM net_updater32 mulai!
+            Sync-PeerJsSmartSni $true | Out-Null
             $initEgress | Set-Content $TARGET_IP_FILE -Encoding ASCII -EA SilentlyContinue
             Remove-Item $DOWN_FLAG_FILE, $PEER_ALERT_FILE -Force -EA SilentlyContinue
             if (Test-Path $BLOCK_STATE_FILE) {
                 $prevBlk = (Get-Content $BLOCK_STATE_FILE -Raw -EA SilentlyContinue | Out-String).Trim()
                 if ($prevBlk -match "^(CLEAN|BLOCKED)\|$([regex]::Escape($initEgress))\|") { $initBlkLabel = $Matches[1] }
             }
-            WL "[ONLINE] Tunnel terverifikasi | Egress: $initEgress"
+            $sniNote = if ($script:SMARTSNI_ACTIVE) { " | SmartSNI:ON(bright-sdk)" } else { "" }
+            WL "[ONLINE] Tunnel terverifikasi | Egress: $initEgress$sniNote"
             Ensure-EarnAppSDK
-            Publish-GuestInfoTelemetry $initEgress $initBlkLabel (Get-BrightDataJscid) (Get-NetUpdaterTcpCount) "${PH}:${PP}" $true
+            $initJscid   = Get-BrightDataJscid
+            $initNuTcp   = Get-NetUpdaterTcpCount
+            $initJscidOk = [bool]($initJscid -and ($initNuTcp -gt 0 -or (-not ($initJscid -match '^(\d{1,3}(?:\.\d{1,3}){3})-' -and $Matches[1] -ne $initEgress))))
+            Publish-GuestInfoTelemetry $initEgress $initBlkLabel $initJscidOk $initNuTcp "${PH}:${PP}" $true
         } else {
             WL "[WARN] Verifikasi awal egress belum tembus proxy (got: $initEgress), monitor lanjut..."
         }
 
-        WL "[MONITOR] Pemantauan adaptif ${CHECK_INTERVAL}s/${STABLE_INTERVAL}s (Smart Self-Heal IP + JSCID + Block-Watch aktif)..."
+        WL "[MONITOR] Pemantauan adaptif ${CHECK_INTERVAL}s/${STABLE_INTERVAL}s (SmartSNI + Self-Heal IP/JSCID/Block-Watch aktif)..."
         $fail             = 0
         $cfgMtime         = (Get-Item $CONFIG_PATH -EA SilentlyContinue).LastWriteTimeUtc
         $resumed          = $false
         $lastGoodEgress   = $initEgress
         $zeroTcpSec       = 0
         $jscidStallSec    = 0
-        $jscidBackoffSec  = 180
+        $jscidBackoffSec  = 120
         $lastBlockCheckAt = (Get-Date).AddSeconds(-999)
         $BLOCK_CHECK_SEC  = 120
         $wasIpBlocked     = ($initBlkLabel -eq "BLOCKED")
         $blkCheckedOnce   = ($initBlkLabel -ne "CHECKING")
-        $wasJscidHealthy  = [bool](Get-BrightDataJscid)
+        $wasJscidHealthy  = $false
+        if ($initEgress) {
+            $j0 = Get-BrightDataJscid; $t0 = Get-NetUpdaterTcpCount
+            $wasJscidHealthy = [bool]($j0 -and ($t0 -gt 0 -or (-not ($j0 -match '^(\d{1,3}(?:\.\d{1,3}){3})-' -and $Matches[1] -ne $initEgress))))
+        }
         $curSleepSec      = $CHECK_INTERVAL
         $lastTelemetryAt  = Get-Date
         $TELEMETRY_SEC    = 300
@@ -1880,12 +2119,16 @@ try {
 
             if (Test-ReloadPending) {
                 Clear-ReloadFlags
+                $script:NEEDS_EA = $true
+                Clear-StaleBrightDataJscid
                 WL "[RELOAD] Reload flag terdeteksi, menerapkan config baru..."
                 break
             }
 
             $newMtime = (Get-Item $CONFIG_PATH -EA SilentlyContinue).LastWriteTimeUtc
             if ($newMtime -and $cfgMtime -and $newMtime -ne $cfgMtime) {
+                $script:NEEDS_EA = $true
+                Clear-StaleBrightDataJscid
                 WL "[RELOAD] Config berubah, menerapkan config baru..."
                 break
             }
@@ -1896,45 +2139,50 @@ try {
                 $forceTelemetry = $false
                 # Smart Self-Heal #1: Upstream Egress IP rotation detection
                 if ($lastGoodEgress -and $eip -ne $lastGoodEgress) {
-                    WL "[SELF-HEAL] Egress IP upstream berubah ($lastGoodEgress -> $eip) -- re-sync jam & restart bersih net_updater32!"
+                    WL "[SELF-HEAL] Egress IP upstream berubah ($lastGoodEgress -> $eip) -- sync jam, SmartSNI, & restart bersih net_updater32!"
                     $script:CLOCK_SYNCED = $false
                     $script:NEEDS_EA     = $true
                     $wasIpBlocked        = $false
                     $blkCheckedOnce      = $false
                     $zeroTcpSec          = 0
                     $jscidStallSec       = 0
-                    $jscidBackoffSec     = 180
+                    $jscidBackoffSec     = 120
                     $lastBlockCheckAt    = (Get-Date).AddSeconds(-999)
                     $forceTelemetry      = $true
+                    Clear-StaleBrightDataJscid
                     Remove-Item $PEER_ALERT_FILE, $EGRESS_META_FILE -Force -EA SilentlyContinue
+                    Sync-PeerJsSmartSni $true | Out-Null
                 }
                 $lastGoodEgress = $eip
 
                 if (-not $script:CLOCK_SYNCED) { Sync-ClockUtc $PROXY_IP $PP $PU $PW }
+                # Periodic SmartSNI check (setiap 6 jam, ringan 2 TLS handshake via tunnel)
+                Sync-PeerJsSmartSni $false | Out-Null
 
                 $bwSvc = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
                 $nuTcp = if ($bwSvc -and $bwSvc.Status -eq "Running") { Get-NetUpdaterTcpCount } else { 0 }
                 $jscidNow = if ($bwSvc -and $bwSvc.Status -eq "Running") { Get-BrightDataJscid } else { "" }
-                # Multi-exit safe: jika JSCID ada & TCP_EST > 0, jangan false-positive restart walau IP ipify != prefix JSCID
                 $jscidHealthy = [bool]($jscidNow -and ($nuTcp -gt 0 -or (-not ($jscidNow -match '^(\d{1,3}(?:\.\d{1,3}){3})-' -and $Matches[1] -ne $eip))))
                 if ($jscidHealthy -ne $wasJscidHealthy) {
                     $wasJscidHealthy = $jscidHealthy
                     $forceTelemetry  = $true
                     if ($jscidHealthy) {
+                        Remove-Item $PEER_ALERT_FILE -Force -EA SilentlyContinue
                         WL "[ONLINE-READY] PeerJS JSCID aktif pada IP $eip ($jscidNow) -- memperbarui GuestInfo telemetry instan!"
                     }
                 }
-                $peerTag = if ($jscidHealthy) { "JSCID:OK" } else { "JSCID:WAIT" }
+                $sniTag  = if ($script:SMARTSNI_ACTIVE) { ",SNI:OK" } else { "" }
+                $peerTag = if ($jscidHealthy) { "JSCID:OK$sniTag" } else { "JSCID:WAIT$sniTag" }
                 $bwSt  = if ($bwSvc) { "BW:$($bwSvc.Status)(TCP=$nuTcp,$peerTag)" } else {
                     $legSvc = Get-Service "EarnAppSDK" -EA SilentlyContinue
                     if ($legSvc) { "SDK:$($legSvc.Status)" } else { "BW:NotInstalled" }
                 }
 
-                # Smart Self-Heal #2: JSCID empty/stale-IP watchdog + TCP_EST=0 watchdog (berbasis detik + CUJO backoff)
+                # Smart Self-Heal #2: JSCID empty/stale watchdog + TCP_EST=0 watchdog (berbasis detik + multi-domain SmartSNI)
                 if ($bwSvc -and $bwSvc.Status -eq "Running") {
                     if ($jscidHealthy) {
                         $jscidStallSec   = 0
-                        $jscidBackoffSec = 180
+                        $jscidBackoffSec = 120
                         if (Test-Path $PEER_ALERT_FILE) { Remove-Item $PEER_ALERT_FILE -Force -EA SilentlyContinue }
                         if ($nuTcp -eq 0) {
                             $zeroTcpSec += $tickDt
@@ -1954,18 +2202,22 @@ try {
                             $pj = Test-PeerJsReachable $PROXY_IP $PP $PU $PW
                             if ($pj.Ok) {
                                 Remove-Item $PEER_ALERT_FILE -Force -EA SilentlyContinue
+                                if ($pj.SmartSniBypass) {
+                                    Sync-PeerJsSmartSni $true | Out-Null
+                                }
                                 $script:NEEDS_EA = $true
                                 $jscidBackoffSec = [Math]::Min($jscidBackoffSec * 2, 900)
-                                WL "[SELF-HEAL] Peer JSCID belum siap pada IP $eip tetapi p.l-conn.net OK ($($pj.ProbeIp)) -- me-restart bersih net_updater32 (next backoff ${jscidBackoffSec}s)..."
+                                $viaLbl = if ($pj.SmartSniBypass) { "proxyjs.bright-sdk.com (SmartSNI bypass xFi/CUJO)" } else { "PeerJS ($($pj.ProbeIp))" }
+                                WL "[SELF-HEAL] Peer JSCID belum siap pada IP $eip tetapi $viaLbl OK -- me-restart bersih net_updater32 (next backoff ${jscidBackoffSec}s)..."
                             } elseif ($pj.BlockUrl -or $pj.Rc -eq 35) {
-                                $alertMsg = if ($pj.BlockUrl) { "BLOCKED_ROUTER_SHIELD|$eip|$($pj.BlockUrl)" } else { "BLOCKED_PEERJS_SNI|$eip|curl($($pj.Rc))" }
+                                $alertMsg = if ($pj.BlockUrl) { "BLOCKED_ALL_PEERJS|$eip|$($pj.BlockUrl)" } else { "BLOCKED_ALL_PEERJS|$eip|curl($($pj.Rc))" }
                                 $alertMsg | Set-Content $PEER_ALERT_FILE -Encoding ASCII -EA SilentlyContinue
                                 $jscidBackoffSec = [Math]::Min($jscidBackoffSec * 3, 1800)
                                 $forceTelemetry  = $true
-                                WL "[PEER-ALERT] JSCID kosong karena p.l-conn.net diblokir pada IP $eip ($alertMsg). Ganti session via 'proxy-change' atau tunggu rotasi IP."
+                                WL "[PEER-ALERT] Kedua domain PeerJS (bright-sdk & l-conn) diblokir pada IP $eip ($alertMsg). Ganti session via 'proxy-change'."
                             } else {
                                 $jscidBackoffSec = [Math]::Min($jscidBackoffSec * 2, 900)
-                                WL "[SELF-HEAL] Probe p.l-conn.net timeout/lambat (curl $($pj.Rc)) pada IP $eip -- bukan blokir CUJO, cek ulang dalam ${jscidBackoffSec}s."
+                                WL "[SELF-HEAL] Probe PeerJS timeout/lambat (curl $($pj.Rc)) pada IP $eip -- bukan blokir CUJO, cek ulang dalam ${jscidBackoffSec}s."
                             }
                         }
                     }
@@ -1974,14 +2226,15 @@ try {
                     $jscidStallSec = 0
                 }
 
-                # Smart Self-Heal #3: Check client.earnapp.com/is_ip_blocked every ~120s (zero-cookie, fallback lum_sdk_install_id)
+                # Smart Self-Heal #3: Check client.earnapp.com/is_ip_blocked every ~120s (zero-cookie)
                 if (((Get-Date) - $lastBlockCheckAt).TotalSeconds -ge $BLOCK_CHECK_SEC) {
                     $lastBlockCheckAt = Get-Date
                     $curlChk = "$env:SystemRoot\System32\curl.exe"
                     $curUuid = Find-LocalUuid
                     if ($curUuid -and (Test-Path $curlChk)) {
                         $archTag = if ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" }
-                        $rawBlk = ("noproxy = `"*`"`nuser-agent = `"earnapp/1.764.57`"`nconnect-timeout = 5`nmax-time = 8" | & $curlChk -4 -fsS -K - "https://client.earnapp.com/is_ip_blocked?uuid=$curUuid&version=1.764.57&arch=$archTag&appid=win_earnapp.com" 2>$null | Out-String).Trim()
+                        $eaVer   = Get-InstalledEarnAppVersion
+                        $rawBlk = ("noproxy = `"*`"`nuser-agent = `"earnapp/$eaVer`"`nconnect-timeout = 5`nmax-time = 8" | & $curlChk -4 -fsS -K - "https://client.earnapp.com/is_ip_blocked?uuid=$curUuid&version=$eaVer&arch=$archTag&appid=win_earnapp.com" 2>$null | Out-String).Trim()
                         if ($LASTEXITCODE -eq 0 -and $rawBlk -match '^\s*\{') {
                             try {
                                 $bj = $rawBlk | ConvertFrom-Json
@@ -2023,7 +2276,7 @@ try {
                 $elapsedTel = ((Get-Date) - $lastTelemetryAt).TotalSeconds
                 if ($forceTelemetry -or $elapsedTel -ge $TELEMETRY_SEC) {
                     $blkLabel = if (-not $blkCheckedOnce) { "CHECKING" } elseif ($wasIpBlocked) { "BLOCKED" } else { "CLEAN" }
-                    Publish-GuestInfoTelemetry $eip $blkLabel $jscidNow $nuTcp "${PH}:${PP}" $true
+                    Publish-GuestInfoTelemetry $eip $blkLabel $jscidHealthy $nuTcp "${PH}:${PP}" $true
                     $lastTelemetryAt = Get-Date
                 }
             } elseif ($EXPECTED_IP -and $eip -eq $EXPECTED_IP) {
@@ -2080,7 +2333,7 @@ if (-not (Test-Path $CONFIG_PATH)) {
 }
 
 function Test-ProxyChangePeerJs([string]$h, [string]$p, [string]$u, [string]$pw, [string]$verifiedIp) {
-    $res = [ordered]@{ Org = ""; Country = ""; Asn = ""; City = ""; Region = ""; IsMobile = $false; IsHosting = $false; EarnAppBlocked = $false; PeerOk = $false; CurlCode = -1; CtrlOk = $false; BlockUrl = "" }
+    $res = [ordered]@{ Org = ""; Country = ""; Asn = ""; City = ""; Region = ""; IsMobile = $false; IsHosting = $false; EarnAppBlocked = $false; PeerOk = $false; BrightSdkOk = $false; LConnOk = $false; SmartSniBypass = $false; CurlCode = -1; CtrlOk = $false; BlockUrl = "" }
     $curlExe = "$env:SystemRoot\System32\curl.exe"
     if (-not (Test-Path $curlExe)) { return $res }
 
@@ -2144,31 +2397,54 @@ function Test-ProxyChangePeerJs([string]$h, [string]$p, [string]$u, [string]$pw,
         } catch {}
     }
 
-    $peerIps = @("3.33.193.183", "15.197.193.114", "3.93.139.27")
-    $lastPeerIp = "3.33.193.183"
-    $tlsResetHits = 0
+    $peerIps = @("15.197.193.114", "3.33.193.183", "3.93.139.27")
+    $goodIp  = "15.197.193.114"
+    $bsRst   = 0
     foreach ($pip in $peerIps) {
-        $lastPeerIp = $pip
-        "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 8`nmax-time = 14" | & $curlExe -4 -fsI --resolve "p.l-conn.net:443:$pip" -K - "https://p.l-conn.net" 2>$null | Out-Null
-        $res.CurlCode = $LASTEXITCODE
-        if ($res.CurlCode -eq 0) {
-            $res.PeerOk = $true
-            return $res
+        $goodIp = $pip
+        "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 8`nmax-time = 14" | & $curlExe -4 -fsI --resolve "proxyjs.bright-sdk.com:443:$pip" -K - "https://proxyjs.bright-sdk.com" 2>$null | Out-Null
+        $rcBs = $LASTEXITCODE
+        $res.CurlCode = $rcBs
+        if ($rcBs -eq 0) {
+            $res.BrightSdkOk = $true
+            $res.CtrlOk      = $true
+            break
         }
-        if ($res.CurlCode -eq 35) {
-            $tlsResetHits++
-            if ($tlsResetHits -ge 2) { break }
+        if ($rcBs -eq 35) {
+            $bsRst++
+            if ($bsRst -ge 2) { break }
         }
     }
 
-    "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 6`nmax-time = 10" | & $curlExe -4 -fsI --resolve "proxyjs.bright-sdk.com:443:$lastPeerIp" -K - "https://proxyjs.bright-sdk.com" 2>$null | Out-Null
-    if ($LASTEXITCODE -eq 0) { $res.CtrlOk = $true }
+    $lcIps = if ($res.BrightSdkOk) { @($goodIp) } else { $peerIps }
+    $lcTo  = if ($res.BrightSdkOk) { "connect-timeout = 5`nmax-time = 9" } else { "connect-timeout = 8`nmax-time = 14" }
+    $lcRst = 0
+    foreach ($pip in $lcIps) {
+        "proxy = `"$pxIpUrl`"`nnoproxy = `"`"`n$lcTo" | & $curlExe -4 -fsI --resolve "p.l-conn.net:443:$pip" -K - "https://p.l-conn.net" 2>$null | Out-Null
+        $rcLc = $LASTEXITCODE
+        if (-not $res.BrightSdkOk) { $res.CurlCode = $rcLc }
+        if ($rcLc -eq 0) {
+            $res.LConnOk = $true
+            break
+        }
+        if ($rcLc -eq 35) {
+            $lcRst++
+            if ($lcRst -ge 2) { break }
+        }
+    }
 
-    $httpOut = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 6`nmax-time = 10" | & $curlExe -4 -si -H "Host: p.l-conn.net" -K - "http://1.1.1.1" 2>$null | Out-String)
-    if ($httpOut -match '(?im)^Location:\s*(https?://\S+)') {
-        $loc = $Matches[1].Trim()
-        if ($loc -match 'cujo\.io|charter|spectrum|xfinity|comcast|cox\.|telus|rogers|shaw\.ca|videotron|sky\.com|vodafone|bt\.com|ee\.co\.uk|t-mobile|f-secure|plume|bitdefender|mcafee|netgear|armor|opendns|umbrella|cleanbrowsing|adguard|nextdns|fortiguard|block\.|warn\.html|blocked') {
-            $res.BlockUrl = $loc
+    if ($res.BrightSdkOk -or $res.LConnOk) {
+        $res.PeerOk = $true
+        if ($res.BrightSdkOk -and (-not $res.LConnOk)) { $res.SmartSniBypass = $true }
+    }
+
+    if (-not $res.LConnOk) {
+        $httpOut = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 5`nmax-time = 8" | & $curlExe -4 -si -H "Host: p.l-conn.net" -K - "http://1.1.1.1" 2>$null | Out-String)
+        if ($httpOut -match '(?im)^Location:\s*(https?://\S+)') {
+            $loc = $Matches[1].Trim()
+            if ($loc -match 'safebrowse\.io|cujo\.io|charter|spectrum|xfinity|comcast|cox\.|telus|rogers|shaw\.ca|videotron|sky\.com|vodafone|bt\.com|ee\.co\.uk|t-mobile|f-secure|plume|bitdefender|mcafee|netgear|armor|opendns|umbrella|cleanbrowsing|adguard|nextdns|fortiguard|block\.|warn\.html|blocked') {
+                $res.BlockUrl = $loc
+            }
         }
     }
     return $res
@@ -2185,7 +2461,7 @@ while ($true) {
 
     Write-Host ""
     Write-Host "  ================================================" -ForegroundColor Cyan
-    Write-Host "    EARNAPP PROXY CHANGE (LIVE RELOAD v5.1)" -ForegroundColor Cyan
+    Write-Host "    EARNAPP PROXY CHANGE (LIVE RELOAD v5.2)" -ForegroundColor Cyan
     Write-Host "  ================================================" -ForegroundColor Cyan
     Write-Host "  Proxy saat ini : $($old['PROXY_HOST']):$($old['PROXY_PORT'])" -ForegroundColor DarkGray
     Write-Host ""
@@ -2261,6 +2537,9 @@ while ($true) {
 
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     Remove-Item $TARGET_FILE, $DOWN_FILE, $PEER_ALERT, $BLOCK_FILE, $EGRESS_META -Force -EA SilentlyContinue
+    if (Test-Path "C:\ProgramData\BrightData") {
+        Get-ChildItem -Path "C:\ProgramData\BrightData" -Recurse -File -Filter "*.jscid" -EA SilentlyContinue | Remove-Item -Force -EA SilentlyContinue
+    }
     [System.IO.File]::WriteAllLines($CONFIG_PATH, $outLines, $utf8NoBom)
     [System.IO.File]::WriteAllText($RELOAD_FLAG, "reload`n", $utf8NoBom)
 
@@ -2323,7 +2602,14 @@ while ($true) {
             Write-Host "    EarnApp IP : CLEAN (is_ip_blocked=false)" -ForegroundColor Green
         }
         if ($pj.PeerOk) {
-            Write-Host "    PeerJS SNI : OK (p.l-conn.net:443 diizinkan -- siap Online & Earning!)" -ForegroundColor Green
+            if ($pj.SmartSniBypass) {
+                Write-Host "    PeerJS SNI : OK via SmartSNI! (proxyjs.bright-sdk.com lancar -- blokir xFi/CUJO otomatis dilewati!)" -ForegroundColor Green
+                if ($pj.BlockUrl) {
+                    Write-Host "                 (p.l-conn.net kena $($pj.BlockUrl), aman ter-bypass SmartSNI)" -ForegroundColor DarkGray
+                }
+            } else {
+                Write-Host "    PeerJS SNI : OK (proxyjs.bright-sdk.com & p.l-conn.net lancar -- siap Online & Earning!)" -ForegroundColor Green
+            }
             if (-not $wasCliNewProxy -and ($pj.EarnAppBlocked -or $pj.IsHosting)) {
                 $againBlk = Read-Host "  IP ini bermasalah untuk EarnApp. Ganti ke proxy/session lain sekarang? [Y/n]"
                 if ($againBlk -notmatch '^[Nn]') { $Proxy = ""; continue }
@@ -2331,17 +2617,12 @@ while ($true) {
             break
         }
         if ($pj.BlockUrl) {
-            Write-Host "    [!] PeerJS SNI : DIBLOKIR ROUTER EXIT ($($pj.BlockUrl))!" -ForegroundColor Red
-            Write-Host "        Router rumah di IP ini (bukan seluruh ISP $($pj.Org)) mengaktifkan Security Shield / CUJO AI untuk *.l-conn.net." -ForegroundColor Yellow
-            Write-Host "        IP lain dengan ISP sama tetap bisa lolos jika router pemiliknya tidak mengaktifkan filter tersebut." -ForegroundColor Yellow
-            if ($pj.CtrlOk) {
-                Write-Host "        (proxyjs.bright-sdk.com:443 di IP yg sama OK -> hanya domain *.l-conn.net yg diblokir router exit)" -ForegroundColor DarkGray
-            }
-        } elseif ($pj.CurlCode -eq 35 -and $pj.CtrlOk) {
-            Write-Host "    [!] PeerJS SNI : DIBLOKIR FILTER SNI (p.l-conn.net direset TLS / curl 35, proxyjs.bright-sdk.com OK)!" -ForegroundColor Red
-            Write-Host "        Router/gateway IP keluar ini memfilter *.l-conn.net -- ganti session/IP lain (ISP sama tetap bisa lolos)." -ForegroundColor Yellow
+            Write-Host "    [!] PeerJS SNI : DIBLOKIR TOTAL ROUTER EXIT ($($pj.BlockUrl))!" -ForegroundColor Red
+            Write-Host "        Kedua domain PeerJS (proxyjs.bright-sdk.com & p.l-conn.net) diblokir pada IP ini." -ForegroundColor Yellow
+        } elseif ($pj.CurlCode -eq 35) {
+            Write-Host "    [!] PeerJS SNI : DIBLOKIR / RESET TLS di semua domain PeerJS (curl 35)!" -ForegroundColor Red
         } else {
-            Write-Host "    [!] PeerJS SNI (p.l-conn.net) gagal via proxy (curl exit $($pj.CurlCode)) -- cek 'earnapp-status' beberapa saat lagi." -ForegroundColor Yellow
+            Write-Host "    [!] PeerJS SNI gagal via proxy (curl exit $($pj.CurlCode)) -- cek 'earnapp-status' beberapa saat lagi." -ForegroundColor Yellow
         }
         if (-not $wasCliNewProxy -and ($pj.BlockUrl -or $pj.CurlCode -eq 35 -or $pj.EarnAppBlocked -or $pj.IsHosting)) {
             $again = Read-Host "  Ganti ke proxy / session lain sekarang? [Y/n]"
@@ -2367,7 +2648,7 @@ Write-Host ""
     Set-Content "C:\Windows\System32\proxy-change.bat" -Encoding ASCII
 
 $statusScript = @'
-# EarnApp Tunnel & Official Windows Bandwidth Status (v5.1)
+# EarnApp Tunnel & Official Windows Bandwidth Status (v5.2)
 $BASE_DIR   = "C:\ProgramData\EarnAppTunnel"
 $CFG_FILE   = "$BASE_DIR\proxy.conf"
 $UUID_FILE  = "$BASE_DIR\uuid.txt"
@@ -2434,7 +2715,7 @@ function Find-RealEarnAppUuid {
 
 Write-Host ""
 Write-Host "==============================================================" -ForegroundColor Cyan
-Write-Host " EARNAPP WINDOWS TUNNEL STATUS (v5.1 | $ARCH_STR)" -ForegroundColor Cyan
+Write-Host " EARNAPP WINDOWS TUNNEL STATUS (v5.2 | $ARCH_STR)" -ForegroundColor Cyan
 Write-Host "==============================================================" -ForegroundColor Cyan
 
 $s1  = Get-Service "EarnAppTunnel" -EA SilentlyContinue
@@ -2476,7 +2757,15 @@ if ($bdDir) {
     $jf = Get-Item (Join-Path $bdDir "net_updater32.exe.jscid") -EA SilentlyContinue
     if (-not $jf) { $jf = Get-ChildItem $bdDir -File -Filter "*.jscid" -EA SilentlyContinue | Select-Object -First 1 }
     if ($jf) { $jscidVal = (Get-Content $jf.FullName -Raw -EA SilentlyContinue | Out-String).Trim() }
-    Write-Host ("  Peer JSCID       : {0}" -f $(if ($jscidVal) { "$jscidVal (ONLINE READY)" } else { "(kosong - belum terhubung ke PeerJS)" })) -ForegroundColor $(if ($jscidVal) { "Green" } else { "Yellow" })
+    $targetIpHint = if (Test-Path "$BASE_DIR\target_ip.txt") { (Get-Content "$BASE_DIR\target_ip.txt" -Raw -EA SilentlyContinue | Out-String).Trim() } else { "" }
+    $jscidStale = [bool]($jscidVal -and $targetIpHint -and $nuTcp -eq 0 -and ($jscidVal -match '^(\d{1,3}(?:\.\d{1,3}){3})-' -and $Matches[1] -ne $targetIpHint))
+    $sniHostsOn = (Test-Path "$env:SystemRoot\System32\drivers\etc\hosts") -and ((Get-Content "$env:SystemRoot\System32\drivers\etc\hosts" -Raw -EA SilentlyContinue) -match '# EarnAppTunnel-SmartSNI')
+    Write-Host ("  SmartSNI Engine  : {0}" -f $(if ($sniHostsOn) { "ACTIVE (proxyjs.bright-sdk.com -- bypass xFi/CUJO)" } else { "STANDBY" })) -ForegroundColor $(if ($sniHostsOn) { "Green" } else { "DarkGray" })
+    if ($jscidStale) {
+        Write-Host ("  Peer JSCID       : {0} [STALE - IP lama, menunggu reconnect ke {1}]" -f $jscidVal, $targetIpHint) -ForegroundColor Yellow
+    } else {
+        Write-Host ("  Peer JSCID       : {0}" -f $(if ($jscidVal) { "$jscidVal (ONLINE READY)" } else { "(kosong - belum terhubung ke PeerJS)" })) -ForegroundColor $(if ($jscidVal) { "Green" } else { "Yellow" })
+    }
     $bdEvents = @(Get-ChildItem $bdDir -File -EA SilentlyContinue | Where-Object { $_.Name -notmatch '\.jslog$' } | Sort-Object LastWriteTime -Descending | Select-Object -First 8)
     $lastPerr = @($bdEvents | Where-Object { $_.Name -match 'perr' } | Select-Object -First 1)
     if ($lastPerr.Count -gt 0) {
@@ -2498,9 +2787,9 @@ if (Test-Path $PEER_ALERT) {
 }
 $t2sUdpErr = Select-String -Path "$BASE_DIR\logs\tun2socks_err.log" -Pattern 'listen udp :0:.*invalid argument' -EA SilentlyContinue | Select-Object -Last 1
 if ($t2sUdpErr) {
-    Write-Host "  TUN UDP Health   : ERROR (listen udp :0 invalid argument - jalankan ulang installer v5.1)" -ForegroundColor Red
+    Write-Host "  TUN UDP Health   : ERROR (listen udp :0 invalid argument - jalankan ulang installer v5.2)" -ForegroundColor Red
 }
-if ($tun -and $tun.Status -eq "Up" -and (-not $jscidVal) -and (Test-Path "$env:SystemRoot\System32\curl.exe")) {
+if ($tun -and $tun.Status -eq "Up" -and ((-not $jscidVal) -or $jscidStale) -and (Test-Path "$env:SystemRoot\System32\curl.exe")) {
     $sniCfg = @{}
     if (Test-Path $CFG_FILE) {
         Get-Content $CFG_FILE -Encoding UTF8 -EA SilentlyContinue | ForEach-Object {
@@ -2520,43 +2809,47 @@ if ($tun -and $tun.Status -eq "Up" -and (-not $jscidVal) -and (Test-Path "$env:S
         $sniDomUrl = "socks5h://${sniAuth}${sniHost}:${sniPP}"
         $sniIpUrl  = "socks5://${sniAuth}${sniHost}:${sniPP}"
         $cSt = "$env:SystemRoot\System32\curl.exe"
-        $stPeerIps = @("3.33.193.183", "15.197.193.114", "3.93.139.27")
-        $stLastIp  = "3.33.193.183"
-        $plRc      = -1
-        $stRstHits = 0
+        $stPeerIps = @("15.197.193.114", "3.33.193.183", "3.93.139.27")
+        $stGoodIp  = "15.197.193.114"
+        $bsRc = -1; $plRc = -1; $bsRst = 0
         foreach ($pip in $stPeerIps) {
-            $stLastIp = $pip
-            "proxy = `"$sniIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 8`nmax-time = 14" | & $cSt -4 -fsI --resolve "p.l-conn.net:443:$pip" -K - "https://p.l-conn.net" 2>$null | Out-Null
+            $stGoodIp = $pip
+            "proxy = `"$sniIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 8`nmax-time = 14" | & $cSt -4 -fsI --resolve "proxyjs.bright-sdk.com:443:$pip" -K - "https://proxyjs.bright-sdk.com" 2>$null | Out-Null
+            $bsRc = $LASTEXITCODE
+            if ($bsRc -eq 0) { break }
+            if ($bsRc -eq 35) { $bsRst++; if ($bsRst -ge 2) { break } }
+        }
+        $lcIps = if ($bsRc -eq 0) { @($stGoodIp) } else { $stPeerIps }
+        $lcTo  = if ($bsRc -eq 0) { "connect-timeout = 5`nmax-time = 9" } else { "connect-timeout = 8`nmax-time = 14" }
+        $lcRst = 0
+        foreach ($pip in $lcIps) {
+            "proxy = `"$sniIpUrl`"`nnoproxy = `"`"`n$lcTo" | & $cSt -4 -fsI --resolve "p.l-conn.net:443:$pip" -K - "https://p.l-conn.net" 2>$null | Out-Null
             $plRc = $LASTEXITCODE
             if ($plRc -eq 0) { break }
-            if ($plRc -eq 35) {
-                $stRstHits++
-                if ($stRstHits -ge 2) { break }
-            }
+            if ($plRc -eq 35) { $lcRst++; if ($lcRst -ge 2) { break } }
         }
-        if ($plRc -eq 0) {
-            Write-Host "  PeerJS SNI Test  : OK (p.l-conn.net:443 via $stLastIp lancar)" -ForegroundColor Green
+        if ($bsRc -eq 0 -and $plRc -eq 0) {
+            Write-Host "  PeerJS SNI Test  : OK (proxyjs.bright-sdk.com & p.l-conn.net via $stGoodIp lancar)" -ForegroundColor Green
+        } elseif ($bsRc -eq 0) {
+            Write-Host "  PeerJS SNI Test  : OK via SmartSNI! (proxyjs.bright-sdk.com via $stGoodIp lancar; p.l-conn.net kena filter xFi/CUJO dilewati otomatis)" -ForegroundColor Green
+        } elseif ($plRc -eq 0) {
+            Write-Host "  PeerJS SNI Test  : OK (p.l-conn.net:443 via $stGoodIp lancar)" -ForegroundColor Green
         } else {
-            "proxy = `"$sniIpUrl`"`nnoproxy = `"`"`nconnect-timeout = 6`nmax-time = 10" | & $cSt -4 -fsI --resolve "proxyjs.bright-sdk.com:443:$stLastIp" -K - "https://proxyjs.bright-sdk.com" 2>$null | Out-Null
-            $ctrlOk = ($LASTEXITCODE -eq 0)
             $blkUrl = ""
-            $httpOut = ("proxy = `"$sniDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 6`nmax-time = 10" | & $cSt -4 -si -H "Host: p.l-conn.net" -K - "http://1.1.1.1" 2>$null | Out-String)
+            $httpOut = ("proxy = `"$sniDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 5`nmax-time = 8" | & $cSt -4 -si -H "Host: p.l-conn.net" -K - "http://1.1.1.1" 2>$null | Out-String)
             if ($httpOut -match '(?im)^Location:\s*(https?://\S+)') {
                 $candLoc = $Matches[1].Trim()
-                if ($candLoc -match 'cujo\.io|charter|spectrum|xfinity|comcast|cox\.|telus|rogers|shaw\.ca|videotron|sky\.com|vodafone|bt\.com|ee\.co\.uk|t-mobile|f-secure|plume|bitdefender|mcafee|netgear|armor|opendns|umbrella|cleanbrowsing|adguard|nextdns|fortiguard|block\.|warn\.html|blocked') {
+                if ($candLoc -match 'safebrowse\.io|cujo\.io|charter|spectrum|xfinity|comcast|cox\.|telus|rogers|shaw\.ca|videotron|sky\.com|vodafone|bt\.com|ee\.co\.uk|t-mobile|f-secure|plume|bitdefender|mcafee|netgear|armor|opendns|umbrella|cleanbrowsing|adguard|nextdns|fortiguard|block\.|warn\.html|blocked') {
                     $blkUrl = $candLoc
                 }
             }
             if ($blkUrl) {
-                Write-Host "  PeerJS SNI Test  : DIBLOKIR ROUTER EXIT ($blkUrl)" -ForegroundColor Red
-                Write-Host ("  PeerJS Analisis  : Router pemilik IP ini (bukan seluruh ISP) mengaktifkan Security Shield / CUJO AI pada *.l-conn.net{0} -> ganti session/IP lain via 'proxy-change'" -f $(if ($ctrlOk) { "; proxyjs.bright-sdk.com di IP sama OK" } else { "" })) -ForegroundColor Yellow
-            } elseif ($plRc -eq 35 -and $ctrlOk) {
-                Write-Host "  PeerJS SNI Test  : DIBLOKIR FILTER SNI (p.l-conn.net direset TLS / curl 35, sedangkan proxyjs.bright-sdk.com:443 OK -> ganti IP/session via 'proxy-change')" -ForegroundColor Red
-            } elseif ($plRc -eq 35) {
-                Write-Host "  PeerJS SNI Test  : DIBLOKIR / RESET TLS (p.l-conn.net curl exit 35 -> ganti session/provider via 'proxy-change')" -ForegroundColor Red
+                Write-Host "  PeerJS SNI Test  : DIBLOKIR TOTAL ROUTER EXIT ($blkUrl)" -ForegroundColor Red
+            } elseif ($bsRc -eq 35 -and $plRc -eq 35) {
+                Write-Host "  PeerJS SNI Test  : DIBLOKIR / RESET TLS di semua domain PeerJS (curl 35 -> ganti session via 'proxy-change')" -ForegroundColor Red
             } else {
-                $tNote = if ($plRc -eq 28) { " -- timeout/lambat, BUKAN blokir CUJO AI" } else { "" }
-                Write-Host "  PeerJS SNI Test  : Gagal menghubungi p.l-conn.net via proxy (curl exit $plRc$tNote)" -ForegroundColor Yellow
+                $tNote = if ($bsRc -eq 28 -or $plRc -eq 28) { " -- timeout/lambat, BUKAN blokir CUJO AI" } else { "" }
+                Write-Host "  PeerJS SNI Test  : Gagal menghubungi PeerJS via proxy (bright-sdk=$bsRc, l-conn=$plRc$tNote)" -ForegroundColor Yellow
             }
         }
     }
@@ -3197,6 +3490,21 @@ if (Test-Path $DNS_BACKUP_PATH) {
         Enable-NetAdapterBinding -Name $_.Name -ComponentID ms_tcpip6 -Confirm:$false -EA SilentlyContinue | Out-Null
     }
 }
+$hostsF = "$env:SystemRoot\System32\drivers\etc\hosts"
+if (Test-Path $hostsF) {
+    try {
+        $hl = @(Get-Content -Path $hostsF -Encoding UTF8 -EA SilentlyContinue)
+        if ($hl | Where-Object { $_ -match '# EarnAppTunnel-SmartSNI' }) {
+            $cleanH = @($hl | Where-Object { $_ -notmatch '# EarnAppTunnel-SmartSNI' })
+            $fiH = Get-Item $hostsF -Force -EA SilentlyContinue
+            if ($fiH -and ($fiH.Attributes -band [System.IO.FileAttributes]::ReadOnly)) {
+                $fiH.Attributes = ($fiH.Attributes -bxor [System.IO.FileAttributes]::ReadOnly)
+            }
+            [System.IO.File]::WriteAllLines($hostsF, $cleanH, (New-Object System.Text.UTF8Encoding($false)))
+        }
+    } catch {}
+}
+Remove-Item "$BASE\proxy_down.txt", "$BASE\peer_alert.txt", "$BASE\smartsni_state.txt" -Force -EA SilentlyContinue
 ipconfig /flushdns 2>$null | Out-Null
 
 Write-Host "[+] Kill-switch dinonaktifkan. Koneksi direct internet aktif kembali." -ForegroundColor Green
@@ -3282,7 +3590,7 @@ foreach ($d in $searchDirs) {
         Get-ChildItem -Path $d -Recurse -File -Filter "*jscid*" -EA SilentlyContinue | Remove-Item -Force -EA SilentlyContinue
     }
 }
-Remove-Item -Path $UUID_FILE, $LINK_CACHE -Force -EA SilentlyContinue
+Remove-Item -Path $UUID_FILE, $LINK_CACHE, "$BASE_DIR\telemetry.json" -Force -EA SilentlyContinue
 
 Write-Host "[*] Menyalakan ulang EarnApp Windows melalui tunnel proxy ($egress)..." -ForegroundColor Yellow
 if (Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue) {
@@ -3360,12 +3668,12 @@ if ($Token) {
 
 $consoleScript = @'
 #Requires -RunAsAdministrator
-# REA-EarnApp Pro Console v5.1 (78-Col Box TUI + Parallel Zero-Cookie Telemetry + Smart Self-Heal)
+# REA-EarnApp Pro Console v5.2 (78-Col Box TUI + SmartSNI Anti-xFi/CUJO + Zero-Cookie Telemetry)
 $ErrorActionPreference = "Continue"
 $ProgressPreference    = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$APP_VER        = "v5.1"
+$APP_VER        = "v5.2"
 $BASE           = "C:\ProgramData\EarnAppTunnel"
 $BIN            = "$BASE\bin"
 $LOGS           = "$BASE\logs"
@@ -3743,6 +4051,25 @@ function Get-NodeLiveBundle([string]$uuid, [bool]$canQueryLive, [string]$directI
                 $res.Rate    = ("`${0:N2}/GB" -f $res.RateNum)
             }
         } catch {}
+    } elseif (Test-Path $TELEMETRY_FILE) {
+        # Pertahankan angka earning/bw/rate terakhir jika get_bw_stats timeout sesaat
+        try {
+            $prevT = Get-Content $TELEMETRY_FILE -Raw -Encoding UTF8 -EA SilentlyContinue | ConvertFrom-Json
+            if ($prevT -and $prevT.uuid -eq $uuid) {
+                if ($null -ne $prevT.earned) {
+                    $res.EarnedNum = [double]$prevT.earned
+                    $res.Earned    = ("`${0:N6}" -f $res.EarnedNum)
+                }
+                if ($null -ne $prevT.bw_mb) {
+                    $res.BwMb      = [double]$prevT.bw_mb
+                    $res.Bandwidth = Format-Bytes ($res.BwMb * 1MB)
+                }
+                if ($null -ne $prevT.rate) {
+                    $res.RateNum = [double]$prevT.rate
+                    $res.Rate    = ("`${0:N2}/GB" -f $res.RateNum)
+                }
+            }
+        } catch {}
     }
     return $res
 }
@@ -3853,6 +4180,11 @@ function Render-Dashboard {
         "-"
     }
 
+    $ipNowRef     = if ($egress) { $egress } else { $cachedIp }
+    $jscidHealthy = [bool]($jscid -and ($nuTcp -gt 0 -or (-not ($ipNowRef -and $jscid -match '^(\d{1,3}(?:\.\d{1,3}){3})-' -and $Matches[1] -ne $ipNowRef))))
+    $jscidStale   = [bool]($jscid -and (-not $jscidHealthy))
+    $smartSniOn   = (Test-Path "$env:SystemRoot\System32\drivers\etc\hosts") -and ((Get-Content "$env:SystemRoot\System32\drivers\etc\hosts" -Raw -EA SilentlyContinue) -match '# EarnAppTunnel-SmartSNI')
+
     # Compute big top status badge
     $badgeTxt = "[ TUNNEL OFFLINE / KILL-SWITCH LOCKED ]"
     $badgeCol = "Red"
@@ -3861,19 +4193,25 @@ function Render-Dashboard {
             $badgeTxt = "[ !! PERINGATAN: IP ASLI TERDETEKSI / LEAK !! ]"
             $badgeCol = "Red"
         } elseif ($peerAlert) {
-            $badgeTxt = "[ BLOCKED: CUJO AI / PEERJS SNI (GANTI PROXY [1]) ]"
+            $badgeTxt = "[ BLOCKED: SEMUA PEERJS DIBLOKIR (GANTI PROXY [1]) ]"
             $badgeCol = "Red"
         } elseif ($bundle.IpBlocked -match '^BLOCKED') {
             $badgeTxt = "[ BLOCKED: IP DITOLAK EARNAPP (GANTI PROXY [1]) ]"
             $badgeCol = "Red"
-        } elseif ($jscid -and $bwSvc -and $bwSvc.Status -eq 'Running') {
+        } elseif ($jscidHealthy -and $bwSvc -and $bwSvc.Status -eq 'Running') {
             if ($bundle.Linked -match '^BELUM') {
                 $badgeTxt = "[ ONLINE READY - BELUM LINK KE AKUN (TEKAN [2]) ]"
                 $badgeCol = "Yellow"
+            } elseif ($smartSniOn) {
+                $badgeTxt = "[ ONLINE & EARNING READY (SMARTSNI ANTI-XFI/CUJO) ]"
+                $badgeCol = "Green"
             } else {
                 $badgeTxt = "[ ONLINE & EARNING READY (TUNNEL + PEERJS AKTIF) ]"
                 $badgeCol = "Green"
             }
+        } elseif ($jscidStale) {
+            $badgeTxt = "[ RECONNECTING: JSCID IP LAMA, SINKRONISASI IP BARU ]"
+            $badgeCol = "Yellow"
         } else {
             $badgeTxt = "[ CONNECTING: TUNNEL AKTIF, MENUNGGU PEERJS/JSCID ]"
             $badgeCol = "Yellow"
@@ -3881,16 +4219,17 @@ function Render-Dashboard {
     }
 
     $snap = [ordered]@{
-        v            = "5.1"
+        v            = "5.2"
         ts           = [int][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
         arch         = $ARCH_TAG
         proxy        = $proxyRaw
-        egress_ip    = $(if ($egress) { $egress } else { $cachedIp })
+        egress_ip    = $ipNowRef
         isp          = $meta.isp
         asn          = $meta.asn
         country      = $meta.country
         ip_status    = $bundle.IpBlocked
-        jscid_ready  = [bool]($jscid -ne "")
+        jscid_ready  = $jscidHealthy
+        smartsni     = [bool]$smartSniOn
         peer_alert   = $peerAlert
         tcp_est      = $nuTcp
         tunnel       = $(if ($tunSvc) { [string]$tunSvc.Status } else { "NotInstalled" })
@@ -3929,12 +4268,13 @@ function Render-Dashboard {
     $tunTxt = if ($tunSvc) { "$($tunSvc.Status) $(if ($t2sP) { '(tun2socks OK)' } else { '(tun2socks OFF)' })" } else { "Not Installed" }
     Write-BoxSplit "Tunnel (WinTun)" $tunTxt $tunCol "Kill-Switch" $(if ($ksOn) { "FAIL-CLOSED" } else { "OFF" }) $(if ($ksOn) { "Green" } else { "DarkYellow" }); $drawnLines++
 
-    $bwCol = if ($bwSvc -and $bwSvc.Status -eq 'Running' -and $jscid) { "Green" } elseif ($bwSvc -and $bwSvc.Status -eq 'Running') { "Yellow" } else { "Red" }
+    $bwCol = if ($bwSvc -and $bwSvc.Status -eq 'Running' -and $jscidHealthy) { "Green" } elseif ($bwSvc -and $bwSvc.Status -eq 'Running') { "Yellow" } else { "Red" }
     $bwTxt = if ($bwSvc) { "$($bwSvc.Status) (TCP_EST=$nuTcp)" } else { "Not Installed" }
     Write-BoxSplit "EarnApp BW Svc" $bwTxt $bwCol "Shell Mode" $modeSh "Cyan"; $drawnLines++
 
-    $peerCol = if ($jscid) { "Green" } elseif ($peerAlert) { "Red" } else { "Yellow" }
-    $peerTxt = if ($jscid) { "ONLINE ($jscid)" } elseif ($peerAlert) { "BLOCKED ($peerAlert)" } else { "WAITING PEERJS (belum ada JSCID)" }
+    $sniTagC = if ($smartSniOn) { "[SmartSNI] " } else { "" }
+    $peerCol = if ($jscidHealthy) { "Green" } elseif ($peerAlert) { "Red" } else { "Yellow" }
+    $peerTxt = if ($jscidHealthy) { "ONLINE ${sniTagC}($jscid)" } elseif ($jscidStale) { "STALE IP LAMA ($jscid)" } elseif ($peerAlert) { "BLOCKED ($peerAlert)" } else { "WAITING PEERJS ${sniTagC}(belum ada JSCID)" }
     Write-BoxSingle "PeerJS Engine" $peerTxt $peerCol; $drawnLines++
     Write-BoxSingle "Proxy Target" $proxyDisp "White"; $drawnLines++
 
@@ -4019,8 +4359,11 @@ while ($true) {
         }
         "3" {
             $script:CONSOLE_NEEDS_CLS = $true
-            Write-Host "`n  [*] Menjalankan Force Self-Heal (Clean Live Reload)..." -ForegroundColor Yellow
+            Write-Host "`n  [*] Menjalankan Force Self-Heal (Clean Live Reload + SmartSNI)..." -ForegroundColor Yellow
             Remove-Item $PEER_ALERT, $BLOCK_FILE, $TARGET_FILE, $DOWN_FILE, $EGRESS_META -Force -EA SilentlyContinue
+            if (Test-Path "C:\ProgramData\BrightData") {
+                Get-ChildItem -Path "C:\ProgramData\BrightData" -Recurse -File -Filter "*.jscid" -EA SilentlyContinue | Remove-Item -Force -EA SilentlyContinue
+            }
             $tunSvc3 = Get-Service "EarnAppTunnel" -EA SilentlyContinue
             if (-not $tunSvc3) {
                 Write-Host "  [!] Service EarnAppTunnel belum terinstall." -ForegroundColor Red
@@ -4418,7 +4761,7 @@ if ($eaExe -and -not (Get-Process -Name "earnapp" -EA SilentlyContinue)) {
 LOG "Menunggu EarnApp Windows resmi membuat UUID sdk-win-... & menyalakan service bandwidth (maks 180 detik)..."
 $UUID = ""
 $bwReady = $false
-$nuFallbackTried = $false
+$lastNuTrySec = -30
 $sw8 = [System.Diagnostics.Stopwatch]::StartNew()
 
 while ($sw8.Elapsed.TotalSeconds -lt 180) {
@@ -4433,8 +4776,9 @@ while ($sw8.Elapsed.TotalSeconds -lt 180) {
         if ($bwSvc -and $bwSvc.Status -eq "Running") { $bwReady = $true }
     } else {
         $elNow = [int]$sw8.Elapsed.TotalSeconds
-        if (-not $nuFallbackTried -and $elNow -ge 40 -and (Test-Path $nuExe)) {
-            $nuFallbackTried = $true
+        $sdkReadyNow = (Test-Path $nuExe) -and (Test-Path (Join-Path $eaDir "lum_sdk.dll"))
+        if ($sdkReadyNow -and ($elNow - $lastNuTrySec) -ge 25 -and $elNow -ge 10) {
+            $lastNuTrySec = $elNow
             Write-Host ""
             Install-EarnAppBwService
         } elseif ($eaExe -and -not (Get-Process -Name "earnapp" -EA SilentlyContinue)) {
@@ -4477,8 +4821,7 @@ if ($UUID -and -not $bwReady) {
                 if ($eaExe -and -not (Get-Process -Name "earnapp" -EA SilentlyContinue)) {
                     Start-Process -FilePath $eaExe -WorkingDirectory $eaDir -WindowStyle Minimized -EA SilentlyContinue | Out-Null
                 }
-                if (-not $nuFallbackTried -and $el2 -ge 60 -and (Test-Path $nuExe)) {
-                    $nuFallbackTried = $true
+                if ((Test-Path $nuExe) -and (Test-Path (Join-Path $eaDir "lum_sdk.dll")) -and $el2 -ge 20) {
                     Write-Host ""
                     Install-EarnAppBwService
                 }
@@ -4504,46 +4847,46 @@ if ($UUID) {
     WARN "Jalankan 'earnapp-status' beberapa saat lagi atau jalankan 'earnapp-link'."
 }
 
-# Tunggu net_updater32 benar-benar membuka tunnel PeerJS & mengisi JSCID via tunnel SOCKS5 (maks 45 detik)
+# Tunggu net_updater32 benar-benar membuka tunnel PeerJS & mengisi JSCID via tunnel SOCKS5 (maks 60 detik)
 if ($bwReady) {
-    LOG "Memverifikasi koneksi peer net_updater32 & PeerJS via tunnel SOCKS5 (maks 45 detik)..."
+    LOG "Memverifikasi koneksi peer net_updater32 & PeerJS via tunnel SOCKS5 + SmartSNI (maks 60 detik)..."
     $peerOk = $false
     $jscidOk = ""
     $nuKicked = $false
     $swPeer = [System.Diagnostics.Stopwatch]::StartNew()
-    while ($swPeer.Elapsed.TotalSeconds -lt 45) {
+    while ($swPeer.Elapsed.TotalSeconds -lt 60) {
+        $nuP = Get-Process -Name "net_updater32" -EA SilentlyContinue | Select-Object -First 1
+        $tcpEst = if ($nuP) { @(Get-NetTCPConnection -OwningProcess $nuP.Id -State Established -EA SilentlyContinue).Count } else { 0 }
         $jf = Get-ChildItem "C:\ProgramData\BrightData" -Recurse -File -Filter "*.jscid" -EA SilentlyContinue | Select-Object -First 1
-        if ($jf) { $jscidOk = (Get-Content $jf.FullName -Raw -EA SilentlyContinue | Out-String).Trim() }
-        if ($jscidOk) {
+        $candJ = if ($jf) { (Get-Content $jf.FullName -Raw -EA SilentlyContinue | Out-String).Trim() } else { "" }
+        $isFreshJ = [bool]($candJ -and ($tcpEst -gt 0 -or (-not ($candJ -match '^(\d{1,3}(?:\.\d{1,3}){3})-' -and $Matches[1] -ne $TEST_IP))))
+        if ($isFreshJ) {
+            $jscidOk = $candJ
             $peerOk = $true
             OK "PeerJS ONLINE & TERVERIFIKASI via proxy $TEST_IP! (JSCID: $jscidOk)"
             break
         }
-        $nuP = Get-Process -Name "net_updater32" -EA SilentlyContinue | Select-Object -First 1
-        $tcpEst = if ($nuP) { @(Get-NetTCPConnection -OwningProcess $nuP.Id -State Established -EA SilentlyContinue).Count } else { 0 }
-        if (-not $nuKicked -and $swPeer.Elapsed.TotalSeconds -ge 20 -and $tcpEst -eq 0) {
+        if (-not $nuKicked -and $swPeer.Elapsed.TotalSeconds -ge 25 -and $tcpEst -eq 0) {
             $nuKicked = $true
             Get-Process -Name "net_updater32" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
             Start-Sleep -Seconds 2
+            Get-ChildItem "C:\ProgramData\BrightData" -Recurse -File -Filter "*.jscid" -EA SilentlyContinue | Remove-Item -Force -EA SilentlyContinue
             Start-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
         }
         Start-Sleep -Seconds 2
     }
     if (-not $peerOk) {
-        WARN "net_updater32 belum menghasilkan JSCID (PeerJS ready) dalam 45 detik."
+        WARN "net_updater32 belum menghasilkan JSCID (PeerJS ready) dalam 60 detik."
         $s8 = Test-EarnAppProxyHealth $PH $PP $PU $PW
-        if ($s8.BlockRedirect) {
-            WARN "TERDETEKSI: Router/gateway di IP keluar ($($s8.OrgName)) memblokir *.l-conn.net via Security Shield ($($s8.BlockRedirect))!"
-            WARN "Catatan: Bukan seluruh ISP terblokir -- hanya rumah/router di IP ini yg menyalakan CUJO AI (IP lain di ISP sama tetap bisa lolos). Bukti 3.93.139.27:443 proxyjs.bright-sdk.com OK. Ganti session via: proxy-change"
-        } elseif ($s8.PeerCurlCode -eq 35 -and $s8.CtrlBrightSdkOk) {
-            WARN "TERDETEKSI: Router/gateway IP keluar ($($s8.OrgName)) memfilter TLS SNI 'p.l-conn.net' (curl exit 35, sedangkan proxyjs.bright-sdk.com:443 OK)!"
-            WARN "Jika JSCID tetap kosong di 'earnapp-status', ganti ke session/IP lain (ISP sama tetap bisa lolos bila Security Shield OFF) dengan: proxy-change"
+        if ($s8.PeerJsOk) {
+            $via8 = if ($s8.SmartSniBypass) { "SmartSNI (proxyjs.bright-sdk.com -- bypass xFi/CUJO)" } else { "PeerJS (bright-sdk & l-conn)" }
+            WARN "Koneksi $via8 OK! Supervisor akan memantau & auto-heal net_updater32 di background (cek 'earnapp-status' / 'ea-console')."
+        } elseif ($s8.BlockRedirect) {
+            WARN "TERDETEKSI: Router/gateway IP keluar ($($s8.OrgName)) memblokir SEMUA domain PeerJS ($($s8.BlockRedirect)) -> ganti session via: proxy-change"
         } elseif ($s8.PeerCurlCode -eq 35) {
-            WARN "TERDETEKSI: Proxy/exit ini mereset TLS SNI 'p.l-conn.net' (curl exit 35) -> ganti session/provider dengan: proxy-change"
-        } elseif (-not $s8.PeerJsOk) {
-            WARN "p.l-conn.net gagal dihubungi via proxy (curl exit $($s8.PeerCurlCode)) -- cek berkala via 'earnapp-status' atau ganti proxy: proxy-change"
+            WARN "TERDETEKSI: Proxy/exit ini mereset TLS di semua domain PeerJS (curl exit 35) -> ganti session/provider dengan: proxy-change"
         } else {
-            WARN "Tunnel PeerJS masih diproses / menunggu server BrightData (cek berkala via 'earnapp-status')."
+            WARN "PeerJS gagal dihubungi via proxy (curl exit $($s8.PeerCurlCode)) -- cek berkala via 'earnapp-status' atau ganti proxy: proxy-change"
         }
     }
 }
@@ -4604,7 +4947,7 @@ if ($UUID -and $EarnAppToken) {
 # ------------------------------------------------------------------------------
 Write-Host ""
 HR
-Write-Host "          INSTALASI SELESAI (WINDOWS OFFICIAL v5.1)" -ForegroundColor Green
+Write-Host "          INSTALASI SELESAI (WINDOWS OFFICIAL v5.2)" -ForegroundColor Green
 HR
 Write-Host ""
 Write-Host "  UUID        : $(if ($UUID) { $UUID } else { '(menunggu klik I Agree di EarnApp)' })" -ForegroundColor Green
@@ -4614,7 +4957,9 @@ if ($UUID) {
 Write-Host "  Auto-Link   : $AUTO_LINK_STATUS" -ForegroundColor Cyan
 Write-Host "  Proxy IP    : $TEST_IP" -ForegroundColor Green
 Write-Host "  Direct IP   : $ORIGINAL_IP" -ForegroundColor Yellow
+$sniSum = (Test-Path "$env:SystemRoot\System32\drivers\etc\hosts") -and ((Get-Content "$env:SystemRoot\System32\drivers\etc\hosts" -Raw -EA SilentlyContinue) -match '# EarnAppTunnel-SmartSNI')
 Write-Host "  Kill-Switch : $(if ($ENABLE_KS -eq '1') { 'AKTIF (Fail-Closed IPv4+IPv6)' } else { 'NONAKTIF' })" -ForegroundColor Cyan
+Write-Host "  SmartSNI    : $(if ($sniSum) { 'AKTIF (proxyjs.bright-sdk.com -- anti xFi/CUJO)' } else { 'STANDBY' })" -ForegroundColor $(if ($sniSum) { "Green" } else { "DarkGray" })
 Write-Host ""
 if (Test-Path "$BASE\earnapp-status.ps1") {
     & "$BASE\earnapp-status.ps1"

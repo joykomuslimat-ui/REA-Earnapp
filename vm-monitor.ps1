@@ -1,4 +1,4 @@
-# REA-EarnApp Host Multi-VM Monitor (v5.1)
+# REA-EarnApp Host Multi-VM Monitor (v5.2)
 # Membaca telemetri VMware Tools GuestInfo (guestinfo.earnapp) dari semua VM yang berjalan
 # di PC Host secara langsung (tembus Kill-Switch, 0% trafik proxy, tanpa perlu login VM).
 param(
@@ -10,7 +10,7 @@ param(
 
 $ErrorActionPreference = "Continue"
 $ProgressPreference    = "SilentlyContinue"
-$APP_VER               = "v5.1"
+$APP_VER               = "v5.2"
 $script:NEEDS_CLS      = $true
 $script:LAST_LINES     = 0
 
@@ -95,6 +95,8 @@ function Build-FleetRow([string]$vmName, [string]$vmxPath, $data) {
         BwStr     = "-"
         RamStr    = "-"
         AgeStr    = "-"
+        AgeSec    = -1
+        SmartSni  = $false
         Uuid      = ""
         Version   = "-"
         Alert     = ""
@@ -106,6 +108,10 @@ function Build-FleetRow([string]$vmName, [string]$vmxPath, $data) {
     $row.Uuid     = if ($data.uuid) { [string]$data.uuid } else { "" }
     $row.Alert    = if ($data.peer_alert) { [string]$data.peer_alert } else { "" }
     $row.AgeStr   = Format-Age $data.ts
+    if ($null -ne $data.ts -and "$($data.ts)" -match '^\d+$') {
+        $row.AgeSec = [Math]::Max(0, ([int][DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [int]$data.ts))
+    }
+    $row.SmartSni = [bool]($data.smartsni -eq $true)
 
     $ispParts = @()
     if ($data.isp) { $ispParts += [string]$data.isp }
@@ -114,7 +120,8 @@ function Build-FleetRow([string]$vmName, [string]$vmxPath, $data) {
 
     $jscidOk = ($data.jscid_ready -eq $true)
     $tcpEst  = if ($null -ne $data.tcp_est) { [int]$data.tcp_est } else { 0 }
-    $row.Jscid = if ($jscidOk) { "OK($tcpEst)" } elseif ($row.Alert) { "BLK" } else { "WAIT" }
+    $sniMark = if ($row.SmartSni) { "*" } else { "" }
+    $row.Jscid = if ($jscidOk) { "OK${sniMark}($tcpEst)" } elseif ($row.Alert) { "BLK" } else { "WAIT" }
 
     $ipSt = if ($data.ip_status) { [string]$data.ip_status } else { "-" }
     $row.IpStatus = $ipSt
@@ -255,7 +262,8 @@ function Render-FleetTable($rows, [string]$vmrunExe, [int]$rfSec) {
             Write-Host " " -NoNewline
             Write-Host (Fit-Col $r.BwStr 6) -ForegroundColor White -NoNewline
             Write-Host " " -NoNewline
-            Write-Host (Fit-Col $r.AgeStr 4) -ForegroundColor DarkGray -NoNewline
+            $ageCol = if ($r.AgeSec -ge 3600) { "DarkYellow" } elseif ($r.AgeSec -ge 900) { "Yellow" } else { "DarkGray" }
+            Write-Host (Fit-Col $r.AgeStr 4) -ForegroundColor $ageCol -NoNewline
             Write-Host " |" -ForegroundColor Cyan
             $lines++
         }
@@ -263,7 +271,7 @@ function Render-FleetTable($rows, [string]$vmrunExe, [int]$rfSec) {
 
     Write-Host $sepBar -ForegroundColor DarkCyan; $lines++
     $rfTxt = if ($rfSec -gt 0) { "ON (${rfSec}s)" } else { "OFF" }
-    $foot  = "Auto-Refresh: $rfTxt  |  [R] Refresh  |  [E] Export CSV  |  [A] Set Interval  |  [Q] Quit"
+    $foot  = "Auto-Refresh: $rfTxt  |  [R] Refresh  |  [E] Export CSV  |  [A] Interval  |  [Q] Quit  |  OK*=SmartSNI"
     if ($noDataCnt -gt 0) { $foot += "  (NO-DATA=$noDataCnt)" }
     Write-Host ("| " + (Fit-Col $foot ($W - 4)) + " |") -ForegroundColor Gray; $lines++
     Write-Host $topBar -ForegroundColor Cyan; $lines++
@@ -277,7 +285,7 @@ function Render-FleetTable($rows, [string]$vmrunExe, [int]$rfSec) {
 
 function Export-FleetCsv($rows, [string]$outFile) {
     $rows = @($rows | Where-Object { $null -ne $_ })
-    $rows | Select-Object VmName, State, EgressIp, IspGeo, Jscid, IpStatus, Linked, EarnedNum, BwMb, RamStr, AgeStr, Uuid, Version, Alert |
+    $rows | Select-Object VmName, State, EgressIp, IspGeo, Jscid, SmartSni, IpStatus, Linked, EarnedNum, BwMb, RamStr, AgeStr, Uuid, Version, Alert |
         Export-Csv -Path $outFile -NoTypeInformation -Encoding UTF8
 }
 
