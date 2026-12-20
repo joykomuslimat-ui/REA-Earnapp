@@ -3723,59 +3723,76 @@ try {
     } catch {}
     Write-Host "[+] Akun EarnApp terverifikasi: $acctEmail" -ForegroundColor Green
 
-    # 3. Link device (try activeAppId, fallback earnapp_dashboard and XSRF-TOKEN swap if 403)
+    # 3. Link device (retry hingga 5x bila device baru belum selesai sinkronisasi di server EarnApp -> "not found")
     $linkBody = "{`"uuid`":`"$Uuid`"}"
-    $lResp = Invoke-EarnAppDashboardApi "POST" "link_device?appid=$activeAppId" $linkBody
-    if ($lResp.Code -eq 403 -and $cookieMap.Contains('XSRF-TOKEN')) {
-        $lResp = Invoke-EarnAppDashboardApi "POST" "link_device?appid=$activeAppId" $linkBody $cookieMap['XSRF-TOKEN']
-    }
-    if ($lResp.Code -eq 403) {
-        $altApp = if ($activeAppId -eq 'earnapp') { 'earnapp_dashboard' } else { 'earnapp' }
-        $lResp = Invoke-EarnAppDashboardApi "POST" "link_device?appid=$altApp" $linkBody
-    }
-    if ($lResp.Code -eq 200) {
-        $okLinked = $true
-        $msg = $lResp.Body
-        try {
-            $lj = $lResp.Body | ConvertFrom-Json
-            if ($lj.error) { $okLinked = $false; $msg = [string]$lj.error }
-            elseif ($lj.status) { $msg = [string]$lj.status }
-        } catch {}
-        if ($okLinked -or ($msg -match '(?i)already')) {
-            if ($okLinked) {
-                Write-Host "[+] AUTO-LINK BERHASIL! Device $Uuid ditambahkan ke akun $acctEmail ($msg)." -ForegroundColor Green
-            } else {
-                Write-Host "[+] Device $Uuid sudah terhubung ke akun $acctEmail ($msg)." -ForegroundColor Green
-            }
-            $linkedLabel = if ($acctEmail -and $acctEmail -ne "(verified)") { "LINKED ($acctEmail)" } else { "LINKED" }
+    $linkSuccess = $false
+    $archTagLk = if ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" }
+    for ($devTry = 1; $devTry -le 5; $devTry++) {
+        $lResp = Invoke-EarnAppDashboardApi "POST" "link_device?appid=$activeAppId" $linkBody
+        if ($lResp.Code -eq 403 -and $cookieMap.Contains('XSRF-TOKEN')) {
+            $lResp = Invoke-EarnAppDashboardApi "POST" "link_device?appid=$activeAppId" $linkBody $cookieMap['XSRF-TOKEN']
+        }
+        if ($lResp.Code -eq 403) {
+            $altApp = if ($activeAppId -eq 'earnapp') { 'earnapp_dashboard' } else { 'earnapp' }
+            $lResp = Invoke-EarnAppDashboardApi "POST" "link_device?appid=$altApp" $linkBody
+        }
+        if ($lResp.Code -eq 200) {
+            $okLinked = $true
+            $msg = $lResp.Body
             try {
-                "$Uuid|$linkedLabel" | Set-Content "$BASE_DIR\last_linked.txt" -Encoding ASCII -EA SilentlyContinue
-                $telPath = "$BASE_DIR\telemetry.json"
-                if (Test-Path $telPath) {
-                    $tObj = Get-Content $telPath -Raw -Encoding UTF8 -EA SilentlyContinue | ConvertFrom-Json
-                    if ($tObj) {
-                        $tObj.linked = $linkedLabel
-                        $tObj.uuid   = $Uuid
-                        $tObj.ts     = [int][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-                        $tJson = ($tObj | ConvertTo-Json -Compress)
-                        $tJson | Set-Content $telPath -Encoding ASCII -EA SilentlyContinue
-                        $vmtd = @(
-                            "C:\Program Files\VMware\VMware Tools\vmtoolsd.exe",
-                            "C:\Program Files (x86)\VMware\VMware Tools\vmtoolsd.exe"
-                        ) | Where-Object { Test-Path $_ } | Select-Object -First 1
-                        if ($vmtd) {
-                            $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($tJson))
-                            & $vmtd --cmd "info-set guestinfo.earnapp b64:$b64" 2>$null | Out-Null
+                $lj = $lResp.Body | ConvertFrom-Json
+                if ($lj.error) { $okLinked = $false; $msg = [string]$lj.error }
+                elseif ($lj.status) { $msg = [string]$lj.status }
+            } catch {}
+            if ($okLinked -or ($msg -match '(?i)already')) {
+                if ($okLinked) {
+                    Write-Host "[+] AUTO-LINK BERHASIL! Device $Uuid ditambahkan ke akun $acctEmail ($msg)." -ForegroundColor Green
+                } else {
+                    Write-Host "[+] Device $Uuid sudah terhubung ke akun $acctEmail ($msg)." -ForegroundColor Green
+                }
+                $linkedLabel = if ($acctEmail -and $acctEmail -ne "(verified)") { "LINKED ($acctEmail)" } else { "LINKED" }
+                try {
+                    "$Uuid|$linkedLabel" | Set-Content "$BASE_DIR\last_linked.txt" -Encoding ASCII -EA SilentlyContinue
+                    $telPath = "$BASE_DIR\telemetry.json"
+                    if (Test-Path $telPath) {
+                        $tObj = Get-Content $telPath -Raw -Encoding UTF8 -EA SilentlyContinue | ConvertFrom-Json
+                        if ($tObj) {
+                            $tObj.linked = $linkedLabel
+                            $tObj.uuid   = $Uuid
+                            $tObj.ts     = [int][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+                            $tJson = ($tObj | ConvertTo-Json -Compress)
+                            $tJson | Set-Content $telPath -Encoding ASCII -EA SilentlyContinue
+                            $vmtd = @(
+                                "C:\Program Files\VMware\VMware Tools\vmtoolsd.exe",
+                                "C:\Program Files (x86)\VMware\VMware Tools\vmtoolsd.exe"
+                            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+                            if ($vmtd) {
+                                $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($tJson))
+                                & $vmtd --cmd "info-set guestinfo.earnapp b64:$b64" 2>$null | Out-Null
+                            }
                         }
                     }
-                }
-            } catch {}
+                } catch {}
+                $linkSuccess = $true
+                break
+            } elseif ($msg -match '(?i)not found' -and $devTry -lt 5) {
+                Write-Host "    [retry $devTry/5] Device baru belum tersinkron di server EarnApp ($msg) -- menunggu 10 detik..." -ForegroundColor DarkGray
+                ("noproxy = `"*`"`nuser-agent = `"earnapp/1.764.57`"`nconnect-timeout = 5`nmax-time = 8" | & $CURL_EXE -4 -fsS -K - "https://client.earnapp.com/is_linked?uuid=$Uuid&appid=win_earnapp.com&version=1.764.57&arch=$archTagLk" 2>$null) | Out-Null
+                Start-Sleep -Seconds 10
+                continue
+            } else {
+                Write-Host "[!] Respon link_device: $msg" -ForegroundColor Yellow
+                Write-Host "    Fallback link manual: https://earnapp.com/r/$Uuid" -ForegroundColor Cyan
+                exit 1
+            }
         } else {
-            Write-Host "[!] Respon link_device: $msg" -ForegroundColor Yellow
+            Write-Host "[!] link_device mengembalikan HTTP $($lResp.Code): $($lResp.Body)" -ForegroundColor Yellow
+            Write-Host "    Fallback link manual: https://earnapp.com/r/$Uuid" -ForegroundColor Cyan
+            exit 1
         }
-    } else {
-        Write-Host "[!] link_device mengembalikan HTTP $($lResp.Code): $($lResp.Body)" -ForegroundColor Yellow
-        Write-Host "    Fallback link manual: https://earnapp.com/r/$Uuid" -ForegroundColor Cyan
+    }
+    if (-not $linkSuccess) {
+        Write-Host "[!] Device belum terdaftar di server EarnApp setelah 5 percobaan. Jalankan 'earnapp-link' 1 menit lagi." -ForegroundColor Yellow
         exit 1
     }
 
