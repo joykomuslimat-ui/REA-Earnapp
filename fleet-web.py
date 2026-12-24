@@ -662,6 +662,29 @@ def worker_power(jid, action, targets):
         min_ram = int(STATE["min_free_ram_mb"])
 
     ok_cnt = 0
+    if action in ("stop_soft", "reset_soft"):
+        mode = "soft"
+        verb = "reset" if action == "reset_soft" else "stop"
+        def _do_soft(item):
+            idx, vmx, info = item
+            nm = info["name"]
+            job_log(jid, f"[{idx}/{len(targets)}] {verb.upper()} ({mode}) {nm}...")
+            rc, out, err = run_vmrun([verb, vmx, mode], timeout=60)
+            if rc == 0:
+                job_log(jid, f"  [+] {nm}: {verb} ({mode}) OK")
+                return True
+            msg = err or out or f"rc={rc}"
+            hint = " -- HDD sibuk/VM macet, coba Force Stop bila perlu" if rc == -2 else ""
+            job_log(jid, f"  [X] {nm}: {msg}{hint}")
+            return False
+        max_w = min(4, len(targets))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_w) as ex:
+            results = list(ex.map(_do_soft, [(i, v, inf) for i, (v, inf) in enumerate(targets, 1)]))
+        ok_cnt = sum(1 for x in results if x)
+        job_log(jid, f"Selesai: {ok_cnt}/{len(targets)} VM sukses.")
+        job_finish(jid, "done" if ok_cnt == len(targets) else "warn")
+        return
+
     for idx, (vmx, info) in enumerate(targets, 1):
         name = info["name"]
         if action == "start_nogui":
@@ -694,18 +717,16 @@ def worker_power(jid, action, targets):
                 job_log(jid, f"  [+] {name}: GUI terbuka")
             else:
                 job_log(jid, f"  [X] {name}: GAGAL ({err or out})")
-        elif action in ("stop_soft", "stop_hard", "reset_soft"):
-            mode = "soft" if action in ("stop_soft", "reset_soft") else "hard"
-            verb = "reset" if action == "reset_soft" else "stop"
-            job_log(jid, f"[{idx}/{len(targets)}] {verb.upper()} ({mode}) {name}...")
-            rc, out, err = run_vmrun([verb, vmx, mode], timeout=55)
+        elif action == "stop_hard":
+            job_log(jid, f"[{idx}/{len(targets)}] STOP (hard) {name}...")
+            rc, out, err = run_vmrun(["stop", vmx, "hard"], timeout=25)
             if rc == 0:
                 ok_cnt += 1
-                job_log(jid, f"  [+] {name}: {verb} ({mode}) OK")
+                job_log(jid, f"  [+] {name}: stop (hard) OK")
             else:
                 job_log(jid, f"  [X] {name}: {err or out}")
             if idx < len(targets):
-                time.sleep(2)
+                time.sleep(1)
     job_log(jid, f"Selesai: {ok_cnt}/{len(targets)} VM sukses.")
     job_finish(jid, "done" if ok_cnt == len(targets) else "warn")
 
@@ -1183,25 +1204,32 @@ function selectHealthy(stoppedOnly){
 
 function selectedIds(){return Array.from(selectedSet);}
 
+function vmByIdx(i){return (fleet && fleet.vms && fleet.vms[i]) || null;}
+function toggleIdx(i, on){const v=vmByIdx(i); if(v) toggleOne(v.vm_id, on);}
+function singlePowerIdx(i, act){const v=vmByIdx(i); if(v) singlePower(v.vm_id, act);}
+function singleGuestIdx(i, act){const v=vmByIdx(i); if(v) singleGuest(v.vm_id, act);}
+function openProxyIdx(i){const v=vmByIdx(i); if(v) openProxy(v.vm_id, v.name);}
+function moreActIdx(sel, i){const v=vmByIdx(i); if(v) moreAct(sel, v.vm_id, v.name);}
+
 function renderTable(){
   const tb = document.getElementById('vmBody');
   if(!fleet || !fleet.vms.length){
     tb.innerHTML = '<tr><td colspan="15" class="mut" style="text-align:center;padding:24px">Tidak ada file .vmx ditemukan di folder VM. Cek tombol Settings.</td></tr>';
     return;
   }
-  tb.innerHTML = fleet.vms.map(v=>{
+  tb.innerHTML = fleet.vms.map((v,i)=>{
     const chk = selectedSet.has(v.vm_id) ? 'checked' : '';
     const diet = v.diet_ok ? `<span style="color:var(--em)">${v.ram_mb}M OK</span>` : `<span style="color:var(--rose)">${v.ram_mb}M NO</span>`;
     const ispShort = v.isp==='-' ? '-' : esc(v.isp.length>13 ? v.isp.slice(0,11)+'..' : v.isp);
     const lkShort = v.linked==='-' ? '-' : esc(v.linked.length>11 ? v.linked.slice(0,9)+'..' : v.linked);
     const ipClr = v.ip_status==='CLEAN' ? 'var(--em)' : (v.ip_status==='BLOCKED' ? 'var(--rose)' : 'var(--mut)');
     const pwrBtn = v.power==='RUNNING'
-      ? `<button class="amb sm" onclick="singlePower('${esc(v.vm_id)}','stop_soft')">Stop</button>`
-      : `<button class="em sm" onclick="singlePower('${esc(v.vm_id)}','start_nogui')">Start</button>`;
+      ? `<button class="amb sm" onclick="singlePowerIdx(${i},'stop_soft')">Stop</button>`
+      : `<button class="em sm" onclick="singlePowerIdx(${i},'start_nogui')">Start</button>`;
     const guestBtns = v.power==='RUNNING'
-      ? `<button class="pri sm" onclick="openProxy('${esc(v.vm_id)}','${esc(v.name)}')">Proxy</button>
-         <button class="sm" onclick="singleGuest('${esc(v.vm_id)}','status')">Stat</button>
-         <select class="sm" style="padding:2px 4px;font-size:11px;width:62px" onchange="moreAct(this,'${esc(v.vm_id)}','${esc(v.name)}')">
+      ? `<button class="pri sm" onclick="openProxyIdx(${i})">Proxy</button>
+         <button class="sm" onclick="singleGuestIdx(${i},'status')">Stat</button>
+         <select class="sm" style="padding:2px 4px;font-size:11px;width:62px" onchange="moreActIdx(this,${i})">
            <option value="">Lain...</option>
            <option value="nongui">Full Non-GUI (gui-off)</option>
            <option value="upgrade_v56">Upgrade v5.6</option>
@@ -1212,10 +1240,10 @@ function renderTable(){
            <option value="gui_on">Restore GUI (gui-on)</option>
            <option value="start_gui">Buka Tab GUI</option>
          </select>`
-      : `<button class="sm" onclick="singlePower('${esc(v.vm_id)}','start_gui')">GUI</button>`;
+      : `<button class="sm" onclick="singlePowerIdx(${i},'start_gui')">GUI</button>`;
     const qNote = v.exclude_default ? ' <span class="badge b-warn">skip</span>' : '';
     return `<tr>
-      <td><input type="checkbox" ${chk} onchange="toggleOne('${esc(v.vm_id)}',this.checked)"></td>
+      <td><input type="checkbox" ${chk} onchange="toggleIdx(${i},this.checked)"></td>
       <td><strong>${esc(v.name)}</strong>${qNote}</td>
       <td>${powerBadge(v.power)}</td>
       <td>${stateBadge(v.state)}</td>
