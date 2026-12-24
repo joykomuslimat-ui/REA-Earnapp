@@ -1,4 +1,4 @@
-# REA-EarnApp VMware VMX Safe Diet Optimizer (v5.4)
+# REA-EarnApp VMware VMX Safe Diet Optimizer (v5.5)
 # Mengoptimalkan file .vmx agar VM jauh lebih ringan di HDD/RAM Host
 # TANPA mengubah jaringan (ethernet), disk (nvme/scsi), UUID/MAC, RAM/CPU,
 # mouse/keyboard (usb_xhci tetap aman), atau VMware Tools / Clipboard / GuestInfo.
@@ -41,6 +41,35 @@ function Find-VmrunExe {
     $cmd = Get-Command "vmrun.exe" -EA SilentlyContinue
     if ($cmd) { return $cmd.Source }
     return ""
+}
+
+function Get-NaturalSortKey([string]$name) {
+    if (-not $name) { return "" }
+    return ([regex]::Replace($name.ToLowerInvariant(), '\d+', { param($m) $m.Value.PadLeft(10, '0') }))
+}
+
+function Get-VmxDisplayLabel([System.IO.FileInfo]$vmxFile) {
+    $base = $vmxFile.BaseName
+    $disp = $base
+    try {
+        $fs = [System.IO.File]::Open($vmxFile.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        try {
+            $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8, $true)
+            $txt = $sr.ReadToEnd()
+            if ($txt -match '(?m)^\s*displayName\s*=\s*"([^"]+)"\s*$') {
+                $cand = $Matches[1].Trim()
+                if ($cand) { $disp = $cand }
+            }
+        } finally {
+            $fs.Dispose()
+        }
+    } catch {}
+    $label = if ($disp -ne $base) { "$disp ($base)" } else { $disp }
+    return @{
+        Display = $disp
+        Label   = $label
+        SortKey = Get-NaturalSortKey $disp
+    }
 }
 
 function Get-RunningVmxSet([string]$vmrunExe) {
@@ -90,7 +119,7 @@ $SAFE_DIET_SETTINGS = [ordered]@{
 }
 
 Write-Host "======================================================================" -ForegroundColor Cyan
-Write-Host "  REA-EARNAPP VMX SAFE DIET OPTIMIZER (v5.4)" -ForegroundColor Cyan
+Write-Host "  REA-EARNAPP VMX SAFE DIET OPTIMIZER (v5.5)" -ForegroundColor Cyan
 Write-Host "  Hemat Disk HDD (.vmem OFF) + GPU 3D/VRAM/Audio OFF | Network & Tools Aman" -ForegroundColor DarkGray
 Write-Host "======================================================================" -ForegroundColor Cyan
 if ($DryRun) { Write-Host "[MODE] DRY-RUN (simulasi saja, tidak mengubah file apa pun)" -ForegroundColor Yellow }
@@ -100,46 +129,56 @@ Write-Host ""
 $vmrunExe = Find-VmrunExe
 $runSet   = Get-RunningVmxSet $vmrunExe
 
-$vmxFiles = @()
+$rawFiles = @()
 if ($SingleVmx) {
     if (-not (Test-Path $SingleVmx)) {
         Write-Host "[ERROR] File .vmx tidak ditemukan: $SingleVmx" -ForegroundColor Red
         exit 1
     }
-    $vmxFiles = @(Get-Item $SingleVmx)
+    $rawFiles = @(Get-Item $SingleVmx)
 } else {
     if (-not (Test-Path $VmRoot)) {
         Write-Host "[ERROR] Folder VM tidak ditemukan: $VmRoot" -ForegroundColor Red
         exit 1
     }
-    $vmxFiles = @(Get-ChildItem -Path $VmRoot -Recurse -File -Filter "*.vmx" -EA SilentlyContinue | Sort-Object FullName)
+    $rawFiles = @(Get-ChildItem -Path $VmRoot -Recurse -File -Filter "*.vmx" -EA SilentlyContinue)
 }
 
-if ($vmxFiles.Count -eq 0) {
+if ($rawFiles.Count -eq 0) {
     Write-Host "[!] Tidak ditemukan file .vmx di: $VmRoot" -ForegroundColor Yellow
     exit 0
 }
 
-$cntApplied = 0
-$cntAlready = 0
-$cntSkipped = 0
+$vmxEntries = @(foreach ($rf in $rawFiles) {
+    $info = Get-VmxDisplayLabel $rf
+    [pscustomobject]@{
+        File    = $rf
+        Label   = $info.Label
+        SortKey = $info.SortKey
+    }
+}) | Sort-Object SortKey, @{ Expression = { $_.File.FullName } }
+
+$cntApplied  = 0
+$cntAlready  = 0
+$cntSkipped  = 0
 $cntRestored = 0
 
-foreach ($f in $vmxFiles) {
+foreach ($ent in $vmxEntries) {
+    $f    = $ent.File
     $full = [System.IO.Path]::GetFullPath($f.FullName)
     $dir  = $f.DirectoryName
-    $name = $f.BaseName
+    $name = $ent.Label
 
     $isRunning = $runSet.ContainsKey($full.ToLowerInvariant()) -or (@(Get-ChildItem -Path $dir -File -Filter "*.vmem" -EA SilentlyContinue).Count -gt 0)
     $isSusp    = @(Get-ChildItem -Path $dir -File -Filter "*.vmss" -EA SilentlyContinue).Count -gt 0
 
     if ($isRunning) {
-        Write-Host ("  [SKIP - RUNNING  ] {0,-18} -> VM sedang menyala! Matikan dulu (Shut Down Guest) lalu jalankan lagi." -f $name) -ForegroundColor Yellow
+        Write-Host ("  [SKIP - RUNNING  ] {0,-24} -> VM sedang menyala! Matikan dulu (Shut Down Guest) lalu jalankan lagi." -f $name) -ForegroundColor Yellow
         $cntSkipped++
         continue
     }
     if ($isSusp) {
-        Write-Host ("  [SKIP - SUSPENDED] {0,-18} -> VM sedang Suspended (.vmss)! Resume lalu Shut Down Guest dulu." -f $name) -ForegroundColor Yellow
+        Write-Host ("  [SKIP - SUSPENDED] {0,-24} -> VM sedang Suspended (.vmss)! Resume lalu Shut Down Guest dulu." -f $name) -ForegroundColor Yellow
         $cntSkipped++
         continue
     }
@@ -148,14 +187,14 @@ foreach ($f in $vmxFiles) {
         $bak = Get-ChildItem -Path $dir -File -Filter "$($f.Name).bak-*" -EA SilentlyContinue |
                Sort-Object LastWriteTime -Descending | Select-Object -First 1
         if (-not $bak) {
-            Write-Host ("  [NO BACKUP       ] {0,-18} -> Tidak ada file backup .bak-*" -f $name) -ForegroundColor DarkGray
+            Write-Host ("  [NO BACKUP       ] {0,-24} -> Tidak ada file backup .bak-*" -f $name) -ForegroundColor DarkGray
             continue
         }
         if ($DryRun) {
-            Write-Host ("  [DRY-RESTORE     ] {0,-18} -> Akan dipulihkan dari $($bak.Name)" -f $name) -ForegroundColor Cyan
+            Write-Host ("  [DRY-RESTORE     ] {0,-24} -> Akan dipulihkan dari $($bak.Name)" -f $name) -ForegroundColor Cyan
         } else {
             Copy-Item -Path $bak.FullName -Destination $full -Force
-            Write-Host ("  [RESTORED        ] {0,-18} -> Dipulihkan dari $($bak.Name)" -f $name) -ForegroundColor Green
+            Write-Host ("  [RESTORED        ] {0,-24} -> Dipulihkan dari $($bak.Name)" -f $name) -ForegroundColor Green
         }
         $cntRestored++
         continue
@@ -172,29 +211,30 @@ foreach ($f in $vmxFiles) {
         }
     }
 
-    # Jika ada ISO CD-ROM terpasang di sata0:1, set startConnected = FALSE agar tidak baca ISO di HDD tiap boot
-    $hasCdIso = ($rawLines -join "`n") -match '(?m)^\s*sata0:1\.deviceType\s*=\s*"cdrom-image"\s*$'
-    if ($hasCdIso) {
-        if (Set-VmxKey $list "sata0:1.startConnected" "FALSE") {
-            $changedKeys += "sata0:1.startConnected=FALSE"
+    # Putuskan auto-mount ISO CD-ROM pada semua bus (sata/ide/scsi) agar tidak baca ISO di HDD tiap boot
+    $cdMatches = [regex]::Matches(($rawLines -join "`n"), '(?m)^\s*((?:sata|ide|scsi)\d+:\d+)\.deviceType\s*=\s*"cdrom-image"\s*$')
+    foreach ($cm in $cdMatches) {
+        $cdBus = $cm.Groups[1].Value
+        if (Set-VmxKey $list "$cdBus.startConnected" "FALSE") {
+            $changedKeys += "$cdBus.startConnected=FALSE"
         }
     }
 
     if ($changedKeys.Count -eq 0) {
-        Write-Host ("  [SUDAH OPTIMAL   ] {0,-18} -> Semua setting diet aman sudah terpasang." -f $name) -ForegroundColor Green
+        Write-Host ("  [SUDAH OPTIMAL   ] {0,-24} -> Semua setting diet aman sudah terpasang." -f $name) -ForegroundColor Green
         $cntAlready++
         continue
     }
 
     if ($DryRun) {
-        Write-Host ("  [DRY-RUN         ] {0,-18} -> {1} setting akan diubah: {2}" -f $name, $changedKeys.Count, ($changedKeys -join ", ")) -ForegroundColor Cyan
+        Write-Host ("  [DRY-RUN         ] {0,-24} -> {1} setting akan diubah: {2}" -f $name, $changedKeys.Count, ($changedKeys -join ", ")) -ForegroundColor Cyan
         $cntApplied++
     } else {
         $ts = Get-Date -Format "yyyyMMdd-HHmmss"
         $bakPath = "$full.bak-$ts"
         Copy-Item -Path $full -Destination $bakPath -Force
         [System.IO.File]::WriteAllLines($full, $list.ToArray(), $utf8NoBom)
-        Write-Host ("  [DIET OK         ] {0,-18} -> {1} setting dioptimalkan (backup: {2})" -f $name, $changedKeys.Count, [System.IO.Path]::GetFileName($bakPath)) -ForegroundColor Green
+        Write-Host ("  [DIET OK         ] {0,-24} -> {1} setting dioptimalkan (backup: {2})" -f $name, $changedKeys.Count, [System.IO.Path]::GetFileName($bakPath)) -ForegroundColor Green
         Write-Host ("                     Perubahan: {0}" -f ($changedKeys -join ", ")) -ForegroundColor DarkGray
         $cntApplied++
     }

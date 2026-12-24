@@ -1,4 +1,4 @@
-# REA-EarnApp Host Local Proxy Share Helper (v5.4)
+# REA-EarnApp Host Local Proxy Share Helper (v5.5)
 # Membantu membuka akses port proxy desktop di PC Host (LokiProxy Desktop, 922S5, PIA S5, dll.)
 # untuk VM VMware secara AMAN (hanya subnet LAN/VMware RFC1918, tidak pernah terekspos ke internet).
 param(
@@ -7,7 +7,7 @@ param(
 
 $ErrorActionPreference = "Continue"
 $ProgressPreference    = "SilentlyContinue"
-$APP_VER               = "v5.4"
+$APP_VER               = "v5.5"
 $FW_RULE_TCP           = "REA-EarnApp-HostProxy-LAN-TCP"
 $FW_RULE_UDP           = "REA-EarnApp-HostProxy-LAN-UDP"
 $FW_GROUP              = "REAEarnAppHostProxy"
@@ -19,6 +19,13 @@ function Test-IsAdmin {
     try {
         return ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     } catch { return $false }
+}
+
+function Test-ValidIpv4([string]$ip) {
+    if (-not $ip -or $ip -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { return $false }
+    $parsedIp = $null
+    if (-not [System.Net.IPAddress]::TryParse($ip, [ref]$parsedIp)) { return $false }
+    return ($parsedIp.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork)
 }
 
 function Get-HostAdapterSummary {
@@ -51,29 +58,45 @@ function Get-HostAdapterSummary {
 
 function Get-CandidateProxyListeners {
     $skipProcs = @("System", "Idle", "svchost", "lsass", "services", "wininit", "spoolsv", "MsMpEng", "SearchIndexer", "vmware-hostd", "vmware-authd", "vmnat", "vmnetdhcp", "sqlservr", "SystemSettings")
-    $list = @()
+    $dedup = [ordered]@{}
     try {
         $procMap = @{}
         Get-Process -EA SilentlyContinue | ForEach-Object { $procMap[[int]$_.Id] = $_.ProcessName }
         $conns = @(Get-NetTCPConnection -State Listen -EA SilentlyContinue | Where-Object {
-            $_.LocalPort -ge 1080 -and $_.LocalPort -le 65535 -and $_.LocalAddress -notmatch '^::'
+            $_.LocalPort -ge 1080 -and $_.LocalPort -le 65535 -and $_.LocalAddress -notmatch '^fe80:'
         } | Sort-Object LocalPort, LocalAddress)
         foreach ($c in $conns) {
             $pidNum = [int]$c.OwningProcess
             if ($pidNum -le 4) { continue }
             $pName = if ($procMap.ContainsKey($pidNum)) { $procMap[$pidNum] } else { "PID-$pidNum" }
             if ($skipProcs -contains $pName) { continue }
-            $isLoop = ($c.LocalAddress -match '^127\.')
-            $list += [pscustomobject]@{
-                Address  = $c.LocalAddress
-                Port     = [int]$c.LocalPort
-                Process  = $pName
-                PID      = $pidNum
-                VmReady  = (-not $isLoop)
+
+            $addrRaw = [string]$c.LocalAddress
+            $isLoop  = ($addrRaw -match '^127\.' -or $addrRaw -eq '::1')
+            $dispAddr = if ($addrRaw -eq '::') { "0.0.0.0/[::]" } elseif ($addrRaw -eq '::1') { "[::1]" } else { $addrRaw }
+            $vmReady = (-not $isLoop)
+            $key = "$pidNum|$($c.LocalPort)"
+
+            if (-not $dedup.Contains($key)) {
+                $dedup[$key] = [pscustomobject]@{
+                    Address = $dispAddr
+                    Port    = [int]$c.LocalPort
+                    Process = $pName
+                    PID     = $pidNum
+                    VmReady = $vmReady
+                }
+            } else {
+                $existing = $dedup[$key]
+                if ($vmReady -and (-not $existing.VmReady)) {
+                    $existing.Address = $dispAddr
+                    $existing.VmReady = $true
+                } elseif ($addrRaw -eq '0.0.0.0' -and $existing.Address -eq '0.0.0.0/[::]') {
+                    $existing.Address = '0.0.0.0'
+                }
             }
         }
     } catch {}
-    return $list
+    return @($dedup.Values)
 }
 
 function Get-PortProxyV4Rules {
@@ -187,12 +210,12 @@ function Show-HostProxyStatus {
     }
 
     Write-Host ""
-    Write-Host "  [4] Port TCP Listening Non-Sistem di PC Host (port >= 1080, maks 15):" -ForegroundColor Cyan
+    Write-Host "  [4] Port TCP Listening Non-Sistem di PC Host (port >= 1080, IPv4 & Dual-Stack, maks 15):" -ForegroundColor Cyan
     if ($listn.Count -gt 0) {
         $maxShow = [Math]::Min($listn.Count, 15)
         for ($i = 0; $i -lt $maxShow; $i++) {
             $it = $listn[$i]
-            $stTxt = if ($it.VmReady) { "[SIAP VM]" } else { "[127.0.0.1 SAJA - butuh menu [2] / ubah app ke 0.0.0.0]" }
+            $stTxt = if ($it.VmReady) { "[SIAP VM]" } else { "[LOOPBACK SAJA - butuh menu [2] / ubah app ke 0.0.0.0]" }
             $stCol = if ($it.VmReady) { "Green" } else { "Yellow" }
             Write-Host ("      - {0,-15}:{1,-5}  ({2,-18})  {3}" -f $it.Address, $it.Port, $it.Process, $stTxt) -ForegroundColor $stCol
         }
@@ -270,8 +293,8 @@ while ($true) {
         $defAddr = if ($recIp) { $recIp } else { "0.0.0.0" }
         $lAddr = (Read-Host "  IP Listen di PC Host [Enter = $defAddr]").Trim()
         if (-not $lAddr) { $lAddr = $defAddr }
-        if ($lAddr -ne "0.0.0.0" -and $lAddr -notmatch '^\d{1,3}(\.\d{1,3}){3}$') {
-            Write-Host "  [ERROR] IP Listen tidak valid: $lAddr" -ForegroundColor Red
+        if ($lAddr -ne "0.0.0.0" -and (-not (Test-ValidIpv4 $lAddr))) {
+            Write-Host "  [ERROR] IPv4 Listen tidak valid: $lAddr" -ForegroundColor Red
             Start-Sleep -Seconds 2
             continue
         }

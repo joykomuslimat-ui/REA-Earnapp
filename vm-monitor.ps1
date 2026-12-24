@@ -1,6 +1,7 @@
-# REA-EarnApp Host Multi-VM Monitor (v5.4)
+# REA-EarnApp Host Multi-VM Monitor (v5.5)
 # Membaca telemetri VMware Tools GuestInfo (guestinfo.earnapp) dari semua VM yang berjalan
 # di PC Host secara langsung (tembus Kill-Switch, 0% trafik proxy, tanpa perlu login VM).
+# v5.5: Parallel vmrun (~1s untuk 13+ VM), baca displayName asli .vmx, natural sort, & deteksi PROXY-DN / STALE.
 param(
     [int]$Interval = 30,
     [switch]$Once,
@@ -10,7 +11,7 @@ param(
 
 $ErrorActionPreference = "Continue"
 $ProgressPreference    = "SilentlyContinue"
-$APP_VER               = "v5.4"
+$APP_VER               = "v5.5"
 $script:NEEDS_CLS      = $true
 $script:LAST_LINES     = 0
 
@@ -50,6 +51,30 @@ function Fit-Col([string]$text, [int]$width) {
     return ($s.Substring(0, $width - 3) + "...")
 }
 
+function Get-NaturalSortKey([string]$name) {
+    if (-not $name) { return "" }
+    return ([regex]::Replace($name.ToLowerInvariant(), '\d+', { param($m) $m.Value.PadLeft(10, '0') }))
+}
+
+function Get-VmxDisplayName([string]$vmxPath) {
+    $fallback = [System.IO.Path]::GetFileNameWithoutExtension($vmxPath)
+    if (-not $vmxPath -or -not (Test-Path $vmxPath)) { return $fallback }
+    try {
+        $fs = [System.IO.File]::Open($vmxPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        try {
+            $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8, $true)
+            $txt = $sr.ReadToEnd()
+            if ($txt -match '(?m)^\s*displayName\s*=\s*"([^"]+)"\s*$') {
+                $dn = $Matches[1].Trim()
+                if ($dn) { return $dn }
+            }
+        } finally {
+            $fs.Dispose()
+        }
+    } catch {}
+    return $fallback
+}
+
 function Decode-GuestInfoPayload([string]$rawVal) {
     if (-not $rawVal) { return $null }
     $s = $rawVal.Trim()
@@ -80,34 +105,41 @@ function Format-Age([object]$tsEpoch) {
 
 function Build-FleetRow([string]$vmName, [string]$vmxPath, $data) {
     $row = [ordered]@{
-        VmName    = $vmName
-        VmxPath   = $vmxPath
-        State     = "NO-DATA"
-        StateCol  = "DarkGray"
-        EgressIp  = "-"
-        IspGeo    = "-"
-        Jscid     = "-"
-        IpStatus  = "-"
-        Linked    = "-"
-        EarnedNum = 0.0
-        EarnedStr = "-"
-        BwMb      = 0.0
-        BwStr     = "-"
-        RamStr    = "-"
-        AgeStr    = "-"
-        AgeSec    = -1
-        SmartSni  = $false
-        Uuid      = ""
-        Version   = "-"
-        Alert     = ""
+        VmName      = $vmName
+        VmxPath     = $vmxPath
+        SortKey     = Get-NaturalSortKey $vmName
+        State       = "NO-DATA"
+        StateCol    = "DarkGray"
+        EgressIp    = "-"
+        IspGeo      = "-"
+        Jscid       = "-"
+        IpStatus    = "-"
+        Linked      = "-"
+        EarnedNum   = 0.0
+        EarnedStr   = "-"
+        BwMb        = 0.0
+        BwStr       = "-"
+        RamStr      = "-"
+        AgeStr      = "-"
+        AgeSec      = -1
+        SmartSni    = $false
+        Proxy       = "-"
+        ProxyScheme = "-"
+        ProxyDown   = ""
+        Uuid        = ""
+        Version     = "-"
+        Alert       = ""
     }
     if ($null -eq $data) { return [pscustomobject]$row }
 
-    $row.Version  = if ($data.v) { [string]$data.v } else { "-" }
-    $row.EgressIp = if ($data.egress_ip) { [string]$data.egress_ip } else { "-" }
-    $row.Uuid     = if ($data.uuid) { [string]$data.uuid } else { "" }
-    $row.Alert    = if ($data.peer_alert) { [string]$data.peer_alert } else { "" }
-    $row.AgeStr   = Format-Age $data.ts
+    $row.Version     = if ($data.v) { [string]$data.v } else { "-" }
+    $row.EgressIp    = if ($data.egress_ip) { [string]$data.egress_ip } else { "-" }
+    $row.Proxy       = if ($data.proxy) { [string]$data.proxy } else { "-" }
+    $row.ProxyScheme = if ($data.proxy_scheme) { [string]$data.proxy_scheme } else { "-" }
+    $row.ProxyDown   = if ($data.proxy_down) { [string]$data.proxy_down } else { "" }
+    $row.Uuid        = if ($data.uuid) { [string]$data.uuid } else { "" }
+    $row.Alert       = if ($data.peer_alert) { [string]$data.peer_alert } else { "" }
+    $row.AgeStr      = Format-Age $data.ts
     if ($null -ne $data.ts -and "$($data.ts)" -match '^\d+$') {
         $row.AgeSec = [Math]::Max(0, ([int][DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [int]$data.ts))
     }
@@ -154,12 +186,16 @@ function Build-FleetRow([string]$vmName, [string]$vmxPath, $data) {
 
     $tunRun = ([string]$data.tunnel -eq "Running")
     $bwRun  = ([string]$data.bw_svc -eq "Running")
-    if ($row.Alert) {
+    if ($row.ProxyDown -or (-not $tunRun)) {
+        $row.State    = if ($row.ProxyDown) { "PROXY-DN" } else { "OFFLINE" }
+        $row.StateCol = "Red"
+        $row.Jscid    = "DOWN"
+    } elseif ($row.Alert) {
         $row.State = "CUJO/SNI"; $row.StateCol = "Red"
     } elseif ($ipSt -match '^BLOCKED') {
         $row.State = "IP-BLK"; $row.StateCol = "Red"
-    } elseif (-not $tunRun) {
-        $row.State = "OFFLINE"; $row.StateCol = "Red"
+    } elseif ($row.AgeSec -ge 900) {
+        $row.State = "STALE"; $row.StateCol = "DarkYellow"
     } elseif ($bwRun -and $jscidOk) {
         $row.State = "ONLINE"; $row.StateCol = "Green"
     } else {
@@ -168,32 +204,89 @@ function Build-FleetRow([string]$vmName, [string]$vmxPath, $data) {
     return [pscustomobject]$row
 }
 
+function Invoke-ParallelVmrunRead([string]$vmrunExe, [string[]]$vmxList, [string]$hostType = "ws", [int]$timeoutMs = 5000) {
+    $results = @{}
+    foreach ($v in $vmxList) { $results[$v] = @{ Ok = $false; Raw = "" } }
+    if (-not $vmrunExe -or $vmxList.Count -eq 0) { return $results }
+
+    $procs = @{}
+    foreach ($vmx in $vmxList) {
+        try {
+            $qVmx = "`"" + $vmx.Replace('"', '\"') + "`""
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName               = $vmrunExe
+            $psi.Arguments              = "-T $hostType readVariable $qVmx guestVar earnapp"
+            $psi.UseShellExecute        = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError  = $true
+            $psi.CreateNoWindow         = $true
+            $p = [System.Diagnostics.Process]::Start($psi)
+            $procs[$vmx] = @{
+                Proc   = $p
+                OutTsk = $p.StandardOutput.ReadToEndAsync()
+                ErrTsk = $p.StandardError.ReadToEndAsync()
+            }
+        } catch {}
+    }
+
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $timeoutMs) {
+        $pending = $false
+        foreach ($v in $procs.Keys) {
+            if (-not $procs[$v].Proc.HasExited) { $pending = $true; break }
+        }
+        if (-not $pending) { break }
+        Start-Sleep -Milliseconds 50
+    }
+
+    foreach ($v in $procs.Keys) {
+        $entry = $procs[$v]
+        try {
+            if (-not $entry.Proc.HasExited) {
+                $entry.Proc.Kill()
+                $entry.Proc.WaitForExit(200) | Out-Null
+            } elseif ($entry.Proc.ExitCode -eq 0) {
+                $val = ($entry.OutTsk.GetAwaiter().GetResult()).Trim()
+                $results[$v] = @{ Ok = $true; Raw = $val }
+            }
+        } catch {}
+        try { $entry.Proc.Dispose() } catch {}
+    }
+    return $results
+}
+
 function Collect-FleetRows([string]$vmrunExe, [string]$mockPath) {
     $rows = @()
     if ($mockPath -and (Test-Path $mockPath)) {
         $items = Get-Content -Path $mockPath -Raw -Encoding UTF8 | ConvertFrom-Json
         foreach ($it in @($items)) {
-            $vn = if ($it.vm_name) { [string]$it.vm_name } else { "mock-vm" }
-            $vp = if ($it.vmx) { [string]$it.vmx } else { "$vn.vmx" }
+            $vp = if ($it.vmx) { [string]$it.vmx } else { "" }
+            $vn = if ($it.vm_name) { [string]$it.vm_name } elseif ($vp) { Get-VmxDisplayName $vp } else { "mock-vm" }
+            if (-not $vp) { $vp = "$vn.vmx" }
             $payload = if ($it.PSObject.Properties.Name -contains 'raw_guestinfo') { Decode-GuestInfoPayload ([string]$it.raw_guestinfo) } else { $it }
             $rows += (Build-FleetRow $vn $vp $payload)
         }
-        return ,$rows
+        $sortedMock = @($rows | Sort-Object SortKey, VmxPath)
+        return ,$sortedMock
     }
 
     if (-not $vmrunExe) { return ,$rows }
     $listOut = & $vmrunExe list 2>$null
     $vmxList = @($listOut | Where-Object { $_ -and $_ -notmatch '^Total running VMs:' -and $_ -match '\.vmx\s*$' } | ForEach-Object { $_.Trim() })
+    if ($vmxList.Count -eq 0) { return ,$rows }
+
+    $wsRes = Invoke-ParallelVmrunRead $vmrunExe $vmxList "ws" 5000
+    $needPlayer = @($vmxList | Where-Object { -not $wsRes[$_].Ok -or -not $wsRes[$_].Raw })
+    $plRes = if ($needPlayer.Count -gt 0) { Invoke-ParallelVmrunRead $vmrunExe $needPlayer "player" 4000 } else { @{} }
+
     foreach ($vmx in $vmxList) {
-        $vmName = [System.IO.Path]::GetFileNameWithoutExtension($vmx)
-        $rawVal = (& $vmrunExe -T ws readVariable $vmx guestVar earnapp 2>$null | Out-String).Trim()
-        if ($LASTEXITCODE -ne 0 -or -not $rawVal) {
-            $rawVal = (& $vmrunExe -T player readVariable $vmx guestVar earnapp 2>$null | Out-String).Trim()
-        }
+        $vmName = Get-VmxDisplayName $vmx
+        $rawVal = if ($wsRes[$vmx].Raw) { $wsRes[$vmx].Raw } elseif ($plRes.ContainsKey($vmx)) { $plRes[$vmx].Raw } else { "" }
         $payload = Decode-GuestInfoPayload $rawVal
         $rows += (Build-FleetRow $vmName $vmx $payload)
     }
-    return ,$rows
+    $sortedRows = @($rows | Sort-Object SortKey, VmxPath)
+    return ,$sortedRows
 }
 
 function Render-FleetTable($rows, [string]$vmrunExe, [int]$rfSec) {
@@ -205,7 +298,7 @@ function Render-FleetTable($rows, [string]$vmrunExe, [int]$rfSec) {
     $totalVms   = @($rows).Count
     $onlineCnt  = @($rows | Where-Object { $_.State -eq "ONLINE" }).Count
     $waitCnt    = @($rows | Where-Object { $_.State -eq "WAIT-JS" }).Count
-    $blockedCnt = @($rows | Where-Object { $_.State -in @("CUJO/SNI", "IP-BLK", "OFFLINE") }).Count
+    $blockedCnt = @($rows | Where-Object { $_.State -in @("CUJO/SNI", "IP-BLK", "OFFLINE", "PROXY-DN", "STALE") }).Count
     $noDataCnt  = @($rows | Where-Object { $_.State -eq "NO-DATA" }).Count
     $sumEarned  = 0.0
     $sumBwMb    = 0.0
@@ -226,7 +319,7 @@ function Render-FleetTable($rows, [string]$vmrunExe, [int]$rfSec) {
     Write-Host $topBar -ForegroundColor Cyan; $lines++
     $hdr = "REA-EARNAPP MULTI-VM FLEET MONITOR $APP_VER  |  VMware GuestInfo Zero-Traffic  |  " + (Get-Date -Format "yyyy-MM-dd HH:mm:ss")
     Write-Host ("| " + (Fit-Col $hdr ($W - 4)) + " |") -ForegroundColor Cyan; $lines++
-    $sumLine = ("VMs: {0}  |  ONLINE: {1}  |  WAIT: {2}  |  BLOCKED/OFF: {3}  |  TOTAL EARNED: `${4:N4}  |  BW: {5}" -f $totalVms, $onlineCnt, $waitCnt, $blockedCnt, $sumEarned, $sumBwStr)
+    $sumLine = ("VMs: {0}  |  ONLINE: {1}  |  WAIT: {2}  |  DOWN/BLK: {3}  |  TOTAL EARNED: `${4:N4}  |  BW: {5}" -f $totalVms, $onlineCnt, $waitCnt, $blockedCnt, $sumEarned, $sumBwStr)
     Write-Host ("| " + (Fit-Col $sumLine ($W - 4)) + " |") -ForegroundColor Green; $lines++
     Write-Host $topBar -ForegroundColor Cyan; $lines++
 
@@ -252,7 +345,7 @@ function Render-FleetTable($rows, [string]$vmrunExe, [int]$rfSec) {
             Write-Host " " -NoNewline
             Write-Host (Fit-Col $r.IspGeo 18) -ForegroundColor Gray -NoNewline
             Write-Host " " -NoNewline
-            $jCol = if ($r.Jscid -match '^OK') { "Green" } elseif ($r.Jscid -eq 'BLK') { "Red" } else { "Yellow" }
+            $jCol = if ($r.Jscid -match '^OK') { "Green" } elseif ($r.Jscid -in @('BLK', 'DOWN')) { "Red" } else { "Yellow" }
             Write-Host (Fit-Col $r.Jscid 7) -ForegroundColor $jCol -NoNewline
             Write-Host " " -NoNewline
             $iCol = if ($r.IpStatus -match '^CLEAN') { "Green" } elseif ($r.IpStatus -match '^BLOCKED') { "Red" } else { "DarkGray" }
@@ -288,7 +381,7 @@ function Render-FleetTable($rows, [string]$vmrunExe, [int]$rfSec) {
 
 function Export-FleetCsv($rows, [string]$outFile) {
     $rows = @($rows | Where-Object { $null -ne $_ })
-    $rows | Select-Object VmName, State, EgressIp, IspGeo, Jscid, SmartSni, IpStatus, Linked, EarnedNum, BwMb, RamStr, AgeStr, Uuid, Version, Alert |
+    $rows | Select-Object VmName, State, EgressIp, IspGeo, Jscid, SmartSni, IpStatus, Linked, EarnedNum, BwMb, RamStr, AgeStr, Proxy, ProxyScheme, ProxyDown, Uuid, Version, Alert |
         Export-Csv -Path $outFile -NoTypeInformation -Encoding UTF8
 }
 

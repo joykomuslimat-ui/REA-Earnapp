@@ -1,6 +1,6 @@
 #Requires -RunAsAdministrator
 # ==============================================================================
-#  EarnApp Windows Full SOCKS5/HTTP Tunnel + Official Windows Bandwidth Engine (v5.4)
+#  EarnApp Windows Full SOCKS5/HTTP Tunnel + Official Windows Bandwidth Engine (v5.5)
 #  - Universal 32-bit (x86) & 64-bit (x64) OS support with PE header verification
 #  - Full SOCKS5/HTTP TUN tunnel (Remote & Local/LAN On-Link, tun2socks + WinTun)
 #  - Fail-closed Windows Firewall Kill-Switch (IPv4 + IPv6, RDP/LAN safe)
@@ -41,7 +41,7 @@ $WT_ARCH   = if ($IS_OS_64) { "amd64" } else { "x86" }
 
 try { if (-not $CheckOnly -and $Host.UI -and $Host.UI.RawUI) { Clear-Host } } catch {}
 HR
-Write-Host "  EARNAPP WINDOWS + FULL SOCKS5/HTTP PROXY INSTALLER (v5.4)" -ForegroundColor Cyan
+Write-Host "  EARNAPP WINDOWS + FULL SOCKS5/HTTP PROXY INSTALLER (v5.5)" -ForegroundColor Cyan
 Write-Host "  Remote & Lokal IP:PORT | SmartSNI Anti-xFi/CUJO | Smart Self-Heal" -ForegroundColor DarkGray
 HR
 Write-Host ""
@@ -173,6 +173,30 @@ function Parse-Socks5Spec([string]$rawSpec) {
     return @{ Ok = $true; IsLoopback = $false; Host = $rh; Port = $rp; User = $ru; Pass = $rpw; Scheme = $rsch; Error = "" }
 }
 
+function Get-InstalledEarnAppVer {
+    foreach ($p in @("C:\Program Files (x86)\EarnApp\earnapp.exe", "C:\Program Files\EarnApp\earnapp.exe")) {
+        if (Test-Path $p) {
+            try {
+                $fv = (Get-Item $p -EA SilentlyContinue).VersionInfo.FileVersion
+                if ($fv -and $fv -match '(\d+\.\d+\.\d+)') { return $Matches[1] }
+            } catch {}
+        }
+    }
+    return "1.764.57"
+}
+
+function Get-PeerJsProbeIps {
+    $dyn = @()
+    try {
+        $dyn = @([System.Net.Dns]::GetHostAddresses("proxyjs.bright-sdk.com") |
+            Where-Object { $_.AddressFamily -eq 'InterNetwork' } |
+            ForEach-Object { $_.IPAddressToString } |
+            Where-Object { $_ -and $_ -notmatch '^(127\.|0\.0\.0\.0$)' })
+    } catch {}
+    $all = @($dyn + @("15.197.193.114", "3.33.193.183", "3.93.139.27") | Select-Object -Unique)
+    return @($all | Select-Object -First 4)
+}
+
 function Test-EarnAppProxyHealth([string]$pHost, [string]$pPort, [string]$pUser, [string]$pPass, [string]$pScheme = "socks5") {
     $res = [ordered]@{
         ProxyAlive      = $false
@@ -281,7 +305,8 @@ function Test-EarnAppProxyHealth([string]$pHost, [string]$pPort, [string]$pUser,
     }
     if (-not $probeUuid) { $probeUuid = "sdk-win-" + ([System.Guid]::NewGuid().ToString("N").ToLower()) }
     $archTag = if ($IS_OS_64) { "x64" } else { "x86" }
-    $rawEaBlk = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nuser-agent = `"earnapp/1.764.57`"`nconnect-timeout = 6`nmax-time = 10" | & $cExe -4 -fs -K - "https://client.earnapp.com/is_ip_blocked?uuid=$probeUuid&version=1.764.57&arch=$archTag&appid=win_earnapp.com" 2>$null | Out-String).Trim()
+    $eaVer   = Get-InstalledEarnAppVer
+    $rawEaBlk = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nuser-agent = `"earnapp/$eaVer`"`nconnect-timeout = 6`nmax-time = 10" | & $cExe -4 -fs -K - "https://client.earnapp.com/is_ip_blocked?uuid=$probeUuid&version=$eaVer&arch=$archTag&appid=win_earnapp.com" 2>$null | Out-String).Trim()
     if ($LASTEXITCODE -eq 0 -and $rawEaBlk -match '^\s*\{') {
         try {
             $eb = $rawEaBlk | ConvertFrom-Json
@@ -289,9 +314,9 @@ function Test-EarnAppProxyHealth([string]$pHost, [string]$pPort, [string]$pUser,
         } catch {}
     }
 
-    # Multi-Domain PeerJS Probe (v5.3 SmartSNI + Auto-Retry curl 97/28):
+    # Multi-Domain PeerJS Probe (v5.5 SmartSNI + Dynamic DNS + Auto-Retry curl 97/28):
     # 1. Uji proxyjs.bright-sdk.com terlebih dulu (jalur SmartSNI 01_direct, lolos Comcast xFi & Charter CUJO!)
-    $peerIps = @("15.197.193.114", "3.33.193.183", "3.93.139.27")
+    $peerIps = Get-PeerJsProbeIps
     $goodIp  = "15.197.193.114"
     $bsRst   = 0
     foreach ($pip in $peerIps) {
@@ -536,6 +561,16 @@ foreach ($s in @("luminati_net_updater_win_earnapp_com", "EarnAppTunnel", "EarnA
 }
 Get-Process -Name "tun2socks", "distributed_compute_sdk", "earnapp", "net_updater32" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
 Start-Sleep -Seconds 2
+Remove-Item "$BASE\.maintenance" -Force -EA SilentlyContinue
+# Bersihkan rute /32 bypass lama (proxy IP + DNS) sebelum menghapus rule firewall
+$oldKsIp = ""
+try {
+    $afOld = Get-NetFirewallRule -DisplayName "EarnApp-KS-Allow-Proxy-TCP" -EA SilentlyContinue | Get-NetFirewallAddressFilter -EA SilentlyContinue | Select-Object -First 1
+    if ($afOld -and $afOld.RemoteAddress -match '^(\d{1,3}(?:\.\d{1,3}){3})(?:/32)?$') { $oldKsIp = $Matches[1] }
+} catch {}
+foreach ($rtIp in @("1.1.1.1", "8.8.8.8", $oldKsIp)) {
+    if ($rtIp) { route delete $rtIp mask 255.255.255.255 2>$null | Out-Null }
+}
 Set-NetFirewallProfile -Profile Domain,Public,Private -DefaultOutboundAction Allow -EA SilentlyContinue
 Remove-NetFirewallRule -Group $FW_GROUP -EA SilentlyContinue | Out-Null
 Get-NetFirewallRule -EA SilentlyContinue | Where-Object { $_.DisplayName -match 'EarnApp' } | Remove-NetFirewallRule -EA SilentlyContinue | Out-Null
@@ -936,9 +971,9 @@ OK "Config tersimpan: $CFG_FILE"
 LOG "Menulis proxy-supervisor.ps1 & perintah CLI..."
 
 $supervisorScript = @'
-# EarnApp Proxy Supervisor for Windows (v5.4)
+# EarnApp Proxy Supervisor for Windows (v5.5)
 # Equivalent: start-proxy.sh (Linux gf1_decoded.sh)
-# Full SOCKS5/HTTP TUN tunnel (Remote & Local/LAN On-Link) + Fail-Closed Kill-Switch + SmartSNI + Resilient Auto-Reconnect.
+# Full SOCKS5/HTTP TUN tunnel (Remote & Local/LAN On-Link) + Fail-Closed Kill-Switch + SmartSNI + Live Offline Telemetry.
 
 $ErrorActionPreference = "Continue"
 
@@ -961,6 +996,7 @@ $LINK_CACHE_FILE  = "$BASE_DIR\last_linked.txt"
 $TELEMETRY_FILE   = "$BASE_DIR\telemetry.json"
 $EGRESS_META_FILE = "$BASE_DIR\egress_meta.json"
 $SMARTSNI_FILE    = "$BASE_DIR\smartsni_state.txt"
+$MAINT_LOCK_FILE  = "$BASE_DIR\.maintenance"
 $HOSTS_FILE       = "$env:SystemRoot\System32\drivers\etc\hosts"
 $SMARTSNI_TAG     = "# EarnAppTunnel-SmartSNI"
 $SHIELD_REGEX     = 'safebrowse\.io|cujo\.io|charter|spectrum|xfinity|comcast|cox\.|telus|rogers|shaw\.ca|videotron|sky\.com|vodafone|bt\.com|ee\.co\.uk|t-mobile|f-secure|plume|bitdefender|mcafee|netgear|armor|opendns|umbrella|cleanbrowsing|adguard|nextdns|fortiguard|block\.|warn\.html|blocked'
@@ -993,6 +1029,7 @@ $script:KS_ENABLED_LAST  = $true
 $script:CLOCK_SYNCED     = $false
 $script:SMARTSNI_ACTIVE  = $false
 $script:SMARTSNI_LAST_AT = [DateTime]::MinValue
+$script:LAST_DOWN_TEL_AT = [DateTime]::MinValue
 
 if (-not (Test-Path $LOG_DIR)) {
     New-Item -ItemType Directory -Force -Path $LOG_DIR | Out-Null
@@ -1560,7 +1597,7 @@ function Sync-ClockUtc([string]$proxyIp, [string]$proxyPort, [string]$proxyUser,
 }
 
 # ==============================================================================
-# SmartSNI Anti-xFi / Anti-CUJO Engine (v5.2)
+# SmartSNI Anti-xFi / Anti-CUJO Engine (v5.5)
 # Mendeteksi secara dinamis jika SPKI sertifikat proxyjs.brdtnet.com tidak cocok
 # dengan BrightData sdk_cert_pins.json sementara proxyjs.bright-sdk.com valid.
 # Dengan mengarahkan DNS proxyjs.brdtnet.com -> 127.0.0.1 di hosts, strategi
@@ -1680,6 +1717,30 @@ function Set-SmartSniHostsEntry([bool]$enable) {
     }
 }
 
+function Get-PeerJsProbeIps {
+    $dyn = @()
+    try {
+        $dyn = @([System.Net.Dns]::GetHostAddresses("proxyjs.bright-sdk.com") |
+            Where-Object { $_.AddressFamily -eq 'InterNetwork' } |
+            ForEach-Object { $_.IPAddressToString } |
+            Where-Object { $_ -and $_ -notmatch '^(127\.|0\.0\.0\.0$)' })
+    } catch {}
+    $all = @($dyn + @("15.197.193.114", "3.33.193.183", "3.93.139.27") | Select-Object -Unique)
+    return @($all | Select-Object -First 4)
+}
+
+function Test-MaintenanceActive {
+    if (-not (Test-Path $MAINT_LOCK_FILE)) { return $false }
+    try {
+        $fi = Get-Item $MAINT_LOCK_FILE -EA SilentlyContinue
+        if ($fi -and ([DateTime]::UtcNow - $fi.LastWriteTimeUtc).TotalSeconds -le 150) {
+            return $true
+        }
+        Remove-Item $MAINT_LOCK_FILE -Force -EA SilentlyContinue
+    } catch {}
+    return $false
+}
+
 function Sync-PeerJsSmartSni([bool]$forceCheck = $false) {
     $elapsedHrs = ((Get-Date) - $script:SMARTSNI_LAST_AT).TotalHours
     if (-not $forceCheck -and $elapsedHrs -lt 6) { return $script:SMARTSNI_ACTIVE }
@@ -1708,7 +1769,7 @@ function Sync-PeerJsSmartSni([bool]$forceCheck = $false) {
 
     $spkiBrdt   = ""
     $spkiBright = ""
-    foreach ($gaIp in @("15.197.193.114", "3.33.193.183")) {
+    foreach ($gaIp in (Get-PeerJsProbeIps)) {
         if (-not $spkiBrdt)   { $spkiBrdt   = Get-RemoteTlsSpki $gaIp 443 "proxyjs.brdtnet.com" 6000 }
         if (-not $spkiBright) { $spkiBright = Get-RemoteTlsSpki $gaIp 443 "proxyjs.bright-sdk.com" 6000 }
         if ($spkiBrdt -and $spkiBright) { break }
@@ -1783,7 +1844,7 @@ function Test-PeerJsReachable([string]$proxyIp, [string]$proxyPort, [string]$u, 
     if (-not (Test-Path $curlExe) -or -not $proxyIp -or -not $proxyPort) { return $res }
     $pxIpUrl  = Make-ProxyUrl $proxyIp $proxyPort $u $pw (Get-CurlProxyScheme $scheme $false)
     $pxDomUrl = Make-ProxyUrl $proxyIp $proxyPort $u $pw (Get-CurlProxyScheme $scheme $true)
-    $peerIps  = @("15.197.193.114", "3.33.193.183", "3.93.139.27")
+    $peerIps  = Get-PeerJsProbeIps
 
     # 1. Uji jalur utama SmartSNI: proxyjs.bright-sdk.com (lolos Comcast xFi & Charter CUJO!)
     $bsRst = 0
@@ -1802,9 +1863,19 @@ function Test-PeerJsReachable([string]$proxyIp, [string]$proxyPort, [string]$u, 
         }
     }
 
+    if (-not $res.BrightSdkOk -and ($res.Rc -in @(97, 28, 7, 52, 56))) {
+        Start-Sleep -Milliseconds 1500
+        "proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 8`nmax-time = 14" | & $curlExe -4 -fsI -K - "https://proxyjs.bright-sdk.com" 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            $res.BrightSdkOk = $true
+            $res.Rc = 0
+            $res.ProbeIp = "proxyjs.bright-sdk.com"
+        }
+    }
+
     # 2. Uji jalur fallback 02_ip: p.l-conn.net
-    #    Jika BrightSdkOk sudah OK, cukup probe 1 IP (IP yg sama) untuk deteksi apakah xFi/CUJO memblokir p.l-conn.net
-    $lcIps = if ($res.BrightSdkOk) { @($res.ProbeIp) } else { $peerIps }
+    #    Jika BrightSdkOk sudah OK, cukup probe 1 IP valid untuk deteksi apakah xFi/CUJO memblokir p.l-conn.net
+    $lcIps = if ($res.BrightSdkOk -and $res.ProbeIp -match '^\d') { @($res.ProbeIp) } elseif ($res.BrightSdkOk) { @($peerIps | Select-Object -First 1) } else { $peerIps }
     $lcTo  = if ($res.BrightSdkOk) { "connect-timeout = 5`nmax-time = 9" } else { "connect-timeout = 8`nmax-time = 14" }
     $lcRst = 0
     foreach ($pip in $lcIps) {
@@ -1855,6 +1926,14 @@ function Find-LocalUuid {
                     return $found
                 }
             }
+            $cfFile = Get-ChildItem -Path "C:\ProgramData\BrightData" -Recurse -File -Filter "conf.json" -EA SilentlyContinue |
+                      Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            if ($cfFile) {
+                $cj = Get-Content -Path $cfFile.FullName -Raw -Encoding UTF8 -EA SilentlyContinue | ConvertFrom-Json
+                if ($cj -and $cj.uuid -and ([string]$cj.uuid) -match '^(sdk-win-[0-9a-fA-F]{32})$') {
+                    return $Matches[1].ToLower()
+                }
+            }
         }
     } catch {}
     if (Test-Path "$BASE_DIR\uuid.txt") {
@@ -1864,7 +1943,7 @@ function Find-LocalUuid {
     return ""
 }
 
-function Update-EgressMetaCache([string]$curIp) {
+function Update-EgressMetaCache([string]$curIp, [bool]$cacheOnly = $false) {
     $meta = [ordered]@{ ip = $curIp; isp = ""; asn = ""; country = ""; city = ""; region = "" }
     if (-not $curIp) { return $meta }
     if (Test-Path $EGRESS_META_FILE) {
@@ -1880,6 +1959,7 @@ function Update-EgressMetaCache([string]$curIp) {
             }
         } catch {}
     }
+    if ($cacheOnly) { return $meta }
     $curlExe = "$env:SystemRoot\System32\curl.exe"
     if (-not (Test-Path $curlExe)) { return $meta }
     $rawBrd = ("noproxy = `"*`"`nconnect-timeout = 4`nmax-time = 6" | & $curlExe -4 -fsS -K - "https://brdtest.com/myip.json" 2>$null | Out-String).Trim()
@@ -1918,15 +1998,30 @@ function Update-EgressMetaCache([string]$curIp) {
     return $meta
 }
 
-function Publish-GuestInfoTelemetry([string]$curIp, [string]$curBlkState, [bool]$jscidHealthyFlag, [int]$nuTcp, [string]$proxyLabel, [bool]$fetchStats, [string]$proxyScheme = "socks5") {
+function Publish-GuestInfoTelemetry([string]$curIp, [string]$curBlkState, [bool]$jscidHealthyFlag, [int]$nuTcp, [string]$proxyLabel, [bool]$fetchStats, [string]$proxyScheme = "socks5", [string]$tunnelState = "Running", [string]$downReason = "") {
     try {
         $vmtd = @(
             "C:\Program Files\VMware\VMware Tools\vmtoolsd.exe",
             "C:\Program Files (x86)\VMware\VMware Tools\vmtoolsd.exe"
         ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 
-        $curUuid = Find-LocalUuid
-        $meta    = Update-EgressMetaCache $curIp
+        $isOnline = ($tunnelState -eq "Running")
+        $curUuid  = Find-LocalUuid
+        $prevTel  = $null
+        if (Test-Path $TELEMETRY_FILE) {
+            try { $prevTel = Get-Content $TELEMETRY_FILE -Raw -Encoding UTF8 -EA SilentlyContinue | ConvertFrom-Json } catch {}
+        }
+        if (-not $curIp -and $prevTel -and $prevTel.egress_ip) {
+            $curIp = [string]$prevTel.egress_ip
+        }
+
+        $meta = Update-EgressMetaCache $curIp (-not $isOnline)
+        if ((-not $meta.isp) -and $prevTel -and $prevTel.egress_ip -eq $curIp) {
+            if ($prevTel.isp)     { $meta.isp     = [string]$prevTel.isp }
+            if ($prevTel.asn)     { $meta.asn     = [string]$prevTel.asn }
+            if ($prevTel.country) { $meta.country = [string]$prevTel.country }
+        }
+
         $bwSvcNow = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
         $bwStateStr = if ($bwSvcNow) { [string]$bwSvcNow.Status } else { "NotInstalled" }
         $osInf = Get-CimInstance Win32_OperatingSystem -EA SilentlyContinue
@@ -1936,19 +2031,14 @@ function Publish-GuestInfoTelemetry([string]$curIp, [string]$curBlkState, [bool]
         $diskFreeGb = if ($cDrv) { [Math]::Round($cDrv.Free / 1GB, 2) } else { 0 }
         $peerAlertStr = if (Test-Path $PEER_ALERT_FILE) { (Get-Content $PEER_ALERT_FILE -Raw -EA SilentlyContinue | Out-String).Trim() } else { "" }
 
-        # Pertahankan nilai earned/bw/rate terakhir untuk UUID yang sama bila API get_bw_stats timeout sesaat
+        # Pertahankan nilai earned/bw/rate terakhir untuk UUID yang sama bila offline atau API get_bw_stats timeout sesaat
         $earnedVal = $null
         $bwMbVal   = $null
         $rateVal   = $null
-        if ($curUuid -and (Test-Path $TELEMETRY_FILE)) {
-            try {
-                $prevTel = Get-Content $TELEMETRY_FILE -Raw -Encoding UTF8 -EA SilentlyContinue | ConvertFrom-Json
-                if ($prevTel -and $prevTel.uuid -eq $curUuid) {
-                    if ($null -ne $prevTel.earned) { $earnedVal = $prevTel.earned }
-                    if ($null -ne $prevTel.bw_mb)  { $bwMbVal   = $prevTel.bw_mb }
-                    if ($null -ne $prevTel.rate)   { $rateVal   = $prevTel.rate }
-                }
-            } catch {}
+        if ($curUuid -and $prevTel -and $prevTel.uuid -eq $curUuid) {
+            if ($null -ne $prevTel.earned) { $earnedVal = $prevTel.earned }
+            if ($null -ne $prevTel.bw_mb)  { $bwMbVal   = $prevTel.bw_mb }
+            if ($null -ne $prevTel.rate)   { $rateVal   = $prevTel.rate }
         }
 
         $linkedStr = "UNKNOWN"
@@ -1960,9 +2050,12 @@ function Publish-GuestInfoTelemetry([string]$curIp, [string]$curBlkState, [bool]
                 $linkedStr = $cachedLkVal
             }
         }
+        if ($linkedStr -eq "UNKNOWN" -and $prevTel -and $prevTel.uuid -eq $curUuid -and $prevTel.linked) {
+            $linkedStr = [string]$prevTel.linked
+        }
 
         $curlExe = "$env:SystemRoot\System32\curl.exe"
-        if ($curUuid -and $fetchStats -and (Test-Path $curlExe)) {
+        if ($isOnline -and $curUuid -and $fetchStats -and (Test-Path $curlExe)) {
             $archTag = if ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" }
             $eaVer   = Get-InstalledEarnAppVersion
             $qs = "uuid=$curUuid&appid=win_earnapp.com&version=$eaVer&arch=$archTag"
@@ -2002,7 +2095,7 @@ function Publish-GuestInfoTelemetry([string]$curIp, [string]$curBlkState, [bool]
         }
 
         $payloadObj = [ordered]@{
-            v            = "5.4"
+            v            = "5.5"
             ts           = [int][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
             arch         = $(if ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" })
             proxy        = $proxyLabel
@@ -2015,8 +2108,9 @@ function Publish-GuestInfoTelemetry([string]$curIp, [string]$curBlkState, [bool]
             jscid_ready  = $jscidHealthyFlag
             smartsni     = [bool]$script:SMARTSNI_ACTIVE
             peer_alert   = $peerAlertStr
+            proxy_down   = $downReason
             tcp_est      = $nuTcp
-            tunnel       = "Running"
+            tunnel       = $tunnelState
             bw_svc       = $bwStateStr
             uuid         = $curUuid
             linked       = $linkedStr
@@ -2067,6 +2161,7 @@ function Stop-EarnAppSDK {
 }
 
 function Ensure-EarnAppSDK {
+    if (Test-MaintenanceActive) { return }
     $svcs = Get-EarnAppServices
     if ($svcs.Count -eq 0) { $script:NEEDS_EA = $false; return }
     $restartedAny = $false
@@ -2115,7 +2210,7 @@ function Cleanup {
 Register-EngineEvent -SourceIdentifier PowerShell.Exiting -Action { Cleanup } -EA SilentlyContinue | Out-Null
 
 WL "=================================================="
-WL " SUPERVISOR AKTIF -- EarnApp Windows Tunnel v5.4"
+WL " SUPERVISOR AKTIF -- EarnApp Windows Tunnel v5.5"
 WL " Full SOCKS5/HTTP (Remote+Lokal) | Fail-Closed | SmartSNI"
 WL " Pemantauan adaptif ${CHECK_INTERVAL}s/${STABLE_INTERVAL}s | Toleransi=${MAX_FAIL}x | Reconnect ${RETRY_DELAY}s"
 WL "=================================================="
@@ -2209,7 +2304,10 @@ try {
 
         foreach ($candIp in $proxyCandidates) {
             if ($candIp -ne $script:PREV_PROXY_IP) {
-                if ($script:PREV_PROXY_IP) { Remove-HostRoute $script:PREV_PROXY_IP }
+                if ($script:PREV_PROXY_IP) {
+                    Remove-HostRoute $script:PREV_PROXY_IP
+                    $script:ROUTED_IPS = @($script:ROUTED_IPS | Where-Object { $_ -ne $script:PREV_PROXY_IP })
+                }
                 $script:PREV_PROXY_IP = $candIp
             }
             $localAdp = Get-LocalSubnetAdapter $candIp $gw.IfIndex
@@ -2239,6 +2337,10 @@ try {
             Stop-EarnAppSDK
             Remove-Item $TARGET_IP_FILE -Force -EA SilentlyContinue
             "PROXY_DOWN: $($script:LAST_TEST_ERR)" | Set-Content $DOWN_FLAG_FILE -Encoding UTF8 -EA SilentlyContinue
+            if (((Get-Date) - $script:LAST_DOWN_TEL_AT).TotalSeconds -ge 60) {
+                Publish-GuestInfoTelemetry "" "OFFLINE" $false 0 "${PH}:${PP}" $false $PSCH "Down" $script:LAST_TEST_ERR
+                $script:LAST_DOWN_TEL_AT = Get-Date
+            }
             WL "[AUTO-RECONNECT] Proxy tidak aktif ($($script:LAST_TEST_ERR)). Retry ${RETRY_DELAY}s..."
             Wait-RetryOrReload $RETRY_DELAY $cfgMtimePre
             continue
@@ -2336,6 +2438,7 @@ try {
             Sync-PeerJsSmartSni $true | Out-Null
             $initEgress | Set-Content $TARGET_IP_FILE -Encoding ASCII -EA SilentlyContinue
             Remove-Item $DOWN_FLAG_FILE, $PEER_ALERT_FILE -Force -EA SilentlyContinue
+            $script:LAST_DOWN_TEL_AT = [DateTime]::MinValue
             if (Test-Path $BLOCK_STATE_FILE) {
                 $prevBlk = (Get-Content $BLOCK_STATE_FILE -Raw -EA SilentlyContinue | Out-String).Trim()
                 if ($prevBlk -match "^(CLEAN|BLOCKED)\|$([regex]::Escape($initEgress))\|") { $initBlkLabel = $Matches[1] }
@@ -2574,6 +2677,9 @@ try {
                 WL "[AUTO-RECONNECT] Proxy MATI/PUTUS! Reconnect sekarang..."
                 $script:NEEDS_EA = $true
                 Stop-EarnAppSDK
+                $downRsn = if ($EXPECTED_IP -and $eip -eq $EXPECTED_IP) { "IP_LEAK_BLOCKED" } else { "Proxy terputus ($fail/$MAX_FAIL)" }
+                Publish-GuestInfoTelemetry $lastGoodEgress "OFFLINE" $false 0 "${PH}:${PP}" $false $PSCH "Down" $downRsn
+                $script:LAST_DOWN_TEL_AT = Get-Date
                 break
             }
         }
@@ -2592,7 +2698,10 @@ try {
 
 $proxyChangeScript = @'
 #Requires -RunAsAdministrator
-param([string]$Proxy = "")
+param(
+    [string]$Proxy = "",
+    [switch]$KeepNoKillSwitch
+)
 
 $BASE        = "C:\ProgramData\EarnAppTunnel"
 $CONFIG_PATH = "$BASE\proxy.conf"
@@ -2621,6 +2730,30 @@ function Get-VmHostIpHint {
         }
     } catch {}
     return ""
+}
+
+function Get-InstalledEarnAppVer {
+    foreach ($p in @("C:\Program Files (x86)\EarnApp\earnapp.exe", "C:\Program Files\EarnApp\earnapp.exe")) {
+        if (Test-Path $p) {
+            try {
+                $fv = (Get-Item $p -EA SilentlyContinue).VersionInfo.FileVersion
+                if ($fv -and $fv -match '(\d+\.\d+\.\d+)') { return $Matches[1] }
+            } catch {}
+        }
+    }
+    return "1.764.57"
+}
+
+function Get-PeerJsProbeIps {
+    $dyn = @()
+    try {
+        $dyn = @([System.Net.Dns]::GetHostAddresses("proxyjs.bright-sdk.com") |
+            Where-Object { $_.AddressFamily -eq 'InterNetwork' } |
+            ForEach-Object { $_.IPAddressToString } |
+            Where-Object { $_ -and $_ -notmatch '^(127\.|0\.0\.0\.0$)' })
+    } catch {}
+    $all = @($dyn + @("15.197.193.114", "3.33.193.183", "3.93.139.27") | Select-Object -Unique)
+    return @($all | Select-Object -First 4)
 }
 
 function Test-ProxyChangePeerJs([string]$h, [string]$p, [string]$u, [string]$pw, [string]$verifiedIp, [string]$scheme = "socks5") {
@@ -2681,7 +2814,8 @@ function Test-ProxyChangePeerJs([string]$h, [string]$p, [string]$u, [string]$pw,
     }
     if (-not $probeUuid) { $probeUuid = "sdk-win-" + ([System.Guid]::NewGuid().ToString("N").ToLower()) }
     $archTag = if ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" }
-    $rawBlk = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nuser-agent = `"earnapp/1.764.57`"`nconnect-timeout = 6`nmax-time = 10" | & $curlExe -4 -fs -K - "https://client.earnapp.com/is_ip_blocked?uuid=$probeUuid&version=1.764.57&arch=$archTag&appid=win_earnapp.com" 2>$null | Out-String).Trim()
+    $eaVer   = Get-InstalledEarnAppVer
+    $rawBlk = ("proxy = `"$pxDomUrl`"`nnoproxy = `"`"`nuser-agent = `"earnapp/$eaVer`"`nconnect-timeout = 6`nmax-time = 10" | & $curlExe -4 -fs -K - "https://client.earnapp.com/is_ip_blocked?uuid=$probeUuid&version=$eaVer&arch=$archTag&appid=win_earnapp.com" 2>$null | Out-String).Trim()
     if ($LASTEXITCODE -eq 0 -and $rawBlk -match '^\s*\{') {
         try {
             $bj = $rawBlk | ConvertFrom-Json
@@ -2689,7 +2823,7 @@ function Test-ProxyChangePeerJs([string]$h, [string]$p, [string]$u, [string]$pw,
         } catch {}
     }
 
-    $peerIps = @("15.197.193.114", "3.33.193.183", "3.93.139.27")
+    $peerIps = Get-PeerJsProbeIps
     $goodIp  = "15.197.193.114"
     $bsRst   = 0
     foreach ($pip in $peerIps) {
@@ -2774,7 +2908,7 @@ while ($true) {
 
     Write-Host ""
     Write-Host "  ================================================" -ForegroundColor Cyan
-    Write-Host "    EARNAPP PROXY CHANGE (LIVE RELOAD v5.4)" -ForegroundColor Cyan
+    Write-Host "    EARNAPP PROXY CHANGE (LIVE RELOAD v5.5)" -ForegroundColor Cyan
     Write-Host "  ================================================" -ForegroundColor Cyan
     Write-Host "  Proxy saat ini : $($old['PROXY_HOST']):$($old['PROXY_PORT']) [$oldSch]" -ForegroundColor DarkGray
     Write-Host ""
@@ -2868,8 +3002,12 @@ while ($true) {
     }
 
     $expectedDirect = if ($old['EXPECTED_DIRECT_IP']) { $old['EXPECTED_DIRECT_IP'] } else { "" }
-    $enableKs       = if ($old.ContainsKey('ENABLE_KILL_SWITCH')) { $old['ENABLE_KILL_SWITCH'] } else { "1" }
+    $oldKsVal       = if ($old.ContainsKey('ENABLE_KILL_SWITCH')) { $old['ENABLE_KILL_SWITCH'].Trim() } else { "1" }
+    $enableKs       = if ($KeepNoKillSwitch) { $oldKsVal } else { "1" }
     $rdpIp          = if ($old['RDP_ADMIN_IP']) { $old['RDP_ADMIN_IP'] } else { "" }
+    if ($oldKsVal -eq "0" -and $enableKs -eq "1") {
+        Write-Host "[+] Kill-Switch Fail-Closed diaktifkan kembali secara otomatis (ENABLE_KILL_SWITCH=1)!" -ForegroundColor Green
+    }
 
     $outLines = @(
         "PROXY_HOST=$h",
@@ -2999,18 +3137,33 @@ Write-Host ""
     Set-Content "C:\Windows\System32\proxy-change.bat" -Encoding ASCII
 
 $statusScript = @'
-# EarnApp Tunnel & Official Windows Bandwidth Status (v5.4)
-$BASE_DIR   = "C:\ProgramData\EarnAppTunnel"
-$CFG_FILE   = "$BASE_DIR\proxy.conf"
-$UUID_FILE  = "$BASE_DIR\uuid.txt"
-$LINK_CACHE = "$BASE_DIR\last_linked.txt"
-$PEER_ALERT = "$BASE_DIR\peer_alert.txt"
-$LOG_FILE   = "$BASE_DIR\logs\supervisor.log"
-$TUN_NAME   = "EarnAppTun0"
-$FW_GROUP   = "EarnAppKillSwitch"
-$IS_OS_64   = [Environment]::Is64BitOperatingSystem
-$ARCH_STR   = if ($IS_OS_64) { "64-bit x64" } else { "32-bit x86" }
-$ARCH_TAG   = if ($IS_OS_64) { "x64" } else { "x86" }
+# EarnApp Tunnel & Official Windows Bandwidth Status (v5.5)
+$BASE_DIR    = "C:\ProgramData\EarnAppTunnel"
+$CFG_FILE    = "$BASE_DIR\proxy.conf"
+$UUID_FILE   = "$BASE_DIR\uuid.txt"
+$LINK_CACHE  = "$BASE_DIR\last_linked.txt"
+$PEER_ALERT  = "$BASE_DIR\peer_alert.txt"
+$BLOCK_FILE  = "$BASE_DIR\ip_block_state.txt"
+$EGRESS_META = "$BASE_DIR\egress_meta.json"
+$TEL_FILE    = "$BASE_DIR\telemetry.json"
+$LOG_FILE    = "$BASE_DIR\logs\supervisor.log"
+$TUN_NAME    = "EarnAppTun0"
+$FW_GROUP    = "EarnAppKillSwitch"
+$IS_OS_64    = [Environment]::Is64BitOperatingSystem
+$ARCH_STR    = if ($IS_OS_64) { "64-bit x64" } else { "32-bit x86" }
+$ARCH_TAG    = if ($IS_OS_64) { "x64" } else { "x86" }
+
+function Get-InstalledEarnAppVer {
+    foreach ($p in @("C:\Program Files (x86)\EarnApp\earnapp.exe", "C:\Program Files\EarnApp\earnapp.exe")) {
+        if (Test-Path $p) {
+            try {
+                $fv = (Get-Item $p -EA SilentlyContinue).VersionInfo.FileVersion
+                if ($fv -and $fv -match '(\d+\.\d+\.\d+)') { return $Matches[1] }
+            } catch {}
+        }
+    }
+    return "1.764.57"
+}
 
 function Find-RealEarnAppUuid {
     $bdRoot = "C:\ProgramData\BrightData"
@@ -3066,7 +3219,7 @@ function Find-RealEarnAppUuid {
 
 Write-Host ""
 Write-Host "==============================================================" -ForegroundColor Cyan
-Write-Host " EARNAPP WINDOWS TUNNEL STATUS (v5.4 | $ARCH_STR)" -ForegroundColor Cyan
+Write-Host " EARNAPP WINDOWS TUNNEL STATUS (v5.5 | $ARCH_STR)" -ForegroundColor Cyan
 Write-Host "==============================================================" -ForegroundColor Cyan
 
 $s1  = Get-Service "EarnAppTunnel" -EA SilentlyContinue
@@ -3138,7 +3291,7 @@ if (Test-Path $PEER_ALERT) {
 }
 $t2sUdpErr = Select-String -Path "$BASE_DIR\logs\tun2socks_err.log" -Pattern 'listen udp :0:.*invalid argument' -EA SilentlyContinue | Select-Object -Last 1
 if ($t2sUdpErr) {
-    Write-Host "  TUN UDP Health   : ERROR (listen udp :0 invalid argument - jalankan ulang installer v5.4)" -ForegroundColor Red
+    Write-Host "  TUN UDP Health   : ERROR (listen udp :0 invalid argument - jalankan ulang installer v5.5)" -ForegroundColor Red
 }
 if ($tun -and $tun.Status -eq "Up" -and ((-not $jscidVal) -or $jscidStale) -and (Test-Path "$env:SystemRoot\System32\curl.exe")) {
     $sniCfg = @{}
@@ -3161,8 +3314,15 @@ if ($tun -and $tun.Status -eq "Up" -and ((-not $jscidVal) -or $jscidStale) -and 
         $sniDomUrl = if ($sniSc -eq "http") { "http://${sniAuth}${sniHost}:${sniPP}" } else { "socks5h://${sniAuth}${sniHost}:${sniPP}" }
         $sniIpUrl  = if ($sniSc -eq "http") { "http://${sniAuth}${sniHost}:${sniPP}" } else { "socks5://${sniAuth}${sniHost}:${sniPP}" }
         $cSt = "$env:SystemRoot\System32\curl.exe"
-        $stPeerIps = @("15.197.193.114", "3.33.193.183", "3.93.139.27")
-        $stGoodIp  = "15.197.193.114"
+        $stDynIps = @()
+        try {
+            $stDynIps = @([System.Net.Dns]::GetHostAddresses("proxyjs.bright-sdk.com") |
+                Where-Object { $_.AddressFamily -eq 'InterNetwork' } |
+                ForEach-Object { $_.IPAddressToString } |
+                Where-Object { $_ -and $_ -notmatch '^(127\.|0\.0\.0\.0$)' })
+        } catch {}
+        $stPeerIps = @($stDynIps + @("15.197.193.114", "3.33.193.183", "3.93.139.27") | Select-Object -Unique | Select-Object -First 4)
+        $stGoodIp  = $stPeerIps[0]
         $bsRc = -1; $plRc = -1; $bsRst = 0
         foreach ($pip in $stPeerIps) {
             $stGoodIp = $pip
@@ -3171,7 +3331,12 @@ if ($tun -and $tun.Status -eq "Up" -and ((-not $jscidVal) -or $jscidStale) -and 
             if ($bsRc -eq 0) { break }
             if ($bsRc -eq 35) { $bsRst++; if ($bsRst -ge 2) { break } }
         }
-        $lcIps = if ($bsRc -eq 0) { @($stGoodIp) } else { $stPeerIps }
+        if ($bsRc -ne 0 -and ($bsRc -in @(97, 28, 7, 52, 56))) {
+            Start-Sleep -Milliseconds 1500
+            "proxy = `"$sniDomUrl`"`nnoproxy = `"`"`nconnect-timeout = 8`nmax-time = 14" | & $cSt -4 -fsI -K - "https://proxyjs.bright-sdk.com" 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { $bsRc = 0; $stGoodIp = "proxyjs.bright-sdk.com" }
+        }
+        $lcIps = if ($bsRc -eq 0 -and $stGoodIp -match '^\d') { @($stGoodIp) } else { $stPeerIps }
         $lcTo  = if ($bsRc -eq 0) { "connect-timeout = 5`nmax-time = 9" } else { "connect-timeout = 8`nmax-time = 14" }
         $lcRst = 0
         foreach ($pip in $lcIps) {
@@ -3232,9 +3397,9 @@ if (Test-Path $CFG_FILE) {
 $curlExe = "$env:SystemRoot\System32\curl.exe"
 $liveIp = ""
 $tunnelHealthy = $false
-foreach ($ep in @("https://api.ipify.org", "https://icanhazip.com", "https://checkip.amazonaws.com")) {
+foreach ($ep in @("https://api.ipify.org", "http://api.ipify.org", "https://icanhazip.com", "https://checkip.amazonaws.com")) {
     if (Test-Path $curlExe) {
-        $raw = "noproxy = `"*`"" | & $curlExe -4 -fsS --connect-timeout 5 --max-time 8 -K - $ep 2>$null
+        $raw = "noproxy = `"*`"" | & $curlExe -4 -fsS --connect-timeout 6 --max-time 10 -K - $ep 2>$null
         if ($LASTEXITCODE -eq 0) {
             $cand = ($raw | Out-String).Trim()
             if ($cand -match '^\d{1,3}(\.\d{1,3}){3}$') { $liveIp = $cand; break }
@@ -3249,14 +3414,27 @@ if ($liveIp) {
     } else {
         $tunnelHealthy = $true
         Write-Host ("  Live Egress IP   : {0} (MASKED via {1})" -f $liveIp, $cfgSchemeUpper) -ForegroundColor Green
-        if (Test-Path $curlExe) {
-            $rawAsn = ("noproxy = `"*`"" | & $curlExe -4 -fs --connect-timeout 3 --max-time 5 -K - "https://brdtest.com/myip.json" 2>$null | Out-String).Trim()
+        $printedIsp = $false
+        if (Test-Path $EGRESS_META) {
+            try {
+                $em = Get-Content $EGRESS_META -Raw -Encoding UTF8 -EA SilentlyContinue | ConvertFrom-Json
+                if ($em -and $em.ip -eq $liveIp -and $em.isp) {
+                    $locEm = if ($em.city) { " - $($em.city)$(if ($em.region) { ", $($em.region)" })" } else { "" }
+                    $asnEm = if ($em.asn) { " (AS$($em.asn))" } else { "" }
+                    Write-Host ("  Egress ISP       : {0}{1} [{2}{3}]" -f $em.isp, $asnEm, $em.country, $locEm) -ForegroundColor Cyan
+                    $printedIsp = $true
+                }
+            } catch {}
+        }
+        if ((-not $printedIsp) -and (Test-Path $curlExe)) {
+            $rawAsn = ("noproxy = `"*`"" | & $curlExe -4 -fs --connect-timeout 4 --max-time 7 -K - "https://brdtest.com/myip.json" 2>$null | Out-String).Trim()
             if ($LASTEXITCODE -eq 0 -and $rawAsn -match '^\s*\{') {
                 try {
                     $b = $rawAsn | ConvertFrom-Json
                     if ($b.asn -and $b.asn.org_name) {
                         $locS = if ($b.geo -and $b.geo.city) { " - $($b.geo.city)$(if ($b.geo.region) { ", $($b.geo.region)" })" } else { "" }
                         Write-Host ("  Egress ISP       : {0} (AS{1}) [{2}{3}]" -f $b.asn.org_name, $b.asn.asnum, $b.country, $locS) -ForegroundColor Cyan
+                        $printedIsp = $true
                     }
                 } catch {}
             }
@@ -3283,8 +3461,9 @@ if ($uuid) {
 
     # Live Zero-Cookie EarnApp Account & Earning Stats via tunnel
     if ($tunnelHealthy -and (Test-Path $curlExe)) {
-        $qs = "uuid=$uuid&appid=win_earnapp.com&version=1.764.57&arch=$ARCH_TAG"
-        $cCfg = "noproxy = `"*`"`nuser-agent = `"earnapp/1.764.57`"`nconnect-timeout = 4`nmax-time = 7"
+        $eaVerSt = Get-InstalledEarnAppVer
+        $qs = "uuid=$uuid&appid=win_earnapp.com&version=$eaVerSt&arch=$ARCH_TAG"
+        $cCfg = "noproxy = `"*`"`nuser-agent = `"earnapp/$eaVerSt`"`nconnect-timeout = 5`nmax-time = 8"
 
         $lkDisp   = ""
         $lkCol    = "Gray"
@@ -3330,6 +3509,12 @@ if ($uuid) {
                 $isBlk = [bool]($bj.ip_blocked -eq $true -or $bj.blocked -eq $true)
                 Write-Host ("  EarnApp IP Check : {0}" -f $(if ($isBlk) { "BLOCKED BY EARNAPP (ganti proxy!)" } else { "CLEAN (ip_blocked=false)" })) -ForegroundColor $(if ($isBlk) { "Red" } else { "Green" })
             } catch {}
+        } elseif (Test-Path $BLOCK_FILE) {
+            $bCache = (Get-Content $BLOCK_FILE -Raw -EA SilentlyContinue | Out-String).Trim()
+            if ($bCache -match "^(CLEAN|BLOCKED)\|$([regex]::Escape($liveIp))\|") {
+                $isBlkC = ($Matches[1] -eq "BLOCKED")
+                Write-Host ("  EarnApp IP Check : {0}" -f $(if ($isBlkC) { "BLOCKED BY EARNAPP (cache)" } else { "CLEAN (cache)" })) -ForegroundColor $(if ($isBlkC) { "Red" } else { "Green" })
+            }
         }
 
         $rawBw = ($cCfg | & $curlExe -4 -fsS -K - "https://client.earnapp.com/get_bw_stats?$qs" 2>$null | Out-String).Trim()
@@ -3341,6 +3526,16 @@ if ($uuid) {
                 $bwStr   = if ($bwBytes -ge 1GB) { "{0:N2} GB" -f ($bwBytes / 1GB) } elseif ($bwBytes -ge 1MB) { "{0:N2} MB" -f ($bwBytes / 1MB) } elseif ($bwBytes -gt 0) { "{0:N0} KB" -f ($bwBytes / 1KB) } else { "0 MB" }
                 $rateStr = if ($null -ne $st.rate) { ("  |  Rate: `${0:N2}/GB" -f [double]$st.rate) } else { "" }
                 Write-Host ("  Node Earnings    : `${0:N6}  |  Bandwidth: {1}{2}" -f $earnVal, $bwStr, $rateStr) -ForegroundColor Green
+            } catch {}
+        } elseif (Test-Path $TEL_FILE) {
+            try {
+                $tCache = Get-Content $TEL_FILE -Raw -Encoding UTF8 -EA SilentlyContinue | ConvertFrom-Json
+                if ($tCache -and $tCache.uuid -eq $uuid -and $null -ne $tCache.earned) {
+                    $bwMbC = if ($null -ne $tCache.bw_mb) { [double]$tCache.bw_mb } else { 0.0 }
+                    $bwStrC = if ($bwMbC -ge 1024) { "{0:N2} GB" -f ($bwMbC / 1024) } else { "{0:N2} MB" -f $bwMbC }
+                    $rtStrC = if ($null -ne $tCache.rate) { ("  |  Rate: `${0:N2}/GB" -f [double]$tCache.rate) } else { "" }
+                    Write-Host ("  Node Earnings    : `${0:N6}  |  Bandwidth: {1}{2} (cache)" -f [double]$tCache.earned, $bwStrC, $rtStrC) -ForegroundColor Green
+                }
             } catch {}
         }
     }
@@ -3365,8 +3560,8 @@ Write-Host ""
 
 $linkScript = @'
 #Requires -RunAsAdministrator
-# EarnApp Auto-Link Device Utility v5.4 (Resilient Tunnel Retry + Zero-Leak)
-# - 100% via active SOCKS5 proxy tunnel (zero direct leak)
+# EarnApp Auto-Link Device Utility v5.5 (Resilient Tunnel Retry + Zero-Leak)
+# - 100% via active SOCKS5/HTTP proxy tunnel (zero direct leak)
 # - Zero disk token/cookie storage (stdin curl -K - only)
 # - Supports:
 #     1) Full Cookie Header String (Cookie-Editor -> Export -> Header String / DevTools Network Cookie)
@@ -3388,6 +3583,18 @@ $TUN_NAME  = "EarnAppTun0"
 $CURL_EXE  = "$env:SystemRoot\System32\curl.exe"
 $UA        = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
+function Get-InstalledEarnAppVer {
+    foreach ($p in @("C:\Program Files (x86)\EarnApp\earnapp.exe", "C:\Program Files\EarnApp\earnapp.exe", "$env:LOCALAPPDATA\EarnApp\earnapp.exe")) {
+        if (Test-Path $p) {
+            try {
+                $v = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($p).ProductVersion
+                if ($v -and $v.Trim() -match '^\d+\.\d+') { return $v.Trim() }
+            } catch {}
+        }
+    }
+    return "1.764.57"
+}
+
 function Find-RealEarnAppUuid {
     # 1. Official Windows EarnApp v1.76x: C:\ProgramData\BrightData\<sha1>\lum_sdk_install_id
     #    Format inside file: <32hex>:<meta>  ->  UUID = sdk-win-<32hex>
@@ -3402,6 +3609,16 @@ function Find-RealEarnAppUuid {
                 if ($t -match '^(sdk-win-[0-9a-fA-F]{32})') { return $Matches[1].ToLower() }
                 if ($t -match '^([0-9a-fA-F]{32})(?::|$|\s)') { return ("sdk-win-" + $Matches[1].ToLower()) }
             }
+        }
+        $cfFiles = Get-ChildItem -Path $bdRoot -Recurse -File -Filter "conf.json" -EA SilentlyContinue |
+                   Sort-Object LastWriteTime -Descending
+        foreach ($cf in $cfFiles) {
+            try {
+                $cj = Get-Content -Path $cf.FullName -Raw -Encoding UTF8 -EA SilentlyContinue | ConvertFrom-Json
+                if ($cj -and $cj.uuid -and ([string]$cj.uuid) -match '^(sdk-win-[0-9a-fA-F]{32})$') {
+                    return $Matches[1].ToLower()
+                }
+            } catch {}
         }
     }
     $searchDirs = @(
@@ -3727,6 +3944,7 @@ try {
     $linkBody = "{`"uuid`":`"$Uuid`"}"
     $linkSuccess = $false
     $archTagLk = if ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" }
+    $eaVerLk   = Get-InstalledEarnAppVer
     for ($devTry = 1; $devTry -le 5; $devTry++) {
         $lResp = Invoke-EarnAppDashboardApi "POST" "link_device?appid=$activeAppId" $linkBody
         if ($lResp.Code -eq 403 -and $cookieMap.Contains('XSRF-TOKEN')) {
@@ -3777,7 +3995,7 @@ try {
                 break
             } elseif ($msg -match '(?i)not found' -and $devTry -lt 5) {
                 Write-Host "    [retry $devTry/5] Device baru belum tersinkron di server EarnApp ($msg) -- menunggu 10 detik..." -ForegroundColor DarkGray
-                ("noproxy = `"*`"`nuser-agent = `"earnapp/1.764.57`"`nconnect-timeout = 5`nmax-time = 8" | & $CURL_EXE -4 -fsS -K - "https://client.earnapp.com/is_linked?uuid=$Uuid&appid=win_earnapp.com&version=1.764.57&arch=$archTagLk" 2>$null) | Out-Null
+                ("noproxy = `"*`"`nuser-agent = `"earnapp/$eaVerLk`"`nconnect-timeout = 5`nmax-time = 8" | & $CURL_EXE -4 -fsS -K - "https://client.earnapp.com/is_linked?uuid=$Uuid&appid=win_earnapp.com&version=$eaVerLk&arch=$archTagLk" 2>$null) | Out-Null
                 Start-Sleep -Seconds 10
                 continue
             } else {
@@ -3863,9 +4081,26 @@ if (Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue) {
 Stop-Service "luminati_net_updater_win_earnapp_com" -Force -EA SilentlyContinue
 Stop-Service "EarnAppSDK" -Force -EA SilentlyContinue
 Stop-Service "EarnAppTunnel" -Force -EA SilentlyContinue
-Get-Process -Name "tun2socks","earnapp","net_updater32" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
+Get-Process -Name "tun2socks","earnapp","net_updater32","distributed_compute_sdk" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
 route delete 0.0.0.0   mask 128.0.0.0 2>$null | Out-Null
 route delete 128.0.0.0 mask 128.0.0.0 2>$null | Out-Null
+route delete 1.1.1.1 2>$null | Out-Null
+route delete 8.8.8.8 2>$null | Out-Null
+try {
+    $pxFw = Get-NetFirewallRule -Name "EarnApp-KS-Allow-Proxy-TCP" -EA SilentlyContinue | Get-NetFirewallAddressFilter -EA SilentlyContinue
+    foreach ($ra in @($pxFw.RemoteAddress)) {
+        if ($ra -and ([string]$ra) -match '^\d{1,3}(\.\d{1,3}){3}$') {
+            route delete ([string]$ra) 2>$null | Out-Null
+        }
+    }
+} catch {}
+if (Test-Path $CONFIG_PATH) {
+    Get-Content $CONFIG_PATH -Encoding UTF8 -EA SilentlyContinue | ForEach-Object {
+        if ($_ -match '^PROXY_HOST=(\d{1,3}(?:\.\d{1,3}){3})\s*$') {
+            route delete $Matches[1] 2>$null | Out-Null
+        }
+    }
+}
 Set-NetFirewallProfile -Profile Domain,Public,Private -DefaultOutboundAction Allow -EA SilentlyContinue
 Remove-NetFirewallRule -Group $FW_GROUP -EA SilentlyContinue | Out-Null
 Get-NetFirewallRule -EA SilentlyContinue | Where-Object { $_.DisplayName -match 'EarnApp' } | Remove-NetFirewallRule -EA SilentlyContinue | Out-Null
@@ -3905,11 +4140,11 @@ if (Test-Path $hostsF) {
         }
     } catch {}
 }
-Remove-Item "$BASE\proxy_down.txt", "$BASE\peer_alert.txt", "$BASE\smartsni_state.txt" -Force -EA SilentlyContinue
+Remove-Item "$BASE\proxy_down.txt", "$BASE\peer_alert.txt", "$BASE\smartsni_state.txt", "$BASE\.maintenance" -Force -EA SilentlyContinue
 ipconfig /flushdns 2>$null | Out-Null
 
 Write-Host "[+] Kill-switch dinonaktifkan. Koneksi direct internet aktif kembali." -ForegroundColor Green
-Write-Host "    Untuk mengaktifkan tunnel lagi, jalankan: proxy-change (atau set ENABLE_KILL_SWITCH=1)" -ForegroundColor Cyan
+Write-Host "    Untuk mengaktifkan tunnel lagi, jalankan: proxy-change (otomatis mengaktifkan kembali Kill-Switch)" -ForegroundColor Cyan
 Write-Host ""
 '@
 [System.IO.File]::WriteAllText("$BASE\proxy-killswitch-disable.ps1", ($ksDisableScript -replace "`r`n", "`n"), $utf8NoBom)
@@ -3918,7 +4153,7 @@ Write-Host ""
 
 $newNodeScript = @'
 #Requires -RunAsAdministrator
-# Generate new official Windows sdk-win-... UUID through active SOCKS5 tunnel (+ optional auto-link)
+# Generate new official Windows sdk-win-... UUID through active SOCKS5/HTTP tunnel v5.5 (+ optional auto-link)
 param(
     [string]$Token = "",
     [string]$DeviceName = "",
@@ -3930,15 +4165,16 @@ $BASE_DIR   = "C:\ProgramData\EarnAppTunnel"
 $CFG_FILE   = "$BASE_DIR\proxy.conf"
 $UUID_FILE  = "$BASE_DIR\uuid.txt"
 $LINK_CACHE = "$BASE_DIR\last_linked.txt"
+$MAINT_FILE = "$BASE_DIR\.maintenance"
 $TUN_NAME   = "EarnAppTun0"
 $CURL_EXE   = "$env:SystemRoot\System32\curl.exe"
 
 Write-Host ""
 Write-Host "==============================================================" -ForegroundColor Cyan
-Write-Host " EARNAPP NEW WINDOWS NODE (sdk-win-...) VIA ACTIVE PROXY" -ForegroundColor Cyan
+Write-Host " EARNAPP NEW WINDOWS NODE (sdk-win-...) VIA ACTIVE PROXY v5.5" -ForegroundColor Cyan
 Write-Host "==============================================================" -ForegroundColor Cyan
 
-# Verify active tunnel first (zero leak!)
+# Verify active tunnel first (zero leak! Retry hingga 30s bila proxy sempat sibuk)
 $directIp = ""
 if (Test-Path $CFG_FILE) {
     Get-Content $CFG_FILE -Encoding UTF8 -EA SilentlyContinue | ForEach-Object {
@@ -3946,20 +4182,32 @@ if (Test-Path $CFG_FILE) {
         if ($l -match '^EXPECTED_DIRECT_IP=(.*)$') { $directIp = $Matches[1].Trim() }
     }
 }
-$tun = Get-NetAdapter -Name $TUN_NAME -EA SilentlyContinue | Where-Object { $_.Status -eq "Up" }
+$tun    = $null
 $egress = ""
-foreach ($ep in @("https://api.ipify.org", "https://icanhazip.com", "https://checkip.amazonaws.com")) {
-    if (Test-Path $CURL_EXE) {
-        $raw = "noproxy = `"*`"" | & $CURL_EXE -4 -fsS --connect-timeout 5 --max-time 8 -K - $ep 2>$null
-        if ($LASTEXITCODE -eq 0) {
-            $cand = ($raw | Out-String).Trim()
-            if ($cand -match '^\d{1,3}(\.\d{1,3}){3}$') { $egress = $cand; break }
+$leaked = $false
+for ($nnTry = 1; $nnTry -le 6; $nnTry++) {
+    $tun = Get-NetAdapter -Name $TUN_NAME -EA SilentlyContinue | Where-Object { $_.Status -eq "Up" }
+    if ($tun -and (Test-Path $CURL_EXE)) {
+        foreach ($ep in @("https://api.ipify.org", "http://api.ipify.org", "https://icanhazip.com", "http://icanhazip.com")) {
+            $raw = "noproxy = `"*`"" | & $CURL_EXE -4 -fsS --connect-timeout 6 --max-time 11 -K - $ep 2>$null
+            if ($LASTEXITCODE -eq 0) {
+                $cand = ($raw | Out-String).Trim()
+                if ($cand -match '^\d{1,3}(\.\d{1,3}){3}$') { $egress = $cand; break }
+            }
         }
+        if ($egress) {
+            if ($directIp -and $egress -eq $directIp) { $leaked = $true; break }
+            break
+        }
+    }
+    if ($nnTry -lt 6) {
+        Write-Host "    [retry $nnTry/6] Menunggu tunnel proxy stabil..." -ForegroundColor DarkGray
+        Start-Sleep -Seconds 5
     }
 }
 
-if (-not $tun -or -not $egress -or ($directIp -and $egress -eq $directIp)) {
-    Write-Host "[!] Tunnel SOCKS5 belum aktif (TUN=$($tun.Status), Egress=$egress, Direct=$directIp)." -ForegroundColor Red
+if ($leaked -or -not $tun -or -not $egress -or ($directIp -and $egress -eq $directIp)) {
+    Write-Host "[!] Tunnel proxy belum aktif/stabil (TUN=$($tun.Status), Egress=$egress, Direct=$directIp)." -ForegroundColor Red
     Write-Host "    Reset node dibatalkan agar tidak bocor ke IP asli! Pastikan proxy aktif (proxy-change)." -ForegroundColor Yellow
     exit 1
 }
@@ -3967,70 +4215,129 @@ if (-not $tun -or -not $egress -or ($directIp -and $egress -eq $directIp)) {
 $wasGuiRunning = [bool](Get-Process -Name "earnapp" -EA SilentlyContinue)
 $shellVal = (Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" -Name "Shell" -EA SilentlyContinue).Shell
 $isNonGuiShell = ($shellVal -and $shellVal -notmatch 'explorer')
-
-Write-Host "[*] Menghentikan service EarnApp Windows sementara..." -ForegroundColor Yellow
-Stop-Service "luminati_net_updater_win_earnapp_com" -Force -EA SilentlyContinue
-Get-Process -Name "earnapp","net_updater32","distributed_compute_sdk" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
-Start-Sleep -Seconds 2
-
-$searchDirs = @(
-    "C:\ProgramData\BrightData",
-    "C:\Program Files (x86)\EarnApp",
-    "C:\Program Files\EarnApp",
-    "C:\ProgramData\EarnApp",
-    "$env:APPDATA\EarnApp",
-    "$env:LOCALAPPDATA\EarnApp",
-    "C:\Windows\System32\config\systemprofile\AppData\Local\EarnApp",
-    "C:\Windows\SysWOW64\config\systemprofile\AppData\Local\EarnApp"
-)
-
-Write-Host "[*] Menghapus file UUID lama (lum_sdk_install_id, *jscid*, uuid.txt)..." -ForegroundColor Yellow
-foreach ($d in $searchDirs) {
-    if (Test-Path $d) {
-        Get-ChildItem -Path $d -Recurse -File -Filter "lum_sdk_install_id" -EA SilentlyContinue | Remove-Item -Force -EA SilentlyContinue
-        Get-ChildItem -Path $d -Recurse -File -Filter "*jscid*" -EA SilentlyContinue | Remove-Item -Force -EA SilentlyContinue
-    }
-}
-Remove-Item -Path $UUID_FILE, $LINK_CACHE, "$BASE_DIR\telemetry.json" -Force -EA SilentlyContinue
-
-Write-Host "[*] Menyalakan ulang EarnApp Windows melalui tunnel proxy ($egress)..." -ForegroundColor Yellow
-if (Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue) {
-    Set-Service "luminati_net_updater_win_earnapp_com" -StartupType Automatic -EA SilentlyContinue
-    Start-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
-}
-$eaExe = @(
-    "C:\Program Files (x86)\EarnApp\earnapp.exe",
-    "C:\Program Files\EarnApp\earnapp.exe",
-    "$env:LOCALAPPDATA\EarnApp\earnapp.exe"
-) | Where-Object { Test-Path $_ } | Select-Object -First 1
-if ($eaExe) {
-    Start-Process -FilePath $eaExe -WorkingDirectory (Split-Path -Parent $eaExe) -WindowStyle Minimized -EA SilentlyContinue | Out-Null
-}
-
-Write-Host "[*] Menunggu EarnApp Windows menghasilkan UUID sdk-win-... baru (maks 90 detik)..." -ForegroundColor Yellow
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $newUuid = ""
-for ($i = 0; $i -lt 45; $i++) {
+
+try {
+    # Pasang maintenance lock agar supervisor tidak menyalakan net_updater32 di tengah penghapusan UUID
+    "maint" | Set-Content -Path $MAINT_FILE -Encoding ASCII -EA SilentlyContinue
+
+    Write-Host "[*] Menghentikan service EarnApp Windows sementara (maintenance lock aktif)..." -ForegroundColor Yellow
+    Stop-Service "luminati_net_updater_win_earnapp_com" -Force -EA SilentlyContinue
+    Get-Process -Name "earnapp","net_updater32","distributed_compute_sdk" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
     Start-Sleep -Seconds 2
+
+    $searchDirs = @(
+        "C:\ProgramData\BrightData",
+        "C:\Program Files (x86)\EarnApp",
+        "C:\Program Files\EarnApp",
+        "C:\ProgramData\EarnApp",
+        "$env:APPDATA\EarnApp",
+        "$env:LOCALAPPDATA\EarnApp",
+        "C:\Windows\System32\config\systemprofile\AppData\Local\EarnApp",
+        "C:\Windows\SysWOW64\config\systemprofile\AppData\Local\EarnApp"
+    )
+
+    Write-Host "[*] Menghapus total UUID lama (lum_sdk_install_id, conf.json uuid, registry, *jscid*, uuid.txt)..." -ForegroundColor Yellow
+    foreach ($d in $searchDirs) {
+        if (Test-Path $d) {
+            Get-ChildItem -Path $d -Recurse -File -Filter "lum_sdk_install_id" -EA SilentlyContinue | Remove-Item -Force -EA SilentlyContinue
+            Get-ChildItem -Path $d -Recurse -File -Filter "*jscid*" -EA SilentlyContinue | Remove-Item -Force -EA SilentlyContinue
+        }
+    }
     if (Test-Path "C:\ProgramData\BrightData") {
-        $idFiles = Get-ChildItem -Path "C:\ProgramData\BrightData" -Recurse -File -Filter "lum_sdk_install_id" -EA SilentlyContinue |
-                   Sort-Object LastWriteTime -Descending
-        foreach ($f in $idFiles) {
-            $txt = Get-Content -Path $f.FullName -Raw -EA SilentlyContinue
-            if ($txt) {
-                $t = $txt.Trim()
-                if ($t -match '^(sdk-win-[0-9a-fA-F]{32})') { $newUuid = $Matches[1].ToLower(); break }
-                if ($t -match '^([0-9a-fA-F]{32})(?::|$|\s)') { $newUuid = "sdk-win-" + $Matches[1].ToLower(); break }
+        $confFiles = Get-ChildItem -Path "C:\ProgramData\BrightData" -Recurse -File -Filter "conf.json" -EA SilentlyContinue
+        foreach ($cf in $confFiles) {
+            try {
+                $cj = Get-Content -Path $cf.FullName -Raw -Encoding UTF8 -EA SilentlyContinue | ConvertFrom-Json
+                if ($cj) {
+                    $cleanObj = [ordered]@{}
+                    foreach ($pr in $cj.PSObject.Properties) {
+                        if ($pr.Name -notin @('uuid', 'install_id')) { $cleanObj[$pr.Name] = $pr.Value }
+                    }
+                    $newJson = if ($cleanObj.Count -gt 0) { ($cleanObj | ConvertTo-Json -Compress) } else { "{}" }
+                    [System.IO.File]::WriteAllText($cf.FullName, $newJson, $utf8NoBom)
+                }
+            } catch {}
+        }
+    }
+    foreach ($rk in @("HKLM:\SOFTWARE\EarnApp", "HKLM:\SOFTWARE\WOW6432Node\EarnApp", "HKCU:\SOFTWARE\EarnApp")) {
+        if (Test-Path $rk) {
+            $props = Get-ItemProperty -Path $rk -EA SilentlyContinue
+            if ($props) {
+                foreach ($p in $props.PSObject.Properties) {
+                    if ($p.Name -match '^(?i)(uuid|install_id)$' -or ($p.Value -and ([string]$p.Value) -match 'sdk-win-[0-9a-fA-F]{32}')) {
+                        Remove-ItemProperty -Path $rk -Name $p.Name -Force -EA SilentlyContinue
+                    }
+                }
             }
         }
     }
-    if ($newUuid) { break }
-}
+    foreach ($sf in @(
+        "$env:APPDATA\EarnApp\earnapp.settings",
+        "$env:LOCALAPPDATA\EarnApp\earnapp.settings",
+        "C:\Windows\System32\config\systemprofile\AppData\Roaming\EarnApp\earnapp.settings"
+    )) {
+        if (Test-Path $sf) {
+            try {
+                $keepLines = @(Get-Content -Path $sf -Encoding UTF8 -EA SilentlyContinue | Where-Object { $_ -notmatch '^(?i)\s*(uuid|install_id)\s*=' })
+                [System.IO.File]::WriteAllLines($sf, $keepLines, $utf8NoBom)
+            } catch {}
+        }
+    }
+    Remove-Item -Path $UUID_FILE, $LINK_CACHE, "$BASE_DIR\telemetry.json", "$BASE_DIR\ip_block_state.txt" -Force -EA SilentlyContinue
 
-if ($Headless -or $isNonGuiShell -or (-not $wasGuiRunning)) {
-    Start-Sleep -Seconds 4
-    Get-Process -Name "earnapp" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
+    Write-Host "[*] Menyalakan ulang EarnApp Windows melalui tunnel proxy ($egress)..." -ForegroundColor Yellow
+    if (Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue) {
+        Set-Service "luminati_net_updater_win_earnapp_com" -StartupType Automatic -EA SilentlyContinue
+        Start-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
+    }
+    $eaExe = @(
+        "C:\Program Files (x86)\EarnApp\earnapp.exe",
+        "C:\Program Files\EarnApp\earnapp.exe",
+        "$env:LOCALAPPDATA\EarnApp\earnapp.exe"
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($eaExe) {
+        Start-Process -FilePath $eaExe -WorkingDirectory (Split-Path -Parent $eaExe) -WindowStyle Minimized -EA SilentlyContinue | Out-Null
+    }
+
+    Write-Host "[*] Menunggu EarnApp Windows menghasilkan UUID sdk-win-... baru (maks 90 detik)..." -ForegroundColor Yellow
+    for ($i = 0; $i -lt 45; $i++) {
+        Start-Sleep -Seconds 2
+        if (Test-Path "C:\ProgramData\BrightData") {
+            $idFiles = Get-ChildItem -Path "C:\ProgramData\BrightData" -Recurse -File -Filter "lum_sdk_install_id" -EA SilentlyContinue |
+                       Sort-Object LastWriteTime -Descending
+            foreach ($f in $idFiles) {
+                $txt = Get-Content -Path $f.FullName -Raw -EA SilentlyContinue
+                if ($txt) {
+                    $t = $txt.Trim()
+                    if ($t -match '^(sdk-win-[0-9a-fA-F]{32})') { $newUuid = $Matches[1].ToLower(); break }
+                    if ($t -match '^([0-9a-fA-F]{32})(?::|$|\s)') { $newUuid = "sdk-win-" + $Matches[1].ToLower(); break }
+                }
+            }
+            if (-not $newUuid) {
+                $cfFiles2 = Get-ChildItem -Path "C:\ProgramData\BrightData" -Recurse -File -Filter "conf.json" -EA SilentlyContinue
+                foreach ($cf2 in $cfFiles2) {
+                    try {
+                        $cj2 = Get-Content -Path $cf2.FullName -Raw -Encoding UTF8 -EA SilentlyContinue | ConvertFrom-Json
+                        if ($cj2 -and $cj2.uuid -and ([string]$cj2.uuid) -match '^(sdk-win-[0-9a-fA-F]{32})$') {
+                            $newUuid = $Matches[1].ToLower(); break
+                        }
+                    } catch {}
+                }
+            }
+        }
+        if ($newUuid) { break }
+    }
+
+    if ($Headless -or $isNonGuiShell -or (-not $wasGuiRunning)) {
+        Start-Sleep -Seconds 4
+        Get-Process -Name "earnapp" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
+    }
+    Start-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
+} finally {
+    Remove-Item -Path $MAINT_FILE -Force -EA SilentlyContinue
 }
-Start-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
 
 if (-not $newUuid) {
     Write-Host "[!] UUID sdk-win-... baru belum muncul dalam 90 detik." -ForegroundColor Yellow
@@ -4038,7 +4345,6 @@ if (-not $newUuid) {
     exit 1
 }
 
-$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText($UUID_FILE, "$newUuid`n", $utf8NoBom)
 
 Write-Host "[*] Memverifikasi Peer JSCID via proxy ($egress) (maks 30 detik)..." -ForegroundColor Yellow
@@ -4057,10 +4363,22 @@ Write-Host "  Peer JSCID : $(if ($jscidNew) { "$jscidNew (ONLINE READY)" } else 
 Write-Host "  Link URL   : https://earnapp.com/r/$newUuid" -ForegroundColor Green
 Write-Host ""
 
+if (-not $Token -and (-not $Headless) -and [Environment]::UserInteractive) {
+    Write-Host "  AUTO-LINK UUID BARU KE AKUN EARNAPP (OPSIONAL - tidak disimpan ke disk):" -ForegroundColor Yellow
+    $ansCookie = Read-Host "  Full Cookie Header dari earnapp.com/dashboard [Enter = skip]"
+    if ($ansCookie -and $ansCookie.Trim()) {
+        $Token = $ansCookie.Trim()
+        if (-not $DeviceName) {
+            $ansName = Read-Host "  Nama device di dashboard (opsional, Enter = default)"
+            if ($ansName -and $ansName.Trim()) { $DeviceName = $ansName.Trim() }
+        }
+    }
+}
+
 if ($Token) {
     & "$BASE_DIR\earnapp-link.ps1" -Token $Token -Uuid $newUuid -DeviceName $DeviceName
 } else {
-    Write-Host "  Ingin auto-link sekarang tanpa browser? Jalankan: earnapp-link" -ForegroundColor DarkGray
+    Write-Host "  Ingin auto-link nanti tanpa browser? Jalankan: earnapp-link" -ForegroundColor DarkGray
 }
 '@
 [System.IO.File]::WriteAllText("$BASE\earnapp-new-node.ps1", ($newNodeScript -replace "`r`n", "`n"), $utf8NoBom)
@@ -4069,12 +4387,12 @@ if ($Token) {
 
 $consoleScript = @'
 #Requires -RunAsAdministrator
-# REA-EarnApp Pro Console v5.4 (78-Col Box TUI + Remote/Local Proxy + SmartSNI + Zero-Cookie)
+# REA-EarnApp Pro Console v5.5 (78-Col Box TUI + Remote/Local Proxy + SmartSNI + Zero-Cookie)
 $ErrorActionPreference = "Continue"
 $ProgressPreference    = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$APP_VER        = "v5.4"
+$APP_VER        = "v5.5"
 $BASE           = "C:\ProgramData\EarnAppTunnel"
 $BIN            = "$BASE\bin"
 $LOGS           = "$BASE\logs"
@@ -4222,6 +4540,31 @@ function Read-ProxyConf {
     return $map
 }
 
+function Get-InstalledEarnAppVer {
+    foreach ($p in @("C:\Program Files (x86)\EarnApp\earnapp.exe", "C:\Program Files\EarnApp\earnapp.exe", "$env:LOCALAPPDATA\EarnApp\earnapp.exe")) {
+        if (Test-Path $p) {
+            try {
+                $v = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($p).ProductVersion
+                if ($v -and $v.Trim() -match '^\d+\.\d+') { return $v.Trim() }
+            } catch {}
+        }
+    }
+    return "1.764.57"
+}
+
+function Restore-EarnAppGuiAutostart {
+    $exe = @(
+        "C:\Program Files (x86)\EarnApp\earnapp.exe",
+        "C:\Program Files\EarnApp\earnapp.exe",
+        "$env:LOCALAPPDATA\EarnApp\earnapp.exe"
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($exe) {
+        $rk = "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
+        if (-not (Test-Path $rk)) { New-Item -Path $rk -Force -EA SilentlyContinue | Out-Null }
+        Set-ItemProperty -Path $rk -Name "EarnApp" -Value "`"$exe`"" -EA SilentlyContinue
+    }
+}
+
 function Find-UuidLocal {
     $bdRoot = "C:\ProgramData\BrightData"
     if (Test-Path $bdRoot) {
@@ -4231,6 +4574,16 @@ function Find-UuidLocal {
             $t = (Get-Content $f.FullName -Raw -EA SilentlyContinue | Out-String).Trim()
             if ($t -match '^(sdk-win-[0-9a-fA-F]{32})') { return $Matches[1].ToLower() }
             if ($t -match '^([0-9a-fA-F]{32})(?::|$|\s)') { return ("sdk-win-" + $Matches[1].ToLower()) }
+        }
+        $cf = Get-ChildItem -Path $bdRoot -Recurse -File -Filter "conf.json" -EA SilentlyContinue |
+              Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($cf) {
+            try {
+                $cj = Get-Content -Path $cf.FullName -Raw -Encoding UTF8 -EA SilentlyContinue | ConvertFrom-Json
+                if ($cj -and $cj.uuid -and ([string]$cj.uuid) -match '^(sdk-win-[0-9a-fA-F]{32})$') {
+                    return $Matches[1].ToLower()
+                }
+            } catch {}
         }
     }
     if (Test-Path $UUID_FILE) {
@@ -4252,14 +4605,16 @@ function Get-CacheSummary {
     $hasT2s  = Test-Path "$BIN\tun2socks.exe"
     $hasWt   = Test-Path "$BIN\wintun.dll"
     $hasEa   = Test-Path "$BIN\earnapp-setup.exe"
-    $cnt = @($hasNssm, $hasT2s, $hasWt, $hasEa | Where-Object { $_ }).Count
+    $hasSdk  = (Test-Path "$BIN\bright_sdk_win.zip") -and ((Get-Item "$BIN\bright_sdk_win.zip" -EA SilentlyContinue).Length -gt 15000000)
+    $cnt = @($hasNssm, $hasT2s, $hasWt, $hasEa, $hasSdk | Where-Object { $_ }).Count
     $parts = @()
     if ($hasNssm) { $parts += "nssm" }
     if ($hasT2s)  { $parts += "t2s" }
     if ($hasWt)   { $parts += "wt" }
     if ($hasEa)   { $parts += "ea" }
-    $tag = if ($parts.Count -gt 0) { "(" + ($parts -join ",") + ")" } else { "(empty)" }
-    return "$cnt/4 $tag"
+    if ($hasSdk)  { $parts += "sdk" }
+    $tag = if ($parts.Count -gt 0) { ($parts -join ",") } else { "(empty)" }
+    return "$cnt/5 $tag"
 }
 
 function Invoke-ParallelCurlMap([hashtable]$urlMap, [string]$curlCfgStdin, [int]$maxWaitMs = 6500) {
@@ -4352,10 +4707,14 @@ function Get-NodeLiveBundle([string]$uuid, [bool]$canQueryLive, [string]$directI
     }
     if (-not $canQueryLive) { return $res }
 
-    $qs   = "uuid=$uuid&appid=win_earnapp.com&version=1.764.57&arch=$ARCH_TAG"
-    $cCfg = "noproxy = `"*`"`nuser-agent = `"earnapp/1.764.57`"`nconnect-timeout = 4`nmax-time = 6`n"
+    $eaVerCon = Get-InstalledEarnAppVer
+    $qs   = "uuid=$uuid&appid=win_earnapp.com&version=$eaVerCon&arch=$ARCH_TAG"
+    $cCfg = "noproxy = `"*`"`nuser-agent = `"earnapp/$eaVerCon`"`nconnect-timeout = 4`nmax-time = 7`n"
 
-    $urls = @{ ip = "https://api.ipify.org" }
+    $urls = @{
+        ip      = "https://api.ipify.org"
+        ip_http = "http://api.ipify.org"
+    }
     if ($uuid) {
         $urls["linked"] = "https://client.earnapp.com/is_linked?$qs"
         $urls["block"]  = "https://client.earnapp.com/is_ip_blocked?$qs"
@@ -4367,16 +4726,22 @@ function Get-NodeLiveBundle([string]$uuid, [bool]$canQueryLive, [string]$directI
         $urls["meta"] = "https://brdtest.com/myip.json"
     }
 
-    $got = Invoke-ParallelCurlMap $urls $cCfg 6500
+    $got = Invoke-ParallelCurlMap $urls $cCfg 7200
 
     if ($got["ip"] -match '^\d{1,3}(\.\d{1,3}){3}$') {
         $res.EgressIp = $got["ip"]
+    } elseif ($got["ip_http"] -match '^\d{1,3}(\.\d{1,3}){3}$') {
+        $res.EgressIp = $got["ip_http"]
     }
     $ipRef = if ($res.EgressIp) { $res.EgressIp } else { $cachedIp }
     $res.Meta = Read-EgressMeta $ipRef
     if ((-not $res.Meta.isp) -and $got["meta"] -match '^\s*\{') {
         try {
             $b = $got["meta"] | ConvertFrom-Json
+            if (-not $res.EgressIp -and $b.ip -and ([string]$b.ip) -match '^\d{1,3}(\.\d{1,3}){3}$') {
+                $res.EgressIp = ([string]$b.ip).Trim()
+                $ipRef = $res.EgressIp
+            }
             $res.Meta.ip      = $ipRef
             $res.Meta.country = [string]$b.country
             if ($b.asn) { $res.Meta.asn = [string]$b.asn.asnum; $res.Meta.isp = [string]$b.asn.org_name }
@@ -4570,14 +4935,23 @@ function Render-Dashboard {
         } catch {}
     }
 
-    $directIp = $cfg['EXPECTED_DIRECT_IP']
-    $canLive  = [bool]($tunSvc -and $tunSvc.Status -eq 'Running' -and $tunAdp -and $tunAdp.Status -eq 'Up')
-    $uuid     = Find-UuidLocal
-    $bundle   = Get-NodeLiveBundle $uuid $canLive $directIp
-    $egress   = $bundle.EgressIp
-    $cachedIp = if (Test-Path $TARGET_FILE) { (Get-Content $TARGET_FILE -Raw -EA SilentlyContinue | Out-String).Trim() } else { "" }
-    $egressDisp = if ($egress) { $egress } elseif ($cachedIp) { "$cachedIp (cache)" } else { "(Offline / KS Block)" }
-    $meta     = $bundle.Meta
+    $directIp     = $cfg['EXPECTED_DIRECT_IP']
+    $proxyDownRaw = if (Test-Path $DOWN_FILE) { ((Get-Content $DOWN_FILE -Raw -EA SilentlyContinue | Out-String) -replace '[\r\n\t]+', ' ').Trim() } else { "" }
+    $canLive      = [bool]($tunSvc -and $tunSvc.Status -eq 'Running' -and $t2sP -and $tunAdp -and $tunAdp.Status -eq 'Up')
+    $uuid         = Find-UuidLocal
+    $bundle       = Get-NodeLiveBundle $uuid $canLive $directIp
+    $egress       = $bundle.EgressIp
+    $cachedIp     = if (Test-Path $TARGET_FILE) { (Get-Content $TARGET_FILE -Raw -EA SilentlyContinue | Out-String).Trim() } else { "" }
+    if (-not $cachedIp -and (Test-Path $EGRESS_META)) {
+        try {
+            $em0 = Get-Content $EGRESS_META -Raw -Encoding UTF8 -EA SilentlyContinue | ConvertFrom-Json
+            if ($em0 -and $em0.ip -match '^\d{1,3}(\.\d{1,3}){3}$') { $cachedIp = [string]$em0.ip }
+        } catch {}
+    }
+    $egressDisp   = if ($egress) { $egress } elseif ($canLive -and $cachedIp -and (-not $proxyDownRaw)) { "$cachedIp (cache)" } elseif ($cachedIp) { "$cachedIp (DOWN/cache)" } else { "(Offline / KS Block)" }
+    $meta         = if ($bundle.Meta.isp -or $bundle.Meta.country) { $bundle.Meta } else { Read-EgressMeta $cachedIp }
+    $proxyDownStr = if ((-not $egress) -and $proxyDownRaw) { $proxyDownRaw } elseif (-not $canLive -and $tunSvc) { "tun2socks_not_running" } else { "" }
+    $tunHealthy   = [bool]($canLive -and (-not $proxyDownStr) -and ($egress -or $cachedIp))
 
     $ispDisp = if ($meta.isp) {
         $asnPart = if ($meta.asn) { " (AS$($meta.asn))" } else { "" }
@@ -4597,9 +4971,9 @@ function Render-Dashboard {
     $smartSniOn   = (Test-Path "$env:SystemRoot\System32\drivers\etc\hosts") -and ((Get-Content "$env:SystemRoot\System32\drivers\etc\hosts" -Raw -EA SilentlyContinue) -match '# EarnAppTunnel-SmartSNI')
 
     # Compute big top status badge
-    $badgeTxt = "[ TUNNEL OFFLINE / KILL-SWITCH LOCKED ]"
+    $badgeTxt = if ($proxyDownRaw) { "[ PROXY DOWN: CEK PROXY ALERT / GANTI PROXY [1] ]" } else { "[ TUNNEL OFFLINE / KILL-SWITCH LOCKED ]" }
     $badgeCol = "Red"
-    if ($canLive -and ($egress -or $cachedIp)) {
+    if ($tunHealthy) {
         if ($directIp -and $egress -eq $directIp) {
             $badgeTxt = "[ !! PERINGATAN: IP ASLI TERDETEKSI / LEAK !! ]"
             $badgeCol = "Red"
@@ -4630,7 +5004,7 @@ function Render-Dashboard {
     }
 
     $snap = [ordered]@{
-        v            = "5.4"
+        v            = "5.5"
         ts           = [int][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
         arch         = $ARCH_TAG
         proxy        = $proxyRaw
@@ -4640,11 +5014,12 @@ function Render-Dashboard {
         asn          = $meta.asn
         country      = $meta.country
         ip_status    = $bundle.IpBlocked
-        jscid_ready  = $jscidHealthy
+        jscid_ready  = $(if ($tunHealthy) { $jscidHealthy } else { $false })
         smartsni     = [bool]$smartSniOn
         peer_alert   = $peerAlert
+        proxy_down   = $proxyDownStr
         tcp_est      = $nuTcp
-        tunnel       = $(if ($tunSvc) { [string]$tunSvc.Status } else { "NotInstalled" })
+        tunnel       = $(if ($tunHealthy) { "Running" } elseif ($tunSvc) { "Down" } else { "NotInstalled" })
         bw_svc       = $(if ($bwSvc) { [string]$bwSvc.Status } else { "NotInstalled" })
         uuid         = $uuid
         linked       = $bundle.Linked
@@ -4689,6 +5064,9 @@ function Render-Dashboard {
     $peerTxt = if ($jscidHealthy) { "ONLINE ${sniTagC}($jscid)" } elseif ($jscidStale) { "STALE IP LAMA ($jscid)" } elseif ($peerAlert) { "BLOCKED ($peerAlert)" } else { "WAITING PEERJS ${sniTagC}(belum ada JSCID)" }
     Write-BoxSingle "PeerJS Engine" $peerTxt $peerCol; $drawnLines++
     Write-BoxSingle "Proxy Target" $proxyDisp "White"; $drawnLines++
+    if ($proxyDownStr) {
+        Write-BoxSingle "Proxy Alert" $proxyDownStr "Red"; $drawnLines++
+    }
 
     $blkCol = if ($bundle.IpBlocked -match '^CLEAN') { "Green" } elseif ($bundle.IpBlocked -match '^BLOCKED') { "Red" } else { "Yellow" }
     Write-BoxSplit "Egress IP Live" $egressDisp $(if ($egress) { "Green" } else { "Yellow" }) "EarnApp IP" $bundle.IpBlocked $blkCol; $drawnLines++
@@ -4849,8 +5227,9 @@ while ($true) {
                     Write-Host "  [+] Mode Non-GUI diaktifkan (Shell = cmd.exe /k ea-console). Berlaku penuh saat reboot (ketik 'gui-on' untuk kembali ke Desktop)." -ForegroundColor Green
                 } else {
                     Set-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" -Name "Shell" -Value "explorer.exe"
+                    Restore-EarnAppGuiAutostart
                     Start-Process "explorer.exe" -EA SilentlyContinue
-                    Write-Host "  [+] Mode GUI Desktop (explorer.exe) diaktifkan!" -ForegroundColor Green
+                    Write-Host "  [+] Mode GUI Desktop (explorer.exe) & autostart EarnApp GUI diaktifkan!" -ForegroundColor Green
                 }
                 Start-Sleep -Seconds 2
             } elseif ($s5 -eq "D") {
@@ -4889,8 +5268,14 @@ while ($true) {
 [System.IO.File]::WriteAllText("$BASE\ea-console.ps1", ($consoleScript -replace "`r`n", "`n"), $utf8NoBom)
 "@echo off`r`npowershell -NoProfile -ExecutionPolicy Bypass -File `"$BASE\ea-console.ps1`" %*`r`n" |
     Set-Content "C:\Windows\System32\ea-console.bat" -Encoding ASCII
-"@echo off`r`nreg add `"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon`" /v Shell /t REG_SZ /d `"explorer.exe`" /f >nul`r`necho [+] Mode GUI (explorer.exe) diaktifkan.`r`nstart explorer.exe`r`n" |
-    Set-Content "C:\Windows\System32\gui-on.bat" -Encoding ASCII
+$guiOnBat = @'
+@echo off
+reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v Shell /t REG_SZ /d "explorer.exe" /f >nul
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$e=@('C:\Program Files (x86)\EarnApp\earnapp.exe','C:\Program Files\EarnApp\earnapp.exe',($env:LOCALAPPDATA+'\EarnApp\earnapp.exe'))|Where-Object{Test-Path $_}|Select-Object -First 1; if($e){Set-ItemProperty 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'EarnApp' -Value ([char]34+$e+[char]34) -EA SilentlyContinue}"
+echo [+] Mode GUI (explorer.exe) dan autostart EarnApp GUI diaktifkan.
+start explorer.exe
+'@
+($guiOnBat -replace "`r?`n", "`r`n") | Set-Content "C:\Windows\System32\gui-on.bat" -Encoding ASCII
 "@echo off`r`nreg add `"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon`" /v Shell /t REG_SZ /d `"cmd.exe /k ea-console`" /f >nul`r`necho [+] Mode Non-GUI Pro Console diaktifkan (reboot VM agar berlaku).`r`n" |
     Set-Content "C:\Windows\System32\gui-off.bat" -Encoding ASCII
 
@@ -5016,6 +5401,16 @@ function Find-RealSdkWinUuid {
                 if ($t -match '^([0-9a-fA-F]{32})(?::|$|\s)') { return ("sdk-win-" + $Matches[1].ToLower()) }
             }
         }
+        $cfFiles = Get-ChildItem -Path $bdRoot -Recurse -File -Filter "conf.json" -EA SilentlyContinue |
+                   Sort-Object LastWriteTime -Descending
+        foreach ($cf in $cfFiles) {
+            try {
+                $cj = Get-Content -Path $cf.FullName -Raw -Encoding UTF8 -EA SilentlyContinue | ConvertFrom-Json
+                if ($cj -and $cj.uuid -and ([string]$cj.uuid) -match '^(sdk-win-[0-9a-fA-F]{32})$') {
+                    return $Matches[1].ToLower()
+                }
+            } catch {}
+        }
     }
     foreach ($d in $eaSearchDirs) {
         if (Test-Path $d) {
@@ -5052,14 +5447,41 @@ function Find-RealSdkWinUuid {
 }
 
 if ($NewNode) {
-    LOG "Flag -NewNode aktif: membersihkan file lum_sdk_install_id & *jscid* lama agar dibuat UUID sdk-win baru..."
+    LOG "Flag -NewNode aktif: membersihkan total UUID lama (lum_sdk_install_id, conf.json, registry, & *jscid*)..."
     foreach ($d in $eaSearchDirs) {
         if (Test-Path $d) {
             Get-ChildItem -Path $d -Recurse -File -Filter "lum_sdk_install_id" -EA SilentlyContinue | Remove-Item -Force -EA SilentlyContinue
             Get-ChildItem -Path $d -Recurse -File -Filter "*jscid*" -EA SilentlyContinue | Remove-Item -Force -EA SilentlyContinue
         }
     }
-    Remove-Item $UUID_F -Force -EA SilentlyContinue
+    if (Test-Path "C:\ProgramData\BrightData") {
+        Get-ChildItem -Path "C:\ProgramData\BrightData" -Recurse -File -Filter "conf.json" -EA SilentlyContinue | ForEach-Object {
+            try {
+                $cj = Get-Content -Path $_.FullName -Raw -Encoding UTF8 -EA SilentlyContinue | ConvertFrom-Json
+                if ($cj) {
+                    $cleanObj = [ordered]@{}
+                    foreach ($pr in $cj.PSObject.Properties) {
+                        if ($pr.Name -notin @('uuid', 'install_id')) { $cleanObj[$pr.Name] = $pr.Value }
+                    }
+                    $newJson = if ($cleanObj.Count -gt 0) { ($cleanObj | ConvertTo-Json -Compress) } else { "{}" }
+                    [System.IO.File]::WriteAllText($_.FullName, $newJson, $utf8NoBom)
+                }
+            } catch {}
+        }
+    }
+    foreach ($rk in @("HKLM:\SOFTWARE\EarnApp", "HKLM:\SOFTWARE\WOW6432Node\EarnApp", "HKCU:\SOFTWARE\EarnApp")) {
+        if (Test-Path $rk) {
+            $props = Get-ItemProperty -Path $rk -EA SilentlyContinue
+            if ($props) {
+                foreach ($p in $props.PSObject.Properties) {
+                    if ($p.Name -match '^(?i)(uuid|install_id)$' -or ($p.Value -and ([string]$p.Value) -match 'sdk-win-[0-9a-fA-F]{32}')) {
+                        Remove-ItemProperty -Path $rk -Name $p.Name -Force -EA SilentlyContinue
+                    }
+                }
+            }
+        }
+    }
+    Remove-Item $UUID_F, "$BASE\last_linked.txt", "$BASE\telemetry.json", "$BASE\ip_block_state.txt" -Force -EA SilentlyContinue
 }
 
 # Pre-seed %APPDATA%\EarnApp\earnapp.settings so earnapp.exe auto-accepts consent (Zero-Click!)
@@ -5084,6 +5506,10 @@ if (Test-Path $eaSettingsFile) {
 }
 $sMap['consent_choice'] = 'True'
 $sMap['paused']         = 'False'
+if ($NewNode) {
+    $sMap.Remove('uuid')
+    $sMap.Remove('install_id')
+}
 $sLines = @()
 foreach ($k in $sMap.Keys) { $sLines += "$k=$($sMap[$k])" }
 [System.IO.File]::WriteAllLines($eaSettingsFile, $sLines, $utf8NoBom)
@@ -5373,8 +5799,13 @@ if ($Headless -and -not $KeepGui -and $bwReady) {
         if ($bwCheck.Status -ne "Running") { Start-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue }
     }
     OK "Mode Headless aktif: GUI earnapp.exe ditutup & autostart GUI dimatikan. Service bandwidth tetap Running!"
-} elseif ($eaExe -and (Get-Process -Name "earnapp" -EA SilentlyContinue)) {
-    OK "earnapp.exe berjalan di background (minimized) untuk memastikan status dashboard tetap Online."
+} elseif ($eaExe) {
+    $runKeyGui = "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
+    if (-not (Test-Path $runKeyGui)) { New-Item -Path $runKeyGui -Force -EA SilentlyContinue | Out-Null }
+    Set-ItemProperty -Path $runKeyGui -Name "EarnApp" -Value "`"$eaExe`"" -EA SilentlyContinue
+    if (Get-Process -Name "earnapp" -EA SilentlyContinue) {
+        OK "earnapp.exe berjalan di background (minimized) & autostart aktif untuk memastikan status dashboard tetap Online."
+    }
 }
 
 # ------------------------------------------------------------------------------
@@ -5402,7 +5833,7 @@ if ($UUID -and $EarnAppToken) {
 # ------------------------------------------------------------------------------
 Write-Host ""
 HR
-Write-Host "          INSTALASI SELESAI (WINDOWS OFFICIAL v5.4)" -ForegroundColor Green
+Write-Host "          INSTALASI SELESAI (WINDOWS OFFICIAL v5.5)" -ForegroundColor Green
 HR
 Write-Host ""
 Write-Host "  UUID        : $(if ($UUID) { $UUID } else { '(menunggu klik I Agree di EarnApp)' })" -ForegroundColor Green
