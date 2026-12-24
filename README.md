@@ -1,6 +1,6 @@
-# REA-Earnapp — EarnApp Windows Full SOCKS5/HTTP Tunnel (Remote & Lokal) + Official `sdk-win` + SmartSNI + Pro Console (v5.5)
+# REA-Earnapp — EarnApp Windows Full SOCKS5/HTTP Tunnel (Remote & Lokal) + Official `sdk-win` + Ultra-Light Fleet + SmartSNI (v5.6)
 
-Solusi Windows one-liner penuh untuk menjalankan **EarnApp Windows resmi** (`luminati_net_updater_win_earnapp_com` / `net_updater32.exe` -> **UUID `sdk-win-...` asli, terdeteksi Windows, Online & Earning**) melalui **SOCKS5/HTTP proxy system-wide (WinTun + `tun2socks`)** baik **Proxy Remote Website (`host:port:user:pass`)** maupun **Proxy Lokal Desktop (`IP:PORT` No-Auth seperti LokiProxy Desktop, 922S5, PIA S5, ABCProxy, CherryProxy)**, lengkap dengan **fail-closed Kill-Switch (`DefaultOutboundAction=Block`, IPv4 + IPv6)**, **Dynamic SmartSNI Anti-xFi / Anti-CUJO Engine**, **Smart Self-Heal**, **Pro Console TUI (`ea-console`)**, **Host Multi-VM Fleet Monitor (`vm-monitor.ps1`)**, **Host Local Proxy Share Helper (`HOST-PROXY-SHARE.bat`)**, dan **VMware Safe Diet Optimizer (`diet-vmx.ps1`)**.
+Solusi Windows one-liner penuh untuk menjalankan **EarnApp Windows resmi** (`luminati_net_updater_win_earnapp_com` / `net_updater32.exe` -> **UUID `sdk-win-...` asli, terdeteksi Windows, Online & Earning**) melalui **SOCKS5/HTTP proxy system-wide (WinTun + `tun2socks`)** baik **Proxy Remote Website (`host:port:user:pass`)** maupun **Proxy Lokal Desktop (`IP:PORT` No-Auth seperti LokiProxy Desktop, 922S5, PIA S5, ABCProxy, CherryProxy)**, lengkap dengan **Ultra-Light Fleet Mode (Zero-WMI + Auto-Headless ~120 MB RAM hemat/VM)**, **Zero-Popup Silent Install `/S`**, **fail-closed Kill-Switch (`DefaultOutboundAction=Block`, IPv4 + IPv6)**, **Dynamic SmartSNI Anti-xFi / Anti-CUJO Engine**, **Pro Console TUI (`ea-console`)**, **Host Multi-VM Fleet Monitor (`VM-MONITOR.bat`)**, **Host NOGUI Staggered Launcher (`FLEET-START-NOGUI.bat`)**, **Host Local Proxy Share Helper (`HOST-PROXY-SHARE.bat`)**, dan **VMware Safe Diet Optimizer (`DIET-VMX.bat`)**.
 
 ---
 
@@ -21,29 +21,32 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager
 ```cmd
 powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; & ([scriptblock]::Create((iwr -useb 'https://raw.githubusercontent.com/joykomuslimat-ui/REA-Earnapp/main/gf1-win.ps1').Content)) -ProxyInput 'HOST:PORT:USER:PASS' -EarnAppToken 'FULL_COOKIE_HEADER' -DeviceName 'VM-01'"
 ```
-> - **Zero-dependency:** `gf1-win.ps1` mengunduh `win-install.ps1` terbaru (auto-retry + self-healing upgrade unlock, tanpa Python) lalu mengunduh `nssm.exe`, `tun2socks.exe`, `wintun.dll`, `bright_sdk_win.zip`, serta installer resmi `earnapp-setup-<VER>.exe` sesuai arsitektur OS (**32-bit x86** atau **64-bit x64**) dengan validasi PE header.
-> - **`-EarnAppToken`** menerima **Full Cookie Header** dari Chrome (**Cookie-Editor -> Export -> Header String**), JSON Cookie-Editor, atau token sesi. Cookie hanya dipakai di memori via stdin `curl -K -` dan **tidak pernah disimpan ke disk**.
-> - **Auto-Run 24/7 Setelah Reboot VM:** `EarnAppTunnel` dan `luminati_net_updater_win_earnapp_com` terdaftar sebagai Windows Service `Automatic` (jalan otomatis saat boot Windows bahkan sebelum login user) dengan Kill-Switch fail-closed sejak detik ke-0.
+> - **Zero-Popup Silent Install & Zero-Dependency:** `gf1-win.ps1` mengunduh `win-install.ps1` terbaru, langsung menambahkan exclusion Windows Defender di awal Step 3, mengekstrak `bright_sdk_win.zip` secara instan, dan menginstall `earnapp-setup.exe /S` tanpa popup bahasa meski di HDD sibuk.
+> - **Auto-Headless Default v5.6:** Setelah `UUID`, service `luminati_net_updater_win_earnapp_com`, & `JSCID` aktif, jendela GUI ungu `earnapp.exe` ditutup otomatis & autostart GUI dimatikan (**hemat ~120 MB RAM/VM**). Tambahkan `-KeepGui` (atau toggle menu `[5]->[F]` di `ea-console`) jika ingin tetap membuka GUI.
+> - **Auto-Run 24/7 Setelah Reboot VM:** `EarnAppTunnel` dan `luminati_net_updater_win_earnapp_com` berjalan otomatis sebagai Windows Service (`Automatic`) dengan Kill-Switch fail-closed sejak detik ke-0.
 
 ---
 
-## Yang Baru di v5.5 (Forensic Bug-Fix, Live Dead-Proxy Telemetry, Parallel Fleet Monitor, & Self-Healing Upgrade)
-- **Live Offline / Dead-Proxy Telemetry ke `VM-MONITOR.bat` (`PROXY-DN` & `STALE`)**:
-  - Supervisor v5.5 dan `ea-console` v5.5 kini langsung mempublikasikan status `tunnel="Down"` + alasan `proxy_down` ke `telemetry.json` & VMware `guestinfo.earnapp` saat proxy mati/expired (sambil tetap menjaga cache `earned`, `bw_mb`, `rate`, `egress_ip`, & `isp` terakhir).
-  - `VM-MONITOR.bat` v5.5 langsung menandai VM yang proxy-nya mati sebagai **`PROXY-DN` (Merah)** (atau **`STALE` (Kuning Tua)** jika heartbeat berhenti >= 15 menit pada VM versi lama) — tidak ada lagi VM mati yang tampak `ONLINE` hijau berjam-jam!
-- **Parallel Multi-VM Fleet Monitor (~1 Detik untuk 13+ VM) + Nama VM Asli `.vmx` (`displayName`) + Natural Sort**:
-  - `vm-monitor.ps1` v5.5 membaca `guestinfo.earnapp` seluruh VM secara **paralel** dengan timeout per-proses 5 detik, membaca `displayName` asli dari `.vmx` (mis. `Clone of win-1.vmx` tampil sesuai nama di VMware `win-1.9`), dan mengurutkan daftar secara natural (`win-1.1` .. `win-1.9`, `win-1.10`, `win-1.13`).
-- **Self-Healing Upgrade (`gf1-win.ps1` v5.5) & Auto-Restore Kill-Switch di `proxy-change`**:
-  - `gf1-win.ps1` otomatis menghentikan EarnApp terlebih dahulu (0% kebocoran IP) lalu membuka akses unduh bila VM lama terkunci Kill-Switch pada proxy yang sudah mati.
-  - `proxy-change` otomatis mengaktifkan kembali `ENABLE_KILL_SWITCH=1` bila sebelumnya dimatikan lewat `proxy-killswitch-disable`.
-- **Reset UUID Total & Bebas Race Condition (`earnapp-new-node` v5.5 + `.maintenance` Lock)**:
-  - Menambahkan `.maintenance` lock (auto-expire 150s) agar supervisor tidak menyalakan `net_updater32` di tengah reset, membersihkan `uuid` secara menyeluruh (`lum_sdk_install_id`, `BrightData\*\conf.json`, Registry `EarnApp`, `earnapp.settings`, `*jscid*`), serta mendukung input cookie interaktif untuk langsung auto-link UUID baru.
-- **Dynamic PeerJS DNS + Dynamic EarnApp Version + Clean `/32` Route Hygiene**:
-  - Resolusi DNS dinamis `proxyjs.bright-sdk.com` (dengan fallback IP AWS Global Accelerator), deteksi versi `earnapp.exe` otomatis dari file binary terpasang, pembersihan rute `/32` (`1.1.1.1`, `8.8.8.8`, IP proxy) tanpa sisa di seluruh skrip uninstall/disable/emergency, pemulihan autostart GUI saat kembali ke mode GUI (`gui-on`), deteksi socket dual-stack `[::]` di `host-proxy-share.ps1`, dan pemutusan auto-mount ISO CD-ROM semua bus (`sata`/`ide`/`scsi`) di `diet-vmx.ps1`.
+## Yang Baru di v5.6 (Ultra-Light Fleet Mode 15+ VM, Zero-Popup `/S` Fix, & `FLEET-START-NOGUI.bat`)
+- **Zero-Popup Silent Install `/S` untuk HDD Sibuk (`win-install.ps1` Step 3 & Step 8)**:
+  - Menambahkan exclusion Windows Defender di **awal Step 3** (sebelum download & ekstrak `tun2socks.exe` / `wintun.dll` / `earnapp-setup.exe`).
+  - Memperpanjang timeout silent install `/S` hingga **240 detik** + auto-retry `/S` diam-diam (menghapus fallback GUI tanpa `/S` yang sebelumnya memunculkan popup *Installer Language* saat HDD sedang padat).
+- **Zero-WMI Supervisor & Pro Console (`write_supervisor.py` & `ea-console` v5.6)**:
+  - Mengganti `Get-CimInstance Win32_OperatingSystem` & `Get-NetTCPConnection` dengan Win32 P/Invoke langsung (`GlobalMemoryStatusEx` + `GetExtendedTcpTable`) -> **0% beban `WmiPrvSE.exe`**, polling stabil naik `25s -> 60s` (>58% lebih hemat CPU/spawn proses), interval cek `is_ip_blocked` naik `120s -> 300s`, dan `[System.GC]::Collect()` berkala menjaga RAM supervisor tetap ramping.
+- **Auto-Headless Mode Default (`AUTO_HEADLESS=1` — Hemat ~120 MB RAM per VM = ~1.8 GB untuk 15 VM!)**:
+  - Otomatis menutup jendela GUI `earnapp.exe` begitu `net_updater32` + `JSCID` + `TCP_EST > 0` aktif (tetap bisa di-toggle kapan saja lewat `ea-console` menu `[5] -> [F]` atau flag `-KeepGui`).
+  - Saat keluar dari `ea-console` (`Q`/`X`), QuickEdit CMD langsung dipulihkan otomatis agar klik-kanan paste di CMD kembali normal.
+  - Supervisor v5.6 kini selalu menulis alasan pasti ke `proxy_down.txt` (`DNS_RESOLVE_FAIL`, `TUN2SOCKS_EXIT`, `WINTUN_NO_ADAPTER`, dll.) sehingga Step 7 tidak lagi menampilkan `(waiting)` tanpa keterangan.
+- **PC Host Tool Baru: `FLEET-START-NOGUI.bat` / `fleet-manager.ps1` (v5.6)**:
+  - Menyalakan VM VMware di background (**mode `nogui`**, tanpa 15 tab layar!) secara **bertahap dengan jeda aman (default 18 detik antar VM)** agar HDD tidak nge-freeze.
+  - Dilengkapi **RAM Safety Guard** (otomatis berhenti/tanya jika sisa RAM fisik Host `< 1.2 GB`), **Shut Down halus (`soft`)**, **Buka 1 VM ke GUI**, cek `VM-MONITOR`, dan **1-klik tambah Folder VM ke Windows Defender Exclusion di PC Host**.
+- **`DIET-VMX.bat` / `diet-vmx.ps1` v5.6**:
+  - Mendukung parameter opsional `-RamMb 512` (atau `640`) untuk sekalian menurunkan RAM VM yang sedang mati secara aman dengan auto-backup.
 
-## Fitur Unggulan dari v5.3 - v5.4 (Tetap Aktif & Disempurnakan)
-- **Pre-Cache Direct BrightSDK (`bright_sdk_win.zip`) + Ekstrak Instan `< 1 detik` di Step 8** (hemat 22.7 MB kuota proxy/VM, bebas macet 480 detik).
-- **Supervisor Tahan Lonjakan Trafik Residential (`$MAX_FAIL=4` + Fast HTTP Fallback)** & **`earnapp-link` Auto-Retry `5x10s` untuk Device Baru (`"not found"`)**.
+## Fitur Unggulan dari v5.3 - v5.5 (Tetap Aktif & Disempurnakan)
+- **Live Dead-Proxy Telemetry (`PROXY-DN` Merah & `STALE` Kuning Tua) + Parallel `VM-MONITOR.bat` (~1s untuk 15+ VM, baca `displayName` asli `.vmx`, natural sort)**.
+- **Self-Healing Upgrade (`gf1-win.ps1`) & Auto-Restore Kill-Switch di `proxy-change`**.
+- **Pre-Cache Direct BrightSDK (`bright_sdk_win.zip`) + Ekstrak Instan `< 1 detik` di Step 8**.
 - **Full Support Proxy Lokal Desktop (`IP:PORT` No-Auth, On-Link Subnet Routing, Guard Anti-`127.0.0.1`, Opsional `http://`, & `HOST-PROXY-SHARE.bat`)**.
 - **Dynamic SmartSNI Anti-xFi / Anti-CUJO Engine** (bypass blokir Comcast xFi `safebrowse.io` & Charter Spectrum `cujo.io` via `proxyjs.bright-sdk.com` secara otomatis & zero-leak).
 
@@ -54,7 +57,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager
 ### Di dalam VM (CMD / PowerShell — Run as Administrator)
 | Perintah | Fungsi |
 |---|---|
-| `ea-console` | Dashboard Pro Console TUI v5.5 (box 78-kolom, cache `5/5`, baris `Proxy Alert` live saat proxy mati, SmartSNI badge, refresh paralel, ISP, earning + rate, Force Self-Heal, & optimasi VM). |
+| `ea-console` | Dashboard Pro Console TUI v5.6 (Zero-WMI, box 78-kolom, cache `5/5`, `Proxy Alert`, SmartSNI, toggle Auto-Headless `[5]->[F]`, auto-restore QuickEdit saat keluar). |
 | `proxy-change` | Ganti proxy Remote/Lokal (`IP:PORT`, `host:port:user:pass`, `socks5://`, `http://`) kapan saja (auto-restore Kill-Switch, auto-fix `127.0.0.1`, live reload + tes SmartSNI/Hosting/Blocked). |
 | `earnapp-status` | Status detail `EarnAppTunnel`, `luminati_net_updater_win_earnapp_com`, `SmartSNI`, `TCP_EST`, `JSCID`, BrightData Events, DNS, Egress IP/ISP instan, Link, & Earning + Rate. |
 | `earnapp-link` | Auto-link device `sdk-win-...` ke akun EarnApp lewat proxy aktif memakai Full Cookie Header / JSON Cookie-Editor (auto-retry device baru + opsional `-DeviceName "VM-01"`). |
@@ -66,9 +69,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager
 ### Di PC Host VMware (Windows Host)
 | File / Perintah | Fungsi |
 |---|---|
-| `VM-MONITOR.bat` / `vm-monitor.ps1` | Dashboard Multi-VM Fleet Monitor v5.5 paralel (baca `guestinfo.earnapp` semua VM ~1 detik, nama asli `.vmx` `displayName`, natural sort, deteksi `PROXY-DN` & `STALE`, export CSV). |
-| `HOST-PROXY-SHARE.bat` / `host-proxy-share.ps1` | Helper PC Host v5.5 untuk membuka proxy desktop lokal (`LokiProxy Desktop`, `922S5`, `PIA S5`) ke VMware secara aman (scan IPv4 & dual-stack `[::]`, Firewall khusus LAN/VMware, & bridge `127.0.0.1`). |
-| `DIET-VMX.bat` / `diet-vmx.ps1` | Optimizer `.vmx` aman v5.5 (matikan `.vmem` disk thrashing, GPU 3D, Audio, USB 2.0, & auto-mount ISO CD-ROM `sata`/`ide`/`scsi`; otomatis skip VM running/suspended + auto-backup). |
+| `FLEET-START-NOGUI.bat` / `fleet-manager.ps1` | Launcher Multi-VM `nogui` bertahap v5.6 (tanpa tab layar, jeda aman anti HDD freeze, RAM Safety Guard, soft shutdown, & 1-klik Defender Exclusion PC Host). |
+| `VM-MONITOR.bat` / `vm-monitor.ps1` | Dashboard Multi-VM Fleet Monitor v5.6 paralel (baca `guestinfo.earnapp` semua VM ~1 detik, nama asli `.vmx` `displayName`, natural sort, deteksi `PROXY-DN` & `STALE`, export CSV). |
+| `HOST-PROXY-SHARE.bat` / `host-proxy-share.ps1` | Helper PC Host v5.6 untuk membuka proxy desktop lokal (`LokiProxy Desktop`, `922S5`, `PIA S5`) ke VMware secara aman (scan IPv4 & dual-stack `[::]`, Firewall khusus LAN/VMware, & bridge `127.0.0.1`). |
+| `DIET-VMX.bat` / `diet-vmx.ps1` | Optimizer `.vmx` aman v5.6 (matikan `.vmem`, GPU 3D, Audio, USB 2.0, ISO CD-ROM `sata`/`ide`/`scsi`, plus opsional `-RamMb 512`; otomatis skip VM running/suspended + auto-backup). |
 
 ---
 

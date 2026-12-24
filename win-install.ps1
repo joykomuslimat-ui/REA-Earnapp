@@ -1,13 +1,13 @@
 #Requires -RunAsAdministrator
 # ==============================================================================
-#  EarnApp Windows Full SOCKS5/HTTP Tunnel + Official Windows Bandwidth Engine (v5.5)
+#  EarnApp Windows Full SOCKS5/HTTP Tunnel + Official Windows Bandwidth Engine (v5.6)
 #  - Universal 32-bit (x86) & 64-bit (x64) OS support with PE header verification
 #  - Full SOCKS5/HTTP TUN tunnel (Remote & Local/LAN On-Link, tun2socks + WinTun)
 #  - Fail-closed Windows Firewall Kill-Switch (IPv4 + IPv6, RDP/LAN safe)
 #  - Dynamic SmartSNI Anti-xFi/Anti-CUJO Engine (auto-bypasses Comcast safebrowse & Charter CUJO)
 #  - Pre-Flight Check: Multi-Domain PeerJS, Hosting/DC, & EarnApp IP Block
-#  - Smart Self-Heal Supervisor: Upstream IP Rotation, Stale-JSCID Clean, & Block-Recovery
-#  - Official Windows EarnApp (earnapp.exe + luminati_net_updater_win_earnapp_com -> sdk-win-...)
+#  - Ultra-Light Fleet Mode: Zero-WMI Supervisor, 60s Stable Poll, Auto-Headless (~120MB RAM saved/VM)
+#  - Zero-Popup Silent Install (/S up to 240s + Defender exclusion before download)
 #  - Built-in Pro Console TUI (ea-console) + Zero-Cookie Live Earnings + VMware GuestInfo
 # ==============================================================================
 param(
@@ -41,8 +41,8 @@ $WT_ARCH   = if ($IS_OS_64) { "amd64" } else { "x86" }
 
 try { if (-not $CheckOnly -and $Host.UI -and $Host.UI.RawUI) { Clear-Host } } catch {}
 HR
-Write-Host "  EARNAPP WINDOWS + FULL SOCKS5/HTTP PROXY INSTALLER (v5.5)" -ForegroundColor Cyan
-Write-Host "  Remote & Lokal IP:PORT | SmartSNI Anti-xFi/CUJO | Smart Self-Heal" -ForegroundColor DarkGray
+Write-Host "  EARNAPP WINDOWS + FULL SOCKS5/HTTP PROXY INSTALLER (v5.6)" -ForegroundColor Cyan
+Write-Host "  Ultra-Light Fleet | Zero-Popup /S | SmartSNI Anti-xFi/CUJO" -ForegroundColor DarkGray
 HR
 Write-Host ""
 
@@ -81,6 +81,7 @@ LOG "Memuat konfigurasi proxy (SOCKS5 / Lokal IP:PORT / HTTP)..."
 $wasCliProxy = [bool]($ProxyInput -and $ProxyInput.Trim())
 $PH = ""; $PP = ""; $PU = ""; $PW = ""; $PSCH = "socks5"
 $ENABLE_KS = if ($NoKillSwitch) { "0" } else { "1" }
+$AUTO_HEADLESS_VAL = if ($KeepGui) { "0" } else { "1" }
 $cfgLoaded = $false
 
 function Get-VmHostIpHint {
@@ -314,7 +315,7 @@ function Test-EarnAppProxyHealth([string]$pHost, [string]$pPort, [string]$pUser,
         } catch {}
     }
 
-    # Multi-Domain PeerJS Probe (v5.5 SmartSNI + Dynamic DNS + Auto-Retry curl 97/28):
+    # Multi-Domain PeerJS Probe (v5.6 SmartSNI + Dynamic DNS + Auto-Retry curl 97/28):
     # 1. Uji proxyjs.bright-sdk.com terlebih dulu (jalur SmartSNI 01_direct, lolos Comcast xFi & Charter CUJO!)
     $peerIps = Get-PeerJsProbeIps
     $goodIp  = "15.197.193.114"
@@ -544,7 +545,7 @@ Write-Host "  OS Arch     : $ARCH_STR (nssm=$NSSM_ARCH, tun2socks=$T2S_ARCH, win
 Write-Host "  Proxy       : $(Format-ProxyDisplay $PH $PP $PU $PSCH)"
 Write-Host "  Protokol    : $($PSCH.ToUpper())$(if (Test-IsPrivateIpHost $PH) { ' (Proxy Lokal LAN / VMware Host)' } else { ' (Proxy Remote)' })"
 Write-Host "  Kill-Switch : $(if ($ENABLE_KS -eq '1') { 'ENABLED (Fail-Closed Full IPv4+IPv6)' } else { 'DISABLED' })"
-Write-Host "  Mode App    : Official Windows EarnApp $(if ($Headless -and -not $KeepGui) { '(Headless - hemat ~150 MB RAM/VM)' } else { '(GUI minimized - menjaga status Online)' })"
+Write-Host "  Mode App    : Official Windows EarnApp $(if ($AUTO_HEADLESS_VAL -eq '1') { '(Auto-Headless v5.6 -- hemat ~120 MB RAM/VM, -KeepGui untuk GUI)' } else { '(GUI minimized - KeepGui)' })"
 Write-Host "  Auto-Link   : $(if ($EarnAppToken) { 'ENABLED (via active SOCKS5 proxy, memory-only)' } else { 'Manual / earnapp-link' })"
 HR
 
@@ -757,6 +758,11 @@ while ($true) {
 # STEP 3 - Siapkan binaries Universal x86/x64 (NSSM, tun2socks, wintun, earnapp-setup)
 # ------------------------------------------------------------------------------
 LOG "Memeriksa & menyiapkan binaries ($ARCH_STR, direct sebelum kill-switch)..."
+try {
+    if (Get-Command Add-MpPreference -EA SilentlyContinue) {
+        Add-MpPreference -ExclusionPath @($BASE, "C:\Program Files (x86)\EarnApp", "C:\Program Files\EarnApp", "C:\ProgramData\BrightData") -EA SilentlyContinue
+    }
+} catch {}
 
 function Test-PeArchMatchesOs([string]$filePath) {
     if (-not (Test-Path $filePath)) { return $false }
@@ -955,7 +961,8 @@ $cfgLines = @(
     "PROXY_PASS=$PW",
     "PROXY_SCHEME=$PSCH",
     "EXPECTED_DIRECT_IP=$ORIGINAL_IP",
-    "ENABLE_KILL_SWITCH=$ENABLE_KS"
+    "ENABLE_KILL_SWITCH=$ENABLE_KS",
+    "AUTO_HEADLESS=$AUTO_HEADLESS_VAL"
 )
 if ($RDP_ADMIN_IP) { $cfgLines += "RDP_ADMIN_IP=$RDP_ADMIN_IP" }
 [System.IO.File]::WriteAllLines($CFG_FILE, $cfgLines, $utf8NoBom)
@@ -971,9 +978,9 @@ OK "Config tersimpan: $CFG_FILE"
 LOG "Menulis proxy-supervisor.ps1 & perintah CLI..."
 
 $supervisorScript = @'
-# EarnApp Proxy Supervisor for Windows (v5.5)
+# EarnApp Proxy Supervisor for Windows (v5.6)
 # Equivalent: start-proxy.sh (Linux gf1_decoded.sh)
-# Full SOCKS5/HTTP TUN tunnel (Remote & Local/LAN On-Link) + Fail-Closed Kill-Switch + SmartSNI + Live Offline Telemetry.
+# Full SOCKS5/HTTP TUN tunnel (Remote & Local/LAN On-Link) + Fail-Closed Kill-Switch + SmartSNI + Ultra-Light Zero-WMI & Auto-Headless.
 
 $ErrorActionPreference = "Continue"
 
@@ -1007,7 +1014,7 @@ $TUN_MASK        = "255.254.0.0"
 $FW_GROUP        = "EarnAppKillSwitch"
 $RETRY_DELAY     = 5
 $CHECK_INTERVAL  = 10
-$STABLE_INTERVAL = 25
+$STABLE_INTERVAL = 60
 $MAX_FAIL        = 4
 $DNS_SERVERS     = @("1.1.1.1", "8.8.8.8")
 $CHECK_EPS       = @(
@@ -1030,9 +1037,92 @@ $script:CLOCK_SYNCED     = $false
 $script:SMARTSNI_ACTIVE  = $false
 $script:SMARTSNI_LAST_AT = [DateTime]::MinValue
 $script:LAST_DOWN_TEL_AT = [DateTime]::MinValue
+$script:GC_TICK_CNT      = 0
 
 if (-not (Test-Path $LOG_DIR)) {
     New-Item -ItemType Directory -Force -Path $LOG_DIR | Out-Null
+}
+
+function Init-LightWin32Helper {
+    if ("EaLightWin32" -as [type]) { return $true }
+    try {
+        Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class EaLightWin32 {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+    public struct MEMORYSTATUSEX {
+        public uint dwLength;
+        public uint dwMemoryLoad;
+        public ulong ullTotalPhys;
+        public ulong ullAvailPhys;
+        public ulong ullTotalPageFile;
+        public ulong ullAvailPageFile;
+        public ulong ullTotalVirtual;
+        public ulong ullAvailVirtual;
+        public ulong ullAvailExtendedVirtual;
+    }
+    [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+
+    [DllImport("iphlpapi.dll", SetLastError = true)]
+    public static extern uint GetExtendedTcpTable(IntPtr pTcpTable, ref int dwOutBufLen, bool sort, int ipVersion, int tblClass, uint reserved);
+
+    public static ulong[] GetPhysMb() {
+        MEMORYSTATUSEX m = new MEMORYSTATUSEX();
+        m.dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX));
+        if (GlobalMemoryStatusEx(ref m)) {
+            return new ulong[] { m.ullAvailPhys / 1048576UL, m.ullTotalPhys / 1048576UL };
+        }
+        return new ulong[] { 0UL, 0UL };
+    }
+
+    public static int GetEstTcpByPid(int pid) {
+        if (pid <= 0) return 0;
+        int bufLen = 0;
+        GetExtendedTcpTable(IntPtr.Zero, ref bufLen, false, 2, 4, 0);
+        if (bufLen <= 0) return 0;
+        IntPtr buf = Marshal.AllocHGlobal(bufLen + 4096);
+        try {
+            int allocLen = bufLen + 4096;
+            uint ret = GetExtendedTcpTable(buf, ref allocLen, false, 2, 4, 0);
+            if (ret != 0) return -1;
+            int count = Marshal.ReadInt32(buf);
+            int est = 0;
+            for (int i = 0; i < count; i++) {
+                int rowOff = 4 + (i * 24);
+                int state = Marshal.ReadInt32(buf, rowOff);
+                int ownPid = Marshal.ReadInt32(buf, rowOff + 20);
+                if (state == 5 && ownPid == pid) est++;
+            }
+            return est;
+        } finally {
+            Marshal.FreeHGlobal(buf);
+        }
+    }
+}
+"@ -ErrorAction Stop
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function Get-LightSystemStats {
+    $res = @{ RamFreeMb = 0; RamTotalMb = 0; DiskFreeGb = 0.0 }
+    if (Init-LightWin32Helper) {
+        try {
+            $m = [EaLightWin32]::GetPhysMb()
+            $res.RamFreeMb  = [int]$m[0]
+            $res.RamTotalMb = [int]$m[1]
+        } catch {}
+    }
+    try {
+        $di = New-Object System.IO.DriveInfo("C")
+        $res.DiskFreeGb = [Math]::Round($di.AvailableFreeSpace / 1GB, 2)
+    } catch {}
+    return $res
 }
 
 function WL([string]$msg) {
@@ -1597,7 +1687,7 @@ function Sync-ClockUtc([string]$proxyIp, [string]$proxyPort, [string]$proxyUser,
 }
 
 # ==============================================================================
-# SmartSNI Anti-xFi / Anti-CUJO Engine (v5.5)
+# SmartSNI Anti-xFi / Anti-CUJO Engine (v5.6)
 # Mendeteksi secara dinamis jika SPKI sertifikat proxyjs.brdtnet.com tidak cocok
 # dengan BrightData sdk_cert_pins.json sementara proxyjs.bright-sdk.com valid.
 # Dengan mengarahkan DNS proxyjs.brdtnet.com -> 127.0.0.1 di hosts, strategi
@@ -1820,10 +1910,50 @@ function Get-NetUpdaterTcpCount {
     try {
         $p = (Get-Process -Name "net_updater32" -EA SilentlyContinue | Select-Object -First 1).Id
         if (-not $p) { return 0 }
+        if (Init-LightWin32Helper) {
+            $fastCnt = [EaLightWin32]::GetEstTcpByPid([int]$p)
+            if ($fastCnt -ge 0) { return $fastCnt }
+        }
         return @(Get-NetTCPConnection -OwningProcess $p -State Established -EA SilentlyContinue).Count
     } catch {
         return 0
     }
+}
+
+function Invoke-AutoHeadlessCheck([bool]$enabled, [bool]$jscidHealthy, [int]$nuTcp) {
+    if (-not $enabled -or (-not $jscidHealthy) -or $nuTcp -le 0) { return }
+    if (Test-MaintenanceActive) { return }
+    try {
+        $eaProcs = @(Get-Process -Name "earnapp" -EA SilentlyContinue)
+        if ($eaProcs.Count -eq 0) { return }
+        $oldestAge = 0
+        foreach ($ep in $eaProcs) {
+            try {
+                $age = ((Get-Date) - $ep.StartTime).TotalSeconds
+                if ($age -gt $oldestAge) { $oldestAge = $age }
+            } catch { $oldestAge = 999 }
+        }
+        if ($oldestAge -ge 45) {
+            $eaProcs | Stop-Process -Force -EA SilentlyContinue
+            foreach ($rk in @(
+                "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+                "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+                "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"
+            )) {
+                if (Test-Path $rk) {
+                    $props = Get-ItemProperty -Path $rk -EA SilentlyContinue
+                    if ($props) {
+                        foreach ($p in $props.PSObject.Properties) {
+                            if ($p.Name -match '(?i)earnapp' -or ([string]$p.Value) -match '(?i)earnapp\.exe') {
+                                Remove-ItemProperty -Path $rk -Name $p.Name -Force -EA SilentlyContinue
+                            }
+                        }
+                    }
+                }
+            }
+            WL "[ULTRA-LIGHT] Auto-Headless: menutup earnapp.exe GUI (hemat ~120MB RAM; net_updater32 + JSCID tetap ONLINE!)."
+        }
+    } catch {}
 }
 
 function Get-BrightDataJscid {
@@ -2024,11 +2154,10 @@ function Publish-GuestInfoTelemetry([string]$curIp, [string]$curBlkState, [bool]
 
         $bwSvcNow = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
         $bwStateStr = if ($bwSvcNow) { [string]$bwSvcNow.Status } else { "NotInstalled" }
-        $osInf = Get-CimInstance Win32_OperatingSystem -EA SilentlyContinue
-        $ramFreeMb  = if ($osInf) { [int][Math]::Round($osInf.FreePhysicalMemory / 1024, 0) } else { 0 }
-        $ramTotalMb = if ($osInf) { [int][Math]::Round($osInf.TotalVisibleMemorySize / 1024, 0) } else { 0 }
-        $cDrv = Get-PSDrive C -EA SilentlyContinue
-        $diskFreeGb = if ($cDrv) { [Math]::Round($cDrv.Free / 1GB, 2) } else { 0 }
+        $sysStats   = Get-LightSystemStats
+        $ramFreeMb  = $sysStats.RamFreeMb
+        $ramTotalMb = $sysStats.RamTotalMb
+        $diskFreeGb = $sysStats.DiskFreeGb
         $peerAlertStr = if (Test-Path $PEER_ALERT_FILE) { (Get-Content $PEER_ALERT_FILE -Raw -EA SilentlyContinue | Out-String).Trim() } else { "" }
 
         # Pertahankan nilai earned/bw/rate terakhir untuk UUID yang sama bila offline atau API get_bw_stats timeout sesaat
@@ -2095,7 +2224,7 @@ function Publish-GuestInfoTelemetry([string]$curIp, [string]$curBlkState, [bool]
         }
 
         $payloadObj = [ordered]@{
-            v            = "5.5"
+            v            = "5.6"
             ts           = [int][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
             arch         = $(if ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" })
             proxy        = $proxyLabel
@@ -2210,8 +2339,8 @@ function Cleanup {
 Register-EngineEvent -SourceIdentifier PowerShell.Exiting -Action { Cleanup } -EA SilentlyContinue | Out-Null
 
 WL "=================================================="
-WL " SUPERVISOR AKTIF -- EarnApp Windows Tunnel v5.5"
-WL " Full SOCKS5/HTTP (Remote+Lokal) | Fail-Closed | SmartSNI"
+WL " SUPERVISOR AKTIF -- EarnApp Windows Tunnel v5.6"
+WL " Ultra-Light Zero-WMI | Auto-Headless | Fail-Closed | SmartSNI"
 WL " Pemantauan adaptif ${CHECK_INTERVAL}s/${STABLE_INTERVAL}s | Toleransi=${MAX_FAIL}x | Reconnect ${RETRY_DELAY}s"
 WL "=================================================="
 
@@ -2241,9 +2370,10 @@ try {
         $PU          = if ($cfg["PROXY_USER"]) { $cfg["PROXY_USER"] } else { "" }
         $PW          = if ($cfg["PROXY_PASS"]) { $cfg["PROXY_PASS"] } else { "" }
         $PSCH        = Normalize-ProxyScheme $(if ($cfg["PROXY_SCHEME"]) { $cfg["PROXY_SCHEME"] } else { "socks5" })
-        $EXPECTED_IP = if ($cfg["EXPECTED_DIRECT_IP"]) { $cfg["EXPECTED_DIRECT_IP"].Trim() } else { "" }
-        $ENABLE_KS   = if ($cfg.ContainsKey("ENABLE_KILL_SWITCH")) { $cfg["ENABLE_KILL_SWITCH"].Trim() -ne "0" } else { $true }
-        $RDP_IP      = if ($cfg["RDP_ADMIN_IP"]) { $cfg["RDP_ADMIN_IP"].Trim() } else { Get-RdpAdminIP }
+        $EXPECTED_IP   = if ($cfg["EXPECTED_DIRECT_IP"]) { $cfg["EXPECTED_DIRECT_IP"].Trim() } else { "" }
+        $ENABLE_KS     = if ($cfg.ContainsKey("ENABLE_KILL_SWITCH")) { $cfg["ENABLE_KILL_SWITCH"].Trim() -ne "0" } else { $true }
+        $AUTO_HEADLESS = if ($cfg.ContainsKey("AUTO_HEADLESS")) { $cfg["AUTO_HEADLESS"].Trim() -ne "0" } else { $true }
+        $RDP_IP        = if ($cfg["RDP_ADMIN_IP"]) { $cfg["RDP_ADMIN_IP"].Trim() } else { Get-RdpAdminIP }
 
         if ($PP -notmatch '^\d+$' -or [int]$PP -lt 1 -or [int]$PP -gt 65535) {
             WL "[WARN] Port proxy tidak valid: $PP"
@@ -2293,6 +2423,7 @@ try {
         if ($proxyCandidates.Count -eq 0) {
             Apply-KillSwitch "" "" $ENABLE_KS $RDP_IP
             Stop-EarnAppSDK
+            "DNS_RESOLVE_FAIL: $PH" | Set-Content $DOWN_FLAG_FILE -Encoding ASCII -EA SilentlyContinue
             WL "[AUTO-RECONNECT] Gagal resolve $PH, retry ${RETRY_DELAY}s..."
             Start-Sleep -Seconds $RETRY_DELAY
             continue
@@ -2372,6 +2503,7 @@ try {
         Start-Sleep -Seconds 3
         if (-not $script:T2S_PROC -or $script:T2S_PROC.HasExited) {
             $errLine = (Get-Content $T2S_STDERR_LOG -Tail 3 -EA SilentlyContinue) -join " | "
+            "TUN2SOCKS_EXIT: $errLine" | Set-Content $DOWN_FLAG_FILE -Encoding ASCII -EA SilentlyContinue
             WL "[AUTO-RECONNECT] tun2socks berhenti saat start ($errLine). Retry ${RETRY_DELAY}s..."
             $script:NEEDS_EA = $true
             Start-Sleep -Seconds $RETRY_DELAY
@@ -2388,6 +2520,7 @@ try {
         }
 
         if (-not $tunAdapter) {
+            "WINTUN_NO_ADAPTER" | Set-Content $DOWN_FLAG_FILE -Encoding ASCII -EA SilentlyContinue
             WL "[WARN] TUN adapter $TUN_NAME tidak muncul, retry..."
             Stop-Tun2Socks
             Start-Sleep -Seconds $RETRY_DELAY
@@ -2405,6 +2538,7 @@ try {
         }
 
         if (-not $ipReady) {
+            "WINTUN_IP_FAIL" | Set-Content $DOWN_FLAG_FILE -Encoding ASCII -EA SilentlyContinue
             WL "[WARN] IP $TUN_IP gagal terpasang pada $TUN_NAME, retry..."
             Stop-Tun2Socks
             Start-Sleep -Seconds $RETRY_DELAY
@@ -2419,6 +2553,7 @@ try {
         Set-DnsClient -InterfaceIndex $tunIfIndex -RegisterThisConnectionsAddress $false -EA SilentlyContinue
 
         if (-not (Set-TunRoutes $tunIfIndex)) {
+            "TUN_ROUTE_FAIL" | Set-Content $DOWN_FLAG_FILE -Encoding ASCII -EA SilentlyContinue
             WL "[WARN] Gagal pasang TUN routes 0/1+128/1, retry..."
             Clear-TunRoutes
             Stop-Tun2Socks
@@ -2463,7 +2598,7 @@ try {
         $jscidStallSec    = 0
         $jscidBackoffSec  = 120
         $lastBlockCheckAt = (Get-Date).AddSeconds(-999)
-        $BLOCK_CHECK_SEC  = 120
+        $BLOCK_CHECK_SEC  = 300
         $wasIpBlocked     = ($initBlkLabel -eq "BLOCKED")
         $blkCheckedOnce   = ($initBlkLabel -ne "CHECKING")
         $wasJscidHealthy  = $false
@@ -2648,9 +2783,15 @@ try {
                 Remove-Item $DOWN_FLAG_FILE -Force -EA SilentlyContinue
                 $fail = 0
                 Ensure-EarnAppSDK
+                Invoke-AutoHeadlessCheck $AUTO_HEADLESS $jscidHealthy $nuTcp
 
-                # Adaptive polling: hemat kuota proxy saat tunnel + JSCID + TCP sudah stabil
+                # Adaptive polling: hemat CPU & kuota proxy saat tunnel + JSCID + TCP sudah stabil (60s)
                 $curSleepSec = if ($jscidHealthy -and $nuTcp -gt 0 -and (-not $wasIpBlocked)) { $STABLE_INTERVAL } else { $CHECK_INTERVAL }
+                $script:GC_TICK_CNT++
+                if ($script:GC_TICK_CNT -ge 10) {
+                    $script:GC_TICK_CNT = 0
+                    try { [System.GC]::Collect() } catch {}
+                }
 
                 $elapsedTel = ((Get-Date) - $lastTelemetryAt).TotalSeconds
                 if ($forceTelemetry -or $elapsedTel -ge $TELEMETRY_SEC) {
@@ -2908,7 +3049,7 @@ while ($true) {
 
     Write-Host ""
     Write-Host "  ================================================" -ForegroundColor Cyan
-    Write-Host "    EARNAPP PROXY CHANGE (LIVE RELOAD v5.5)" -ForegroundColor Cyan
+    Write-Host "    EARNAPP PROXY CHANGE (LIVE RELOAD v5.6)" -ForegroundColor Cyan
     Write-Host "  ================================================" -ForegroundColor Cyan
     Write-Host "  Proxy saat ini : $($old['PROXY_HOST']):$($old['PROXY_PORT']) [$oldSch]" -ForegroundColor DarkGray
     Write-Host ""
@@ -3004,6 +3145,7 @@ while ($true) {
     $expectedDirect = if ($old['EXPECTED_DIRECT_IP']) { $old['EXPECTED_DIRECT_IP'] } else { "" }
     $oldKsVal       = if ($old.ContainsKey('ENABLE_KILL_SWITCH')) { $old['ENABLE_KILL_SWITCH'].Trim() } else { "1" }
     $enableKs       = if ($KeepNoKillSwitch) { $oldKsVal } else { "1" }
+    $autoHeadlessPc = if ($old.ContainsKey('AUTO_HEADLESS')) { $old['AUTO_HEADLESS'].Trim() } else { "1" }
     $rdpIp          = if ($old['RDP_ADMIN_IP']) { $old['RDP_ADMIN_IP'] } else { "" }
     if ($oldKsVal -eq "0" -and $enableKs -eq "1") {
         Write-Host "[+] Kill-Switch Fail-Closed diaktifkan kembali secara otomatis (ENABLE_KILL_SWITCH=1)!" -ForegroundColor Green
@@ -3016,7 +3158,8 @@ while ($true) {
         "PROXY_PASS=$pw",
         "PROXY_SCHEME=$sch",
         "EXPECTED_DIRECT_IP=$expectedDirect",
-        "ENABLE_KILL_SWITCH=$enableKs"
+        "ENABLE_KILL_SWITCH=$enableKs",
+        "AUTO_HEADLESS=$autoHeadlessPc"
     )
     if ($rdpIp) { $outLines += "RDP_ADMIN_IP=$rdpIp" }
 
@@ -3137,7 +3280,7 @@ Write-Host ""
     Set-Content "C:\Windows\System32\proxy-change.bat" -Encoding ASCII
 
 $statusScript = @'
-# EarnApp Tunnel & Official Windows Bandwidth Status (v5.5)
+# EarnApp Tunnel & Official Windows Bandwidth Status (v5.6)
 $BASE_DIR    = "C:\ProgramData\EarnAppTunnel"
 $CFG_FILE    = "$BASE_DIR\proxy.conf"
 $UUID_FILE   = "$BASE_DIR\uuid.txt"
@@ -3219,7 +3362,7 @@ function Find-RealEarnAppUuid {
 
 Write-Host ""
 Write-Host "==============================================================" -ForegroundColor Cyan
-Write-Host " EARNAPP WINDOWS TUNNEL STATUS (v5.5 | $ARCH_STR)" -ForegroundColor Cyan
+Write-Host " EARNAPP WINDOWS TUNNEL STATUS (v5.6 | $ARCH_STR)" -ForegroundColor Cyan
 Write-Host "==============================================================" -ForegroundColor Cyan
 
 $s1  = Get-Service "EarnAppTunnel" -EA SilentlyContinue
@@ -3291,7 +3434,7 @@ if (Test-Path $PEER_ALERT) {
 }
 $t2sUdpErr = Select-String -Path "$BASE_DIR\logs\tun2socks_err.log" -Pattern 'listen udp :0:.*invalid argument' -EA SilentlyContinue | Select-Object -Last 1
 if ($t2sUdpErr) {
-    Write-Host "  TUN UDP Health   : ERROR (listen udp :0 invalid argument - jalankan ulang installer v5.5)" -ForegroundColor Red
+    Write-Host "  TUN UDP Health   : ERROR (listen udp :0 invalid argument - jalankan ulang installer v5.6)" -ForegroundColor Red
 }
 if ($tun -and $tun.Status -eq "Up" -and ((-not $jscidVal) -or $jscidStale) -and (Test-Path "$env:SystemRoot\System32\curl.exe")) {
     $sniCfg = @{}
@@ -3560,7 +3703,7 @@ Write-Host ""
 
 $linkScript = @'
 #Requires -RunAsAdministrator
-# EarnApp Auto-Link Device Utility v5.5 (Resilient Tunnel Retry + Zero-Leak)
+# EarnApp Auto-Link Device Utility v5.6 (Resilient Tunnel Retry + Zero-Leak)
 # - 100% via active SOCKS5/HTTP proxy tunnel (zero direct leak)
 # - Zero disk token/cookie storage (stdin curl -K - only)
 # - Supports:
@@ -4153,7 +4296,7 @@ Write-Host ""
 
 $newNodeScript = @'
 #Requires -RunAsAdministrator
-# Generate new official Windows sdk-win-... UUID through active SOCKS5/HTTP tunnel v5.5 (+ optional auto-link)
+# Generate new official Windows sdk-win-... UUID through active SOCKS5/HTTP tunnel v5.6 (+ optional auto-link)
 param(
     [string]$Token = "",
     [string]$DeviceName = "",
@@ -4171,7 +4314,7 @@ $CURL_EXE   = "$env:SystemRoot\System32\curl.exe"
 
 Write-Host ""
 Write-Host "==============================================================" -ForegroundColor Cyan
-Write-Host " EARNAPP NEW WINDOWS NODE (sdk-win-...) VIA ACTIVE PROXY v5.5" -ForegroundColor Cyan
+Write-Host " EARNAPP NEW WINDOWS NODE (sdk-win-...) VIA ACTIVE PROXY v5.6" -ForegroundColor Cyan
 Write-Host "==============================================================" -ForegroundColor Cyan
 
 # Verify active tunnel first (zero leak! Retry hingga 30s bila proxy sempat sibuk)
@@ -4387,12 +4530,12 @@ if ($Token) {
 
 $consoleScript = @'
 #Requires -RunAsAdministrator
-# REA-EarnApp Pro Console v5.5 (78-Col Box TUI + Remote/Local Proxy + SmartSNI + Zero-Cookie)
+# REA-EarnApp Pro Console v5.6 (78-Col Box TUI + Ultra-Light Zero-WMI + Auto-Headless + SmartSNI)
 $ErrorActionPreference = "Continue"
 $ProgressPreference    = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$APP_VER        = "v5.5"
+$APP_VER        = "v5.6"
 $BASE           = "C:\ProgramData\EarnAppTunnel"
 $BIN            = "$BASE\bin"
 $LOGS           = "$BASE\logs"
@@ -4444,12 +4587,30 @@ function Disable-CmdQuickEdit {
 using System;
 using System.Runtime.InteropServices;
 public static class Win32ConsoleHelper {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+    public struct MEMORYSTATUSEX {
+        public uint dwLength;
+        public uint dwMemoryLoad;
+        public ulong ullTotalPhys;
+        public ulong ullAvailPhys;
+        public ulong ullTotalPageFile;
+        public ulong ullAvailPageFile;
+        public ulong ullTotalVirtual;
+        public ulong ullAvailVirtual;
+        public ulong ullAvailExtendedVirtual;
+    }
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern IntPtr GetStdHandle(int nStdHandle);
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern bool GetConsoleMode(IntPtr hConsoleHandle, out uint lpMode);
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern bool SetConsoleMode(IntPtr hConsoleHandle, uint dwMode);
+    [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+    [DllImport("iphlpapi.dll", SetLastError = true)]
+    public static extern uint GetExtendedTcpTable(IntPtr pTcpTable, ref int dwOutBufLen, bool sort, int ipVersion, int tblClass, uint reserved);
+
     public static void DisableQuickEdit() {
         IntPtr h = GetStdHandle(-10);
         uint m;
@@ -4459,6 +4620,46 @@ public static class Win32ConsoleHelper {
             SetConsoleMode(h, m);
         }
     }
+    public static void EnableQuickEdit() {
+        IntPtr h = GetStdHandle(-10);
+        uint m;
+        if (GetConsoleMode(h, out m)) {
+            m |= 0x0040u;
+            m |= 0x0080u;
+            SetConsoleMode(h, m);
+        }
+    }
+    public static ulong[] GetPhysMb() {
+        MEMORYSTATUSEX m = new MEMORYSTATUSEX();
+        m.dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX));
+        if (GlobalMemoryStatusEx(ref m)) {
+            return new ulong[] { m.ullAvailPhys / 1048576UL, m.ullTotalPhys / 1048576UL };
+        }
+        return new ulong[] { 0UL, 0UL };
+    }
+    public static int GetEstTcpByPid(int pid) {
+        if (pid <= 0) return 0;
+        int bufLen = 0;
+        GetExtendedTcpTable(IntPtr.Zero, ref bufLen, false, 2, 4, 0);
+        if (bufLen <= 0) return 0;
+        IntPtr buf = Marshal.AllocHGlobal(bufLen + 4096);
+        try {
+            int allocLen = bufLen + 4096;
+            uint ret = GetExtendedTcpTable(buf, ref allocLen, false, 2, 4, 0);
+            if (ret != 0) return -1;
+            int count = Marshal.ReadInt32(buf);
+            int est = 0;
+            for (int i = 0; i < count; i++) {
+                int rowOff = 4 + (i * 24);
+                int state = Marshal.ReadInt32(buf, rowOff);
+                int ownPid = Marshal.ReadInt32(buf, rowOff + 20);
+                if (state == 5 && ownPid == pid) est++;
+            }
+            return est;
+        } finally {
+            Marshal.FreeHGlobal(buf);
+        }
+    }
 }
 "@ -ErrorAction Stop
         }
@@ -4466,6 +4667,12 @@ public static class Win32ConsoleHelper {
     } catch {}
 }
 Disable-CmdQuickEdit
+
+function Restore-CmdQuickEdit {
+    try {
+        if ("Win32ConsoleHelper" -as [type]) { [Win32ConsoleHelper]::EnableQuickEdit() }
+    } catch {}
+}
 
 function Fit-Text([string]$text, [int]$maxLen) {
     if ($null -eq $text) { return "" }
@@ -4890,7 +5097,12 @@ function Render-Dashboard {
     $bwSvc  = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
     $t2sP   = Get-Process -Name "tun2socks" -EA SilentlyContinue | Select-Object -First 1
     $nuP    = Get-Process -Name "net_updater32" -EA SilentlyContinue | Select-Object -First 1
-    $nuTcp  = if ($nuP) { @(Get-NetTCPConnection -OwningProcess $nuP.Id -State Established -EA SilentlyContinue).Count } else { 0 }
+    $nuTcp  = 0
+    if ($nuP) {
+        $fastTcp = -1
+        try { if ("Win32ConsoleHelper" -as [type]) { $fastTcp = [Win32ConsoleHelper]::GetEstTcpByPid([int]$nuP.Id) } } catch {}
+        $nuTcp = if ($fastTcp -ge 0) { $fastTcp } else { @(Get-NetTCPConnection -OwningProcess $nuP.Id -State Established -EA SilentlyContinue).Count }
+    }
     $tunAdp = Get-NetAdapter -Name $TUN_NAME -EA SilentlyContinue
     $ksProf = Get-NetFirewallProfile -Profile Public -EA SilentlyContinue
     $ksOn   = ($ksProf -and $ksProf.DefaultOutboundAction -eq 'Block')
@@ -4904,11 +5116,18 @@ function Render-Dashboard {
     }
     $peerAlert = if (Test-Path $PEER_ALERT) { (Get-Content $PEER_ALERT -Raw -EA SilentlyContinue | Out-String).Trim() } else { "" }
 
-    $osInf = Get-CimInstance Win32_OperatingSystem -EA SilentlyContinue
-    $freeRamMb  = if ($osInf) { [int][Math]::Round($osInf.FreePhysicalMemory / 1024, 0) } else { 0 }
-    $totalRamMb = if ($osInf) { [int][Math]::Round($osInf.TotalVisibleMemorySize / 1024, 0) } else { 0 }
-    $drv = Get-PSDrive C -EA SilentlyContinue
-    $freeDiskGb = if ($drv) { [Math]::Round($drv.Free / 1GB, 1) } else { 0 }
+    $freeRamMb = 0; $totalRamMb = 0
+    try {
+        if ("Win32ConsoleHelper" -as [type]) {
+            $pm = [Win32ConsoleHelper]::GetPhysMb()
+            $freeRamMb = [int]$pm[0]; $totalRamMb = [int]$pm[1]
+        }
+    } catch {}
+    $freeDiskGb = 0
+    try {
+        $diC = New-Object System.IO.DriveInfo("C")
+        $freeDiskGb = [Math]::Round($diC.AvailableFreeSpace / 1GB, 1)
+    } catch {}
     $t2sMb = if ($t2sP) { [int][Math]::Round($t2sP.WorkingSet64 / 1MB, 0) } else { 0 }
     $nuMb  = if ($nuP)  { [int][Math]::Round($nuP.WorkingSet64 / 1MB, 0) } else { 0 }
 
@@ -5004,7 +5223,7 @@ function Render-Dashboard {
     }
 
     $snap = [ordered]@{
-        v            = "5.5"
+        v            = "5.6"
         ts           = [int][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
         arch         = $ARCH_TAG
         proxy        = $proxyRaw
@@ -5199,15 +5418,18 @@ while ($true) {
         "5" {
             $script:CONSOLE_NEEDS_CLS = $true
             $cf = Read-ConsoleConf
+            $cfg5 = Read-ProxyConf
+            $ahCur = if ($cfg5.ContainsKey('AUTO_HEADLESS') -and $cfg5['AUTO_HEADLESS'].Trim() -eq '0') { "OFF (GUI)" } else { "ON (Hemat ~120MB)" }
             Write-Host ""
             Write-Host "  [A] Set Interval Auto-Refresh (saat ini: $($cf.AUTO_REFRESH_SEC)s, 0 = OFF)"
             Write-Host "  [B] Lihat Telemetry JSON (guestinfo.earnapp)"
             Write-Host "  [C] Toggle Mode Shell VM (GUI Explorer <-> Non-GUI CMD Hemat RAM)"
             Write-Host "  [D] Darurat: Matikan Kill-Switch (Internet Direct)" -ForegroundColor Red
             Write-Host "  [E] Optimasi VM Non-GUI Hemat RAM (Matikan Service Non-Esensial, Firewall Tetap Aktif)" -ForegroundColor Cyan
+            Write-Host "  [F] Toggle Auto-Headless EarnApp GUI (Saat ini: $ahCur)" -ForegroundColor Green
             Write-Host "  [X] Keluar dari Pro Console ke CMD" -ForegroundColor Yellow
             Write-Host "  [0] Kembali"
-            $s5 = (Read-Host "  Pilih [A-E / X / 0]").Trim().ToUpper()
+            $s5 = (Read-Host "  Pilih [A-F / X / 0]").Trim().ToUpper()
             if ($s5 -eq "A") {
                 $sr = (Read-Host "  Interval detik (15 / 30 / 60 / 120 / 300 / 0=OFF)").Trim()
                 if ($sr -match '^\d+$') {
@@ -5238,8 +5460,32 @@ while ($true) {
             } elseif ($s5 -eq "E") {
                 Invoke-VmNonGuiOptimize
                 Read-Host "Tekan Enter"
+            } elseif ($s5 -eq "F") {
+                if (Test-Path $CFG_FILE) {
+                    $newAh = if ($ahCur -match '^ON') { "0" } else { "1" }
+                    $rawL = @(Get-Content -Path $CFG_FILE -Encoding UTF8 -EA SilentlyContinue)
+                    $outL = @(); $foundAh = $false
+                    foreach ($rl in $rawL) {
+                        $cl = $rl.TrimStart([char]0xFEFF).TrimEnd("`r")
+                        if ($cl -match '^AUTO_HEADLESS=') { $outL += "AUTO_HEADLESS=$newAh"; $foundAh = $true }
+                        else { $outL += $cl }
+                    }
+                    if (-not $foundAh) { $outL += "AUTO_HEADLESS=$newAh" }
+                    $u8 = New-Object System.Text.UTF8Encoding($false)
+                    [System.IO.File]::WriteAllLines($CFG_FILE, $outL, $u8)
+                    [System.IO.File]::WriteAllText($RELOAD_FLAG, "reload`n", $u8)
+                    if ($newAh -eq "1") {
+                        Get-Process -Name "earnapp" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
+                        Write-Host "  [+] Auto-Headless ON: GUI earnapp.exe ditutup otomatis setelah JSCID online (~120MB RAM hemat)." -ForegroundColor Green
+                    } else {
+                        Restore-EarnAppGuiAutostart
+                        Write-Host "  [+] Auto-Headless OFF: GUI earnapp.exe dibiarkan terbuka." -ForegroundColor Yellow
+                    }
+                    Start-Sleep -Seconds 2
+                }
             } elseif ($s5 -eq "X") {
-                Write-Host "Keluar ke CMD. Ketik 'ea-console' kapan saja untuk membuka dashboard kembali." -ForegroundColor Cyan
+                Restore-CmdQuickEdit
+                Write-Host "Keluar ke CMD (QuickEdit/klik-kanan paste aktif kembali). Ketik 'ea-console' kapan saja." -ForegroundColor Cyan
                 exit 0
             }
         }
@@ -5258,7 +5504,8 @@ while ($true) {
             continue
         }
         "Q" {
-            Write-Host "Keluar ke CMD. Ketik 'ea-console' kapan saja untuk membuka dashboard kembali." -ForegroundColor Cyan
+            Restore-CmdQuickEdit
+            Write-Host "Keluar ke CMD (QuickEdit/klik-kanan paste aktif kembali). Ketik 'ea-console' kapan saja." -ForegroundColor Cyan
             exit 0
         }
         default { continue }
@@ -5343,8 +5590,10 @@ if (-not $TUNNEL_READY) {
     WARN "Tunnel belum terverifikasi setelah 120 detik (service tetap aktif & fail-closed)."
     WARN "Jika proxy mati/habis, buka CMD Admin lain lalu ketik: proxy-change"
     LOG "Installer terus menunggu tunnel aktif agar EarnApp tidak bocor ke IP asli (Ctrl+C untuk keluar)..."
+    $waitExtraSec = 0
     while (-not $TUNNEL_READY) {
         Start-Sleep -Seconds 5
+        $waitExtraSec += 5
         $cand = ""
         if (Test-Path "$BASE\target_ip.txt") {
             $cand = (Get-Content "$BASE\target_ip.txt" -EA SilentlyContinue | Out-String).Trim()
@@ -5353,10 +5602,14 @@ if (-not $TUNNEL_READY) {
             $TEST_IP = $cand
             $TUNNEL_READY = $true
         } else {
-            $alert = if (Test-Path "$BASE\proxy_down.txt") { (Get-Content "$BASE\proxy_down.txt" -EA SilentlyContinue | Out-String).Trim() } else { "waiting" }
-            LOG "Masih menunggu tunnel sehat ($alert). Ganti proxy kapan saja dengan: proxy-change"
+            $alert = if (Test-Path "$BASE\proxy_down.txt") { ((Get-Content "$BASE\proxy_down.txt" -EA SilentlyContinue | Out-String) -replace '[\r\n\t]+', ' ').Trim() } else { "waiting" }
+            if ($alert.Length -gt 38) { $alert = $alert.Substring(0, 35) + "..." }
+            $wLine = ("  [+{0,3}s] Menunggu tunnel ($alert) | Ganti: proxy-change" -f $waitExtraSec)
+            if ($wLine.Length -gt 78) { $wLine = $wLine.Substring(0, 78) }
+            Write-Host ("`r" + $wLine.PadRight(78)) -NoNewline
         }
     }
+    Write-Host ("`r" + (" " * 78) + "`r") -NoNewline
 }
 
 OK "Tunnel SOCKS5 AKTIF! Egress IP: $TEST_IP (IP asli: $ORIGINAL_IP)"
@@ -5522,21 +5775,46 @@ $eaExe = @(
 ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 
 if (-not $eaExe) {
-    LOG "Menginstall EarnApp Windows resmi (silent /S) di dalam tunnel SOCKS5..."
-    $pInst = Start-Process -FilePath $SETUP_EXE -ArgumentList "/S" -PassThru
-    $pInst.WaitForExit(90000) | Out-Null
-    Start-Sleep -Seconds 3
-    $eaExe = @(
-        "C:\Program Files (x86)\EarnApp\earnapp.exe",
-        "C:\Program Files\EarnApp\earnapp.exe",
-        "$env:LOCALAPPDATA\EarnApp\earnapp.exe"
-    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    LOG "Menginstall EarnApp Windows resmi (silent /S tanpa popup, maks 240s untuk HDD sibuk)..."
+    for ($instTry = 1; $instTry -le 2; $instTry++) {
+        $maxInstSec = if ($instTry -eq 1) { 240 } else { 120 }
+        $pInst = Start-Process -FilePath $SETUP_EXE -ArgumentList "/S" -PassThru -WindowStyle Hidden
+        $swInst = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($swInst.Elapsed.TotalSeconds -lt $maxInstSec) {
+            $eaExe = @(
+                "C:\Program Files (x86)\EarnApp\earnapp.exe",
+                "C:\Program Files\EarnApp\earnapp.exe",
+                "$env:LOCALAPPDATA\EarnApp\earnapp.exe"
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if ($pInst.HasExited -and $eaExe) { break }
+            if ($pInst.HasExited -and $swInst.Elapsed.TotalSeconds -ge 8) {
+                Start-Sleep -Seconds 3
+                $eaExe = @(
+                    "C:\Program Files (x86)\EarnApp\earnapp.exe",
+                    "C:\Program Files\EarnApp\earnapp.exe",
+                    "$env:LOCALAPPDATA\EarnApp\earnapp.exe"
+                ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+                break
+            }
+            $elI = [int]$swInst.Elapsed.TotalSeconds
+            $iMsg = ("  [{0,3}s/{1}s] Silent install /S berjalan di latar belakang (percobaan {2}/2)..." -f $elI, $maxInstSec, $instTry)
+            Write-Host ("`r" + $iMsg.PadRight(78)) -NoNewline
+            Start-Sleep -Seconds 2
+        }
+        Write-Host ("`r" + (" " * 78) + "`r") -NoNewline
+        if (-not $pInst.HasExited -and (-not $eaExe)) {
+            try { $pInst.Kill() } catch {}
+        }
+        if ($eaExe) { break }
+        if ($instTry -lt 2) {
+            WARN "Silent install /S percobaan 1 belum memunculkan earnapp.exe -- mengulang silent /S (tanpa popup)..."
+            Start-Sleep -Seconds 3
+        }
+    }
     if ($eaExe) {
-        OK "EarnApp Windows resmi terpasang: $eaExe"
+        OK "EarnApp Windows resmi terpasang (Zero-Popup /S): $eaExe"
     } else {
-        WARN "earnapp.exe belum terlihat setelah /S -- mencoba menjalankan installer normal..."
-        Start-Process -FilePath $SETUP_EXE -EA SilentlyContinue | Out-Null
-        Start-Sleep -Seconds 5
+        WARN "earnapp.exe belum terlihat setelah 2x silent /S -- cek ruang disk C: atau jalankan ulang installer."
     }
 } else {
     OK "EarnApp Windows resmi sudah terpasang: $eaExe"
@@ -5772,9 +6050,9 @@ if ($bwReady) {
     }
 }
 
-# Default: biarkan earnapp.exe minimized di tray (menjaga dashboard Online & telemetry tetap aktif).
-# Gunakan -Headless jika ingin menutup GUI earnapp.exe setelah koneksi peer tersambung.
-if ($Headless -and -not $KeepGui -and $bwReady) {
+# Default v5.6: Auto-Headless AKTIF (tutup GUI earnapp.exe & matikan autostart GUI setelah BW service + UUID siap -> hemat ~120 MB RAM/VM!).
+# Gunakan -KeepGui jika tetap ingin jendela GUI earnapp.exe berjalan di tray.
+if (($AUTO_HEADLESS_VAL -eq "1" -or $Headless) -and (-not $KeepGui) -and $bwReady) {
     Get-Process -Name "earnapp" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
     foreach ($rk in @(
         "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
@@ -5798,13 +6076,13 @@ if ($Headless -and -not $KeepGui -and $bwReady) {
         Set-Service "luminati_net_updater_win_earnapp_com" -StartupType Automatic -EA SilentlyContinue
         if ($bwCheck.Status -ne "Running") { Start-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue }
     }
-    OK "Mode Headless aktif: GUI earnapp.exe ditutup & autostart GUI dimatikan. Service bandwidth tetap Running!"
+    OK "Mode Auto-Headless v5.6 aktif: GUI earnapp.exe ditutup & autostart GUI dimatikan (hemat ~120 MB RAM/VM). Service bandwidth tetap Running!"
 } elseif ($eaExe) {
     $runKeyGui = "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
     if (-not (Test-Path $runKeyGui)) { New-Item -Path $runKeyGui -Force -EA SilentlyContinue | Out-Null }
     Set-ItemProperty -Path $runKeyGui -Name "EarnApp" -Value "`"$eaExe`"" -EA SilentlyContinue
     if (Get-Process -Name "earnapp" -EA SilentlyContinue) {
-        OK "earnapp.exe berjalan di background (minimized) & autostart aktif untuk memastikan status dashboard tetap Online."
+        OK "earnapp.exe berjalan di background (minimized -KeepGui) & autostart aktif."
     }
 }
 
@@ -5833,7 +6111,7 @@ if ($UUID -and $EarnAppToken) {
 # ------------------------------------------------------------------------------
 Write-Host ""
 HR
-Write-Host "          INSTALASI SELESAI (WINDOWS OFFICIAL v5.5)" -ForegroundColor Green
+Write-Host "          INSTALASI SELESAI (WINDOWS OFFICIAL v5.6)" -ForegroundColor Green
 HR
 Write-Host ""
 Write-Host "  UUID        : $(if ($UUID) { $UUID } else { '(menunggu klik I Agree di EarnApp)' })" -ForegroundColor Green

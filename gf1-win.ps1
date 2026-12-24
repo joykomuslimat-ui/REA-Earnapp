@@ -1,4 +1,4 @@
-# EarnApp Windows One-Liner Entry Point (v5.5)
+# EarnApp Windows One-Liner Entry Point (v5.6)
 # Tanpa param() -- aman dijalankan langsung via curl.exe/iwr ... | iex maupun -File
 # Termasuk Self-Healing Dead-Proxy Upgrade (otomatis stop EarnApp 0% leak bila proxy lama mati di balik Kill-Switch)
 # ONE-LINER UNIVERSAL (CMD as Administrator):
@@ -65,7 +65,7 @@ $isCheckOnly = [bool]($args -and ($args | Where-Object { $_ -match '^(?i)-CheckO
 $ksUnlocked = $false
 
 try {
-    Write-Host "[*] Mengunduh installer v5.5..." -ForegroundColor Yellow
+    Write-Host "[*] Mengunduh installer v5.6..." -ForegroundColor Yellow
     $cb = [long]([DateTime]::UtcNow - [datetime]'1970-01-01').TotalSeconds
     $url = "https://raw.githubusercontent.com/joykomuslimat-ui/REA-Earnapp/main/win-install.ps1?cb=$cb"
     $downloaded = $false
@@ -120,7 +120,7 @@ try {
         exit 1
     }
 
-    Write-Host "[*] Menjalankan installer v5.5..." -ForegroundColor Yellow
+    Write-Host "[*] Menjalankan installer v5.6..." -ForegroundColor Yellow
     $fwd = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $tmp)
     if ($args -and $args.Count -gt 0) { $fwd += $args }
     & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" @fwd

@@ -1,6 +1,6 @@
 @echo off
 :: ============================================================
-::  EARNAPP EMERGENCY STOP (v5.5)
+::  EARNAPP EMERGENCY STOP (v5.6)
 ::  Matikan semua: TUN tunnel, proxy supervisor, EarnApp SDK
 ::  + hapus rute /32 & kill switch firewall + bersihkan SmartSNI hosts
 ::  + restore DNS & routing normal
@@ -16,7 +16,7 @@ if %errorlevel% neq 0 (
 
 echo.
 echo ============================================================
-echo   EARNAPP EMERGENCY STOP (v5.5)
+echo   EARNAPP EMERGENCY STOP (v5.6)
 echo ============================================================
 echo.
 

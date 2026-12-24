@@ -1,7 +1,8 @@
-# REA-EarnApp VMware VMX Safe Diet Optimizer (v5.5)
+# REA-EarnApp VMware VMX Safe Diet Optimizer (v5.6)
 # Mengoptimalkan file .vmx agar VM jauh lebih ringan di HDD/RAM Host
-# TANPA mengubah jaringan (ethernet), disk (nvme/scsi), UUID/MAC, RAM/CPU,
+# TANPA mengubah jaringan (ethernet), disk (nvme/scsi), UUID/MAC, CPU,
 # mouse/keyboard (usb_xhci tetap aman), atau VMware Tools / Clipboard / GuestInfo.
+# Opsional: gunakan -RamMb 512 (atau 640) untuk ikut mengecilkan alokasi RAM VM yang mati.
 #
 # Keamanan otomatis:
 # - Otomatis SKIP VM yang sedang RUNNING (terdaftar di vmrun list atau ada file *.vmem aktif)
@@ -10,6 +11,7 @@
 param(
     [string]$VmRoot = "E:\Virtual Machine",
     [string]$SingleVmx = "",
+    [int]$RamMb = 0,
     [switch]$DryRun,
     [switch]$RestoreLatest
 )
@@ -119,9 +121,16 @@ $SAFE_DIET_SETTINGS = [ordered]@{
 }
 
 Write-Host "======================================================================" -ForegroundColor Cyan
-Write-Host "  REA-EARNAPP VMX SAFE DIET OPTIMIZER (v5.5)" -ForegroundColor Cyan
+Write-Host "  REA-EARNAPP VMX SAFE DIET OPTIMIZER (v5.6)" -ForegroundColor Cyan
 Write-Host "  Hemat Disk HDD (.vmem OFF) + GPU 3D/VRAM/Audio OFF | Network & Tools Aman" -ForegroundColor DarkGray
 Write-Host "======================================================================" -ForegroundColor Cyan
+if ($RamMb -gt 0) {
+    if ($RamMb -lt 512 -or $RamMb -gt 8192) {
+        Write-Host "[ERROR] -RamMb harus antara 512 sampai 8192 (contoh: -RamMb 512 atau -RamMb 640)." -ForegroundColor Red
+        exit 1
+    }
+    Write-Host "[MODE] TARGET RAM OVERRIDE: memsize = ${RamMb} MB (hanya untuk VM yang mati)" -ForegroundColor Cyan
+}
 if ($DryRun) { Write-Host "[MODE] DRY-RUN (simulasi saja, tidak mengubah file apa pun)" -ForegroundColor Yellow }
 if ($RestoreLatest) { Write-Host "[MODE] RESTORE BACKUP TERBARU" -ForegroundColor Yellow }
 Write-Host ""
@@ -208,6 +217,11 @@ foreach ($ent in $vmxEntries) {
     foreach ($k in $SAFE_DIET_SETTINGS.Keys) {
         if (Set-VmxKey $list $k $SAFE_DIET_SETTINGS[$k]) {
             $changedKeys += "$k=$($SAFE_DIET_SETTINGS[$k])"
+        }
+    }
+    if ($RamMb -ge 512) {
+        if (Set-VmxKey $list "memsize" "$RamMb") {
+            $changedKeys += "memsize=$RamMb"
         }
     }
 

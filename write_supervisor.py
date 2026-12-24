@@ -10,9 +10,9 @@ import sys
 
 OUT = r"C:\ProgramData\EarnAppTunnel\proxy-supervisor.ps1"
 
-SUPERVISOR_SCRIPT = r"""# EarnApp Proxy Supervisor for Windows (v5.5)
+SUPERVISOR_SCRIPT = r"""# EarnApp Proxy Supervisor for Windows (v5.6)
 # Equivalent: start-proxy.sh (Linux gf1_decoded.sh)
-# Full SOCKS5/HTTP TUN tunnel (Remote & Local/LAN On-Link) + Fail-Closed Kill-Switch + SmartSNI + Live Offline Telemetry.
+# Full SOCKS5/HTTP TUN tunnel (Remote & Local/LAN On-Link) + Fail-Closed Kill-Switch + SmartSNI + Ultra-Light Zero-WMI & Auto-Headless.
 
 $ErrorActionPreference = "Continue"
 
@@ -46,7 +46,7 @@ $TUN_MASK        = "255.254.0.0"
 $FW_GROUP        = "EarnAppKillSwitch"
 $RETRY_DELAY     = 5
 $CHECK_INTERVAL  = 10
-$STABLE_INTERVAL = 25
+$STABLE_INTERVAL = 60
 $MAX_FAIL        = 4
 $DNS_SERVERS     = @("1.1.1.1", "8.8.8.8")
 $CHECK_EPS       = @(
@@ -69,9 +69,92 @@ $script:CLOCK_SYNCED     = $false
 $script:SMARTSNI_ACTIVE  = $false
 $script:SMARTSNI_LAST_AT = [DateTime]::MinValue
 $script:LAST_DOWN_TEL_AT = [DateTime]::MinValue
+$script:GC_TICK_CNT      = 0
 
 if (-not (Test-Path $LOG_DIR)) {
     New-Item -ItemType Directory -Force -Path $LOG_DIR | Out-Null
+}
+
+function Init-LightWin32Helper {
+    if ("EaLightWin32" -as [type]) { return $true }
+    try {
+        Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class EaLightWin32 {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+    public struct MEMORYSTATUSEX {
+        public uint dwLength;
+        public uint dwMemoryLoad;
+        public ulong ullTotalPhys;
+        public ulong ullAvailPhys;
+        public ulong ullTotalPageFile;
+        public ulong ullAvailPageFile;
+        public ulong ullTotalVirtual;
+        public ulong ullAvailVirtual;
+        public ulong ullAvailExtendedVirtual;
+    }
+    [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+
+    [DllImport("iphlpapi.dll", SetLastError = true)]
+    public static extern uint GetExtendedTcpTable(IntPtr pTcpTable, ref int dwOutBufLen, bool sort, int ipVersion, int tblClass, uint reserved);
+
+    public static ulong[] GetPhysMb() {
+        MEMORYSTATUSEX m = new MEMORYSTATUSEX();
+        m.dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX));
+        if (GlobalMemoryStatusEx(ref m)) {
+            return new ulong[] { m.ullAvailPhys / 1048576UL, m.ullTotalPhys / 1048576UL };
+        }
+        return new ulong[] { 0UL, 0UL };
+    }
+
+    public static int GetEstTcpByPid(int pid) {
+        if (pid <= 0) return 0;
+        int bufLen = 0;
+        GetExtendedTcpTable(IntPtr.Zero, ref bufLen, false, 2, 4, 0);
+        if (bufLen <= 0) return 0;
+        IntPtr buf = Marshal.AllocHGlobal(bufLen + 4096);
+        try {
+            int allocLen = bufLen + 4096;
+            uint ret = GetExtendedTcpTable(buf, ref allocLen, false, 2, 4, 0);
+            if (ret != 0) return -1;
+            int count = Marshal.ReadInt32(buf);
+            int est = 0;
+            for (int i = 0; i < count; i++) {
+                int rowOff = 4 + (i * 24);
+                int state = Marshal.ReadInt32(buf, rowOff);
+                int ownPid = Marshal.ReadInt32(buf, rowOff + 20);
+                if (state == 5 && ownPid == pid) est++;
+            }
+            return est;
+        } finally {
+            Marshal.FreeHGlobal(buf);
+        }
+    }
+}
+"@ -ErrorAction Stop
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function Get-LightSystemStats {
+    $res = @{ RamFreeMb = 0; RamTotalMb = 0; DiskFreeGb = 0.0 }
+    if (Init-LightWin32Helper) {
+        try {
+            $m = [EaLightWin32]::GetPhysMb()
+            $res.RamFreeMb  = [int]$m[0]
+            $res.RamTotalMb = [int]$m[1]
+        } catch {}
+    }
+    try {
+        $di = New-Object System.IO.DriveInfo("C")
+        $res.DiskFreeGb = [Math]::Round($di.AvailableFreeSpace / 1GB, 2)
+    } catch {}
+    return $res
 }
 
 function WL([string]$msg) {
@@ -636,7 +719,7 @@ function Sync-ClockUtc([string]$proxyIp, [string]$proxyPort, [string]$proxyUser,
 }
 
 # ==============================================================================
-# SmartSNI Anti-xFi / Anti-CUJO Engine (v5.5)
+# SmartSNI Anti-xFi / Anti-CUJO Engine (v5.6)
 # Mendeteksi secara dinamis jika SPKI sertifikat proxyjs.brdtnet.com tidak cocok
 # dengan BrightData sdk_cert_pins.json sementara proxyjs.bright-sdk.com valid.
 # Dengan mengarahkan DNS proxyjs.brdtnet.com -> 127.0.0.1 di hosts, strategi
@@ -859,10 +942,50 @@ function Get-NetUpdaterTcpCount {
     try {
         $p = (Get-Process -Name "net_updater32" -EA SilentlyContinue | Select-Object -First 1).Id
         if (-not $p) { return 0 }
+        if (Init-LightWin32Helper) {
+            $fastCnt = [EaLightWin32]::GetEstTcpByPid([int]$p)
+            if ($fastCnt -ge 0) { return $fastCnt }
+        }
         return @(Get-NetTCPConnection -OwningProcess $p -State Established -EA SilentlyContinue).Count
     } catch {
         return 0
     }
+}
+
+function Invoke-AutoHeadlessCheck([bool]$enabled, [bool]$jscidHealthy, [int]$nuTcp) {
+    if (-not $enabled -or (-not $jscidHealthy) -or $nuTcp -le 0) { return }
+    if (Test-MaintenanceActive) { return }
+    try {
+        $eaProcs = @(Get-Process -Name "earnapp" -EA SilentlyContinue)
+        if ($eaProcs.Count -eq 0) { return }
+        $oldestAge = 0
+        foreach ($ep in $eaProcs) {
+            try {
+                $age = ((Get-Date) - $ep.StartTime).TotalSeconds
+                if ($age -gt $oldestAge) { $oldestAge = $age }
+            } catch { $oldestAge = 999 }
+        }
+        if ($oldestAge -ge 45) {
+            $eaProcs | Stop-Process -Force -EA SilentlyContinue
+            foreach ($rk in @(
+                "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+                "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+                "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"
+            )) {
+                if (Test-Path $rk) {
+                    $props = Get-ItemProperty -Path $rk -EA SilentlyContinue
+                    if ($props) {
+                        foreach ($p in $props.PSObject.Properties) {
+                            if ($p.Name -match '(?i)earnapp' -or ([string]$p.Value) -match '(?i)earnapp\.exe') {
+                                Remove-ItemProperty -Path $rk -Name $p.Name -Force -EA SilentlyContinue
+                            }
+                        }
+                    }
+                }
+            }
+            WL "[ULTRA-LIGHT] Auto-Headless: menutup earnapp.exe GUI (hemat ~120MB RAM; net_updater32 + JSCID tetap ONLINE!)."
+        }
+    } catch {}
 }
 
 function Get-BrightDataJscid {
@@ -1063,11 +1186,10 @@ function Publish-GuestInfoTelemetry([string]$curIp, [string]$curBlkState, [bool]
 
         $bwSvcNow = Get-Service "luminati_net_updater_win_earnapp_com" -EA SilentlyContinue
         $bwStateStr = if ($bwSvcNow) { [string]$bwSvcNow.Status } else { "NotInstalled" }
-        $osInf = Get-CimInstance Win32_OperatingSystem -EA SilentlyContinue
-        $ramFreeMb  = if ($osInf) { [int][Math]::Round($osInf.FreePhysicalMemory / 1024, 0) } else { 0 }
-        $ramTotalMb = if ($osInf) { [int][Math]::Round($osInf.TotalVisibleMemorySize / 1024, 0) } else { 0 }
-        $cDrv = Get-PSDrive C -EA SilentlyContinue
-        $diskFreeGb = if ($cDrv) { [Math]::Round($cDrv.Free / 1GB, 2) } else { 0 }
+        $sysStats   = Get-LightSystemStats
+        $ramFreeMb  = $sysStats.RamFreeMb
+        $ramTotalMb = $sysStats.RamTotalMb
+        $diskFreeGb = $sysStats.DiskFreeGb
         $peerAlertStr = if (Test-Path $PEER_ALERT_FILE) { (Get-Content $PEER_ALERT_FILE -Raw -EA SilentlyContinue | Out-String).Trim() } else { "" }
 
         # Pertahankan nilai earned/bw/rate terakhir untuk UUID yang sama bila offline atau API get_bw_stats timeout sesaat
@@ -1134,7 +1256,7 @@ function Publish-GuestInfoTelemetry([string]$curIp, [string]$curBlkState, [bool]
         }
 
         $payloadObj = [ordered]@{
-            v            = "5.5"
+            v            = "5.6"
             ts           = [int][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
             arch         = $(if ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" })
             proxy        = $proxyLabel
@@ -1249,8 +1371,8 @@ function Cleanup {
 Register-EngineEvent -SourceIdentifier PowerShell.Exiting -Action { Cleanup } -EA SilentlyContinue | Out-Null
 
 WL "=================================================="
-WL " SUPERVISOR AKTIF -- EarnApp Windows Tunnel v5.5"
-WL " Full SOCKS5/HTTP (Remote+Lokal) | Fail-Closed | SmartSNI"
+WL " SUPERVISOR AKTIF -- EarnApp Windows Tunnel v5.6"
+WL " Ultra-Light Zero-WMI | Auto-Headless | Fail-Closed | SmartSNI"
 WL " Pemantauan adaptif ${CHECK_INTERVAL}s/${STABLE_INTERVAL}s | Toleransi=${MAX_FAIL}x | Reconnect ${RETRY_DELAY}s"
 WL "=================================================="
 
@@ -1280,9 +1402,10 @@ try {
         $PU          = if ($cfg["PROXY_USER"]) { $cfg["PROXY_USER"] } else { "" }
         $PW          = if ($cfg["PROXY_PASS"]) { $cfg["PROXY_PASS"] } else { "" }
         $PSCH        = Normalize-ProxyScheme $(if ($cfg["PROXY_SCHEME"]) { $cfg["PROXY_SCHEME"] } else { "socks5" })
-        $EXPECTED_IP = if ($cfg["EXPECTED_DIRECT_IP"]) { $cfg["EXPECTED_DIRECT_IP"].Trim() } else { "" }
-        $ENABLE_KS   = if ($cfg.ContainsKey("ENABLE_KILL_SWITCH")) { $cfg["ENABLE_KILL_SWITCH"].Trim() -ne "0" } else { $true }
-        $RDP_IP      = if ($cfg["RDP_ADMIN_IP"]) { $cfg["RDP_ADMIN_IP"].Trim() } else { Get-RdpAdminIP }
+        $EXPECTED_IP   = if ($cfg["EXPECTED_DIRECT_IP"]) { $cfg["EXPECTED_DIRECT_IP"].Trim() } else { "" }
+        $ENABLE_KS     = if ($cfg.ContainsKey("ENABLE_KILL_SWITCH")) { $cfg["ENABLE_KILL_SWITCH"].Trim() -ne "0" } else { $true }
+        $AUTO_HEADLESS = if ($cfg.ContainsKey("AUTO_HEADLESS")) { $cfg["AUTO_HEADLESS"].Trim() -ne "0" } else { $true }
+        $RDP_IP        = if ($cfg["RDP_ADMIN_IP"]) { $cfg["RDP_ADMIN_IP"].Trim() } else { Get-RdpAdminIP }
 
         if ($PP -notmatch '^\d+$' -or [int]$PP -lt 1 -or [int]$PP -gt 65535) {
             WL "[WARN] Port proxy tidak valid: $PP"
@@ -1332,6 +1455,7 @@ try {
         if ($proxyCandidates.Count -eq 0) {
             Apply-KillSwitch "" "" $ENABLE_KS $RDP_IP
             Stop-EarnAppSDK
+            "DNS_RESOLVE_FAIL: $PH" | Set-Content $DOWN_FLAG_FILE -Encoding ASCII -EA SilentlyContinue
             WL "[AUTO-RECONNECT] Gagal resolve $PH, retry ${RETRY_DELAY}s..."
             Start-Sleep -Seconds $RETRY_DELAY
             continue
@@ -1411,6 +1535,7 @@ try {
         Start-Sleep -Seconds 3
         if (-not $script:T2S_PROC -or $script:T2S_PROC.HasExited) {
             $errLine = (Get-Content $T2S_STDERR_LOG -Tail 3 -EA SilentlyContinue) -join " | "
+            "TUN2SOCKS_EXIT: $errLine" | Set-Content $DOWN_FLAG_FILE -Encoding ASCII -EA SilentlyContinue
             WL "[AUTO-RECONNECT] tun2socks berhenti saat start ($errLine). Retry ${RETRY_DELAY}s..."
             $script:NEEDS_EA = $true
             Start-Sleep -Seconds $RETRY_DELAY
@@ -1427,6 +1552,7 @@ try {
         }
 
         if (-not $tunAdapter) {
+            "WINTUN_NO_ADAPTER" | Set-Content $DOWN_FLAG_FILE -Encoding ASCII -EA SilentlyContinue
             WL "[WARN] TUN adapter $TUN_NAME tidak muncul, retry..."
             Stop-Tun2Socks
             Start-Sleep -Seconds $RETRY_DELAY
@@ -1444,6 +1570,7 @@ try {
         }
 
         if (-not $ipReady) {
+            "WINTUN_IP_FAIL" | Set-Content $DOWN_FLAG_FILE -Encoding ASCII -EA SilentlyContinue
             WL "[WARN] IP $TUN_IP gagal terpasang pada $TUN_NAME, retry..."
             Stop-Tun2Socks
             Start-Sleep -Seconds $RETRY_DELAY
@@ -1458,6 +1585,7 @@ try {
         Set-DnsClient -InterfaceIndex $tunIfIndex -RegisterThisConnectionsAddress $false -EA SilentlyContinue
 
         if (-not (Set-TunRoutes $tunIfIndex)) {
+            "TUN_ROUTE_FAIL" | Set-Content $DOWN_FLAG_FILE -Encoding ASCII -EA SilentlyContinue
             WL "[WARN] Gagal pasang TUN routes 0/1+128/1, retry..."
             Clear-TunRoutes
             Stop-Tun2Socks
@@ -1502,7 +1630,7 @@ try {
         $jscidStallSec    = 0
         $jscidBackoffSec  = 120
         $lastBlockCheckAt = (Get-Date).AddSeconds(-999)
-        $BLOCK_CHECK_SEC  = 120
+        $BLOCK_CHECK_SEC  = 300
         $wasIpBlocked     = ($initBlkLabel -eq "BLOCKED")
         $blkCheckedOnce   = ($initBlkLabel -ne "CHECKING")
         $wasJscidHealthy  = $false
@@ -1687,9 +1815,15 @@ try {
                 Remove-Item $DOWN_FLAG_FILE -Force -EA SilentlyContinue
                 $fail = 0
                 Ensure-EarnAppSDK
+                Invoke-AutoHeadlessCheck $AUTO_HEADLESS $jscidHealthy $nuTcp
 
-                # Adaptive polling: hemat kuota proxy saat tunnel + JSCID + TCP sudah stabil
+                # Adaptive polling: hemat CPU & kuota proxy saat tunnel + JSCID + TCP sudah stabil (60s)
                 $curSleepSec = if ($jscidHealthy -and $nuTcp -gt 0 -and (-not $wasIpBlocked)) { $STABLE_INTERVAL } else { $CHECK_INTERVAL }
+                $script:GC_TICK_CNT++
+                if ($script:GC_TICK_CNT -ge 10) {
+                    $script:GC_TICK_CNT = 0
+                    try { [System.GC]::Collect() } catch {}
+                }
 
                 $elapsedTel = ((Get-Date) - $lastTelemetryAt).TotalSeconds
                 if ($forceTelemetry -or $elapsedTel -ge $TELEMETRY_SEC) {

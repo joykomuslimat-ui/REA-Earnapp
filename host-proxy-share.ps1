@@ -1,4 +1,4 @@
-# REA-EarnApp Host Local Proxy Share Helper (v5.5)
+# REA-EarnApp Host Local Proxy Share Helper (v5.6)
 # Membantu membuka akses port proxy desktop di PC Host (LokiProxy Desktop, 922S5, PIA S5, dll.)
 # untuk VM VMware secara AMAN (hanya subnet LAN/VMware RFC1918, tidak pernah terekspos ke internet).
 param(
@@ -7,7 +7,7 @@ param(
 
 $ErrorActionPreference = "Continue"
 $ProgressPreference    = "SilentlyContinue"
-$APP_VER               = "v5.5"
+$APP_VER               = "v5.6"
 $FW_RULE_TCP           = "REA-EarnApp-HostProxy-LAN-TCP"
 $FW_RULE_UDP           = "REA-EarnApp-HostProxy-LAN-UDP"
 $FW_GROUP              = "REAEarnAppHostProxy"
