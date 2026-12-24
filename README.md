@@ -27,6 +27,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager
 
 ---
 
+## Yang Baru di v5.7 (`FLEET-WEB.bat` — Localhost Full No-GUI Web Dashboard)
+- **Web Control Center Localhost (`FLEET-WEB.bat` / `fleet-web.py`, Python stdlib only, ~20 MB RAM)**:
+  - Akses di `http://127.0.0.1:18787` (terkunci **localhost-only**, validasi `Host` header + CSRF token acak per sesi; password Windows VM hanya disimpan di RAM proses — tidak pernah ditulis ke disk atau GitHub).
+  - Kontrol penuh **tanpa buka layar GUI VMware**: Start `nogui` bertahap (HDD Queue auto-wait + RAM Guard), Stop/Hard Stop/Reboot, Diet `.vmx` (`512M`–`1024M`), **Status Detail**, **Ganti Proxy**, **Full Non-GUI (`gui-off` + matikan service berat)**, **Upgrade v5.6 langsung dari `win-install.ps1` lokal (0 KB download, 0% leak)**, **Auto-Link Cookie**, **New UUID**, dan **Custom PowerShell CMD**.
+  - Perbaikan tampilan `BW` negatif di `VM-MONITOR.bat` & `FLEET-WEB.bat` (ditampilkan bersih sebagai `N/A`).
+
 ## Yang Baru di v5.6 (Ultra-Light Fleet Mode 15+ VM, Zero-Popup `/S` Fix, & `FLEET-START-NOGUI.bat`)
 - **Zero-Popup Silent Install `/S` untuk HDD Sibuk (`win-install.ps1` Step 3 & Step 8)**:
   - Menambahkan exclusion Windows Defender di **awal Step 3** (sebelum download & ekstrak `tun2socks.exe` / `wintun.dll` / `earnapp-setup.exe`).
@@ -69,8 +75,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager
 ### Di PC Host VMware (Windows Host)
 | File / Perintah | Fungsi |
 |---|---|
+| `FLEET-WEB.bat` / `fleet-web.py` | **Dashboard Website Localhost (`http://127.0.0.1:18787`, v5.7)** — kontrol penuh **0% GUI VMware** (Start NOGUI bertahap + HDD Queue auto-wait, Stop/Reboot, Diet `.vmx`, `proxy-change`, `Full Non-GUI / gui-off`, **Upgrade v5.6 lokal 0 KB download**, Auto-Link Cookie, New UUID, Custom CMD, Export CSV, & Defender Exclusion). |
 | `FLEET-START-NOGUI.bat` / `fleet-manager.ps1` | Launcher Multi-VM `nogui` bertahap v5.6 (tanpa tab layar, jeda aman anti HDD freeze, RAM Safety Guard, soft shutdown, & 1-klik Defender Exclusion PC Host). |
-| `VM-MONITOR.bat` / `vm-monitor.ps1` | Dashboard Multi-VM Fleet Monitor v5.6 paralel (baca `guestinfo.earnapp` semua VM ~1 detik, nama asli `.vmx` `displayName`, natural sort, deteksi `PROXY-DN` & `STALE`, export CSV). |
+| `VM-MONITOR.bat` / `vm-monitor.ps1` | Dashboard Multi-VM Fleet Monitor v5.6 paralel (baca `guestinfo.earnapp` semua VM ~1 detik, nama asli `.vmx` `displayName`, natural sort, deteksi `PROXY-DN` & `STALE`, guard `BW` minus -> `N/A`, export CSV). |
 | `HOST-PROXY-SHARE.bat` / `host-proxy-share.ps1` | Helper PC Host v5.6 untuk membuka proxy desktop lokal (`LokiProxy Desktop`, `922S5`, `PIA S5`) ke VMware secara aman (scan IPv4 & dual-stack `[::]`, Firewall khusus LAN/VMware, & bridge `127.0.0.1`). |
 | `DIET-VMX.bat` / `diet-vmx.ps1` | Optimizer `.vmx` aman v5.6 (matikan `.vmem`, GPU 3D, Audio, USB 2.0, ISO CD-ROM `sata`/`ide`/`scsi`, plus opsional `-RamMb 512`; otomatis skip VM running/suspended + auto-backup). |
 

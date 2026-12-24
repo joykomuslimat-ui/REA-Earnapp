@@ -175,9 +175,15 @@ function Build-FleetRow([string]$vmName, [string]$vmxPath, $data) {
     }
     if ($null -ne $data.bw_mb -and "$($data.bw_mb)" -ne "") {
         try {
-            $row.BwMb = [double]$data.bw_mb
-            if ($row.BwMb -ge 1024) { $row.BwStr = ("{0:N2}G" -f ($row.BwMb / 1024)) }
-            else { $row.BwStr = ("{0:N1}M" -f $row.BwMb) }
+            $bwVal = [double]$data.bw_mb
+            if ($bwVal -ge 0) {
+                $row.BwMb = $bwVal
+                if ($row.BwMb -ge 1024) { $row.BwStr = ("{0:N2}G" -f ($row.BwMb / 1024)) }
+                else { $row.BwStr = ("{0:N1}M" -f $row.BwMb) }
+            } else {
+                $row.BwMb  = 0.0
+                $row.BwStr = "N/A"
+            }
         } catch {}
     }
     if ($null -ne $data.ram_free_mb -and $null -ne $data.ram_total_mb -and [int]$data.ram_total_mb -gt 0) {
