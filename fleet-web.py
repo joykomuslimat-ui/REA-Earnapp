@@ -34,7 +34,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-APP_VER = "v6.1"
+APP_VER = "v6.1.1"
 SCRIPT_DIR = Path(__file__).resolve().parent
 WIN_INSTALL_LOCAL = SCRIPT_DIR / "win-install.ps1"
 DIET_VMX_LOCAL = SCRIPT_DIR / "diet-vmx.ps1"
@@ -1450,7 +1450,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:var(--bg);color:var(--txt);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;font-size:13px;-webkit-font-smoothing:antialiased}
 body{min-height:100vh;background-image:radial-gradient(ellipse 70% 42% at 50% -12%,rgba(56,189,248,.085),transparent 70%)}
-.wrap{max-width:1440px;margin:0 auto;padding:18px 20px 32px}
+.wrap{max-width:1860px;margin:0 auto;padding:18px 20px 32px}
 .mono{font-family:"Cascadia Mono","JetBrains Mono",Consolas,ui-monospace,monospace}
 .mut{color:var(--mut)}
 .txt2{color:var(--txt2)}
@@ -1532,6 +1532,12 @@ input[type="checkbox"].cb:checked{
 /* Alert Banner */
 .banner{background:rgba(245,158,11,.09);border:1px solid var(--amb-bdr);color:#fde68a;border-radius:11px;padding:10px 14px;font-size:12px;margin-bottom:14px;display:none;line-height:1.45}
 
+/* Main Workspace (Table + Sticky Right Live Console) */
+.workspace{display:grid;grid-template-columns:minmax(0,1fr) 370px;gap:14px;align-items:start}
+.workspace.no-console{grid-template-columns:minmax(0,1fr)}
+.workspace.no-console .drawer{display:none}
+.workspace .panel{margin-bottom:0;min-width:0}
+
 /* Main Fleet Panel */
 .panel{background:var(--surf);border:1px solid var(--bdr);border-radius:14px;overflow:visible;margin-bottom:16px;box-shadow:0 12px 36px rgba(0,0,0,.35)}
 .p-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 14px;border-bottom:1px solid var(--bdr)}
@@ -1544,7 +1550,7 @@ input[type="checkbox"].cb:checked{
 .p-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .search-box{position:relative;display:flex;align-items:center}
 .search-box svg{position:absolute;left:10px;width:14px;height:14px;color:var(--mut);pointer-events:none}
-.search-box input{padding:6px 10px 6px 31px;width:225px;background:#09090b;border-radius:9px;font-size:12.5px}
+.search-box input{padding:6px 10px 6px 31px;width:205px;background:#09090b;border-radius:9px;font-size:12.5px}
 
 /* Contextual Bulk Action Bar */
 .bulkbar{display:none;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:9px 14px;background:linear-gradient(90deg,rgba(56,189,248,.09),rgba(99,102,241,.07));border-bottom:1px solid rgba(56,189,248,.22)}
@@ -1603,13 +1609,35 @@ tbody tr:last-child td{border-bottom:none}
 .menu-item.rose{color:#fda4af}.menu-item.rose:hover{background:var(--rose-bg)}
 .menu-div{height:1px;background:var(--bdr);margin:4px 6px}
 
-/* Live Console Drawer */
-.drawer{background:var(--surf);border:1px solid var(--bdr);border-radius:13px;overflow:hidden}
-.drawer-hdr{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 14px;background:#0c0d12;border-bottom:1px solid var(--bdr);flex-wrap:wrap}
-.drawer-l{display:flex;align-items:center;gap:8px;font-size:12px}
-.drawer pre{margin:0;padding:12px 14px;max-height:210px;overflow:auto;background:#09090b;font-size:11.5px;line-height:1.5;color:#cbd5e1;white-space:pre-wrap;word-break:break-word}
-.drawer.collapsed pre{display:none}
-.drawer.collapsed .drawer-hdr{border-bottom:none}
+/* Live Console Right Sidebar */
+.drawer{background:var(--surf);border:1px solid var(--bdr);border-radius:14px;overflow:hidden;position:sticky;top:14px;display:flex;flex-direction:column;height:calc(100vh - 36px);min-height:420px;max-height:820px;box-shadow:0 12px 36px rgba(0,0,0,.35)}
+.drawer-hdr{display:flex;flex-direction:column;gap:8px;padding:11px 12px;background:#0c0d12;border-bottom:1px solid var(--bdr)}
+.drawer-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.drawer-l{display:flex;align-items:center;gap:8px;font-size:12.5px;min-width:0}
+.drawer-acts{display:flex;align-items:center;gap:4px;flex-shrink:0}
+.drawer-ctrl{display:flex;flex-direction:column;gap:5px}
+.drawer-ctrl select{width:100%;padding:5px 8px;font-size:11.5px;background:#09090b;border-radius:7px}
+.drawer-sub{font-size:11px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.drawer pre{flex:1;margin:0;padding:12px 13px;overflow:auto;background:#09090b;font-size:11.5px;line-height:1.55;color:#cbd5e1;white-space:pre-wrap;word-break:break-word}
+.drawer pre::-webkit-scrollbar,.term-box::-webkit-scrollbar{width:7px;height:7px}
+.drawer pre::-webkit-scrollbar-track,.term-box::-webkit-scrollbar-track{background:#09090b}
+.drawer pre::-webkit-scrollbar-thumb,.term-box::-webkit-scrollbar-thumb{background:rgba(255,255,255,.15);border-radius:999px}
+.drawer pre::-webkit-scrollbar-thumb:hover,.term-box::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,.28)}
+@media(max-width:1520px){
+  .workspace{grid-template-columns:minmax(0,1fr) 305px;gap:12px}
+  .workspace:not(.no-console) th,.workspace:not(.no-console) td{padding:8px 8px}
+  .workspace:not(.no-console) .ram-box{min-width:94px}
+  .workspace:not(.no-console) .cell-main{font-size:12.5px;gap:5px}
+  .workspace:not(.no-console) .btn-ghost{padding:4px 5px;font-size:11px;gap:3px}
+  .workspace:not(.no-console) .btn-ghost svg{width:12px;height:12px}
+  .workspace:not(.no-console) .btn-sm{padding:4px 8px;font-size:11px}
+  .workspace:not(.no-console) .search-box input{width:170px}
+}
+@media(max-width:1160px){
+  .workspace{grid-template-columns:minmax(0,1fr)}
+  .drawer{position:static;height:auto;min-height:0;max-height:none}
+  .drawer pre{max-height:240px}
+}
 
 /* Modals */
 .modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.72);backdrop-filter:blur(5px);display:none;align-items:center;justify-content:center;padding:16px;z-index:90}
@@ -1672,6 +1700,10 @@ tbody tr:last-child td{border-bottom:none}
       <button class="btn-ic" onclick="openSettings()" title="Pengaturan">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
       </button>
+      <button class="btn-sky" id="hdrConsoleBtn" onclick="toggleConsole()" title="Tampilkan / sembunyikan Live Console">
+        <span class="sdot" id="hdrJobDot" style="background:var(--mut)"></span>
+        <span>Console</span>
+      </button>
       <button class="btn-pri" onclick="openCloneModal('')">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
         <span>Linked Clone</span>
@@ -1733,7 +1765,8 @@ tbody tr:last-child td{border-bottom:none}
 
   <div class="banner" id="hddBanner"></div>
 
-  <section class="panel">
+  <div class="workspace" id="workspace">
+    <section class="panel">
     <div class="p-head">
       <div class="seg">
         <button class="active" id="ft-all" onclick="setFilter('all')">Semua <span class="cnt" id="fc-all">0</span></button>
@@ -1790,23 +1823,31 @@ tbody tr:last-child td{border-bottom:none}
         </tbody>
       </table>
     </div>
-  </section>
+    </section>
 
-  <section class="drawer" id="consoleDrawer">
-    <div class="drawer-hdr">
-      <div class="drawer-l">
-        <span class="sdot" id="jobDot" style="background:var(--mut)"></span>
-        <strong style="font-weight:600">Live Console</strong>
-        <span id="jobTitle" class="mut">(siap)</span>
+    <aside class="drawer" id="consoleDrawer">
+      <div class="drawer-hdr">
+        <div class="drawer-top">
+          <div class="drawer-l">
+            <span class="sdot" id="jobDot" style="background:var(--mut)"></span>
+            <strong style="font-weight:600">Live Console</strong>
+            <span class="tag-xs" id="jobState">SIAP</span>
+          </div>
+          <div class="drawer-acts">
+            <button class="btn-ghost" onclick="refreshJobs()" title="Refresh log">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            </button>
+            <button class="btn-ghost" id="colBtn" onclick="toggleConsole()" title="Sembunyikan Live Console">&#10005;</button>
+          </div>
+        </div>
+        <div class="drawer-ctrl">
+          <select id="jobSelect" onchange="renderActiveJob()"></select>
+          <div id="jobTitle" class="drawer-sub">Menunggu perintah...</div>
+        </div>
       </div>
-      <div style="display:flex;gap:6px;align-items:center">
-        <select id="jobSelect" onchange="renderActiveJob()" style="padding:4px 8px;font-size:11.5px;max-width:290px"></select>
-        <button class="btn-sm" onclick="refreshJobs()">Refresh</button>
-        <button class="btn-sm" id="colBtn" onclick="toggleConsole()">Sembunyikan</button>
-      </div>
-    </div>
-    <pre class="mono" id="jobLog">[i] Siap. Centang VM untuk aksi massal, atau klik tombol kontrol di tiap baris.</pre>
-  </section>
+      <pre class="mono" id="jobLog">[i] Siap. Centang VM untuk aksi massal, atau klik tombol kontrol di tiap baris.</pre>
+    </aside>
+  </div>
 </div>
 
 <!-- Floating Action Menu & Select Menu -->
@@ -2606,17 +2647,18 @@ async function submitInstall(){
 
 function closeModal(id){document.getElementById(id).style.display='none';}
 function exportCsv(){window.location.href='/api/export.csv';}
-function toggleConsole(){
-  const d = document.getElementById('consoleDrawer');
-  const c = d.classList.toggle('collapsed');
-  document.getElementById('colBtn').textContent = c ? 'Tampilkan' : 'Sembunyikan';
+function toggleConsole(forceShow){
+  const ws = document.getElementById('workspace');
+  const btn = document.getElementById('hdrConsoleBtn');
+  const hidden = (forceShow === true) ? (ws.classList.remove('no-console'), false)
+    : ws.classList.toggle('no-console');
+  if(btn) btn.classList.toggle('btn-sky', !hidden);
 }
 
 function handleJobResp(r){
   if(!r.ok) return alert(r.error||'Gagal menjalankan aksi');
   hadRunningJob = true;
-  const d = document.getElementById('consoleDrawer');
-  if(d.classList.contains('collapsed')) toggleConsole();
+  toggleConsole(true);
   refreshJobs(r.job_id);
 }
 async function refreshJobs(selectId){
@@ -2626,12 +2668,22 @@ async function refreshJobs(selectId){
     jobsCache = j.jobs || [];
     const sel = document.getElementById('jobSelect');
     const cur = selectId || sel.value || (jobsCache[0] && jobsCache[0].id) || '';
-    sel.innerHTML = jobsCache.map(x=>`<option value="${esc(x.id)}">[${esc(x.status)}] ${esc(x.started)} - ${esc(x.title)}</option>`).join('');
-    if(cur) sel.value = cur;
+    sel.innerHTML = jobsCache.length
+      ? jobsCache.map(x=>`<option value="${esc(x.id)}">[${esc(x.status)}] ${esc(x.started)} - ${esc(x.title)}</option>`).join('')
+      : '<option value="">(belum ada riwayat job)</option>';
+    if(cur && jobsCache.some(x=>x.id===cur)) sel.value = cur;
     renderActiveJob();
     const anyRun = jobsCache.some(x=>x.status==='running');
-    const dot = document.getElementById('jobDot');
-    dot.style.background = anyRun ? 'var(--sky)' : (jobsCache[0] && jobsCache[0].status==='warn' ? 'var(--amb)' : (jobsCache.length ? 'var(--em)' : 'var(--mut)'));
+    const topSt = jobsCache[0] ? jobsCache[0].status : '';
+    const dotClr = anyRun ? 'var(--sky)' : (topSt==='warn' ? 'var(--amb)' : (jobsCache.length ? 'var(--em)' : 'var(--mut)'));
+    document.getElementById('jobDot').style.background = dotClr;
+    const hDot = document.getElementById('hdrJobDot');
+    if(hDot) hDot.style.background = dotClr;
+    const stEl = document.getElementById('jobState');
+    if(stEl){
+      stEl.textContent = anyRun ? 'PROSES' : (topSt==='warn' ? 'PERINGATAN' : (jobsCache.length ? 'SELESAI' : 'SIAP'));
+      stEl.className = 'tag-xs' + (anyRun ? ' ind' : (topSt==='warn' ? ' amb' : (jobsCache.length ? ' em' : '')));
+    }
     if(hadRunningJob && !anyRun){
       hadRunningJob = false;
       setTimeout(refreshFleet, 700);
@@ -2643,8 +2695,14 @@ async function refreshJobs(selectId){
 function renderActiveJob(){
   const id = document.getElementById('jobSelect').value;
   const j = jobsCache.find(x=>x.id===id);
-  if(!j) return;
-  document.getElementById('jobTitle').textContent = `${j.title} (${j.status}${j.finished?' @ '+j.finished:''})`;
+  if(!j){
+    document.getElementById('jobTitle').textContent = 'Menunggu perintah...';
+    return;
+  }
+  const titleTxt = `${j.title} (${j.status}${j.finished?' @ '+j.finished:''})`;
+  const tEl = document.getElementById('jobTitle');
+  tEl.textContent = titleTxt;
+  tEl.title = titleTxt;
   const pre = document.getElementById('jobLog');
   pre.textContent = (j.logs && j.logs.length) ? j.logs.join('\n') : '(menunggu output...)';
   pre.scrollTop = pre.scrollHeight;
