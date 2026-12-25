@@ -34,7 +34,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-APP_VER = "v6.2.3"
+APP_VER = "v6.2.4"
 SCRIPT_DIR = Path(__file__).resolve().parent
 WIN_INSTALL_LOCAL = SCRIPT_DIR / "win-install.ps1"
 DIET_VMX_LOCAL = SCRIPT_DIR / "diet-vmx.ps1"
@@ -2396,6 +2396,7 @@ function openRowMenu(ev, i){
     ${wdMenuBtn}
     <div class="menu-div"></div>
     <button class="menu-item" onclick="rowAct(${i},'status')">Status Detail</button>
+    <button class="menu-item" onclick="rowAct(${i},'proxy')">Ganti Proxy</button>
     <button class="menu-item em" onclick="rowAct(${i},'upgrade_nongui')">1-Klik v5.6 + Non-GUI</button>
     <button class="menu-item" onclick="rowAct(${i},'fresh_install')">Install Baru / Ulang (v5.6)</button>
     <button class="menu-item" onclick="rowAct(${i},'nongui')">Full Non-GUI (gui-off)</button>
@@ -2423,6 +2424,7 @@ function rowAct(i, act){
   if(!v) return;
   if(act==='wd_enter') return triggerWd(v.vm_id, v.name, 'enter');
   if(act==='wd_exit') return triggerWd(v.vm_id, v.name, 'exit');
+  if(act==='proxy') return openProxy(v.vm_id, v.name);
   if(act==='start_gui' || act==='reset_soft' || act==='stop_soft') return singlePower(v.vm_id, act);
   if(act==='fresh_install') return openInstall(v.vm_id, v.name);
   if(act==='custom_cmd') return openCustomCmd([v.vm_id], v.name);
