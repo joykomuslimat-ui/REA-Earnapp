@@ -34,7 +34,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-APP_VER = "v5.10"
+APP_VER = "v6.0"
 SCRIPT_DIR = Path(__file__).resolve().parent
 WIN_INSTALL_LOCAL = SCRIPT_DIR / "win-install.ps1"
 DIET_VMX_LOCAL = SCRIPT_DIR / "diet-vmx.ps1"
@@ -1242,352 +1242,522 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>VMware Fleet Monitor __APP_VER__</title>
+<title>VMware Fleet __APP_VER__</title>
 <style>
 :root{
-  --bg:#060a14;--card:#0e1526;--card2:#0b1120;--line:#1e293b;--line2:#2a3952;--txt:#e2e8f0;--mut:#94a3b8;
-  --em:#10b981;--amb:#f59e0b;--rose:#ef4444;--cyan:#22d3ee;--blue:#3b82f6;--slate:#334155;
+  --bg:#09090b;--surf:#111217;--surf2:#161820;--surf3:#1c1f29;
+  --bdr:rgba(255,255,255,.075);--bdr2:rgba(255,255,255,.15);
+  --txt:#f4f4f5;--txt2:#a1a1aa;--mut:#71717a;
+  --em:#10b981;--em-bg:rgba(16,185,129,.12);--em-bdr:rgba(16,185,129,.28);
+  --amb:#f59e0b;--amb-bg:rgba(245,158,11,.12);--amb-bdr:rgba(245,158,11,.28);
+  --rose:#f43f5e;--rose-bg:rgba(244,63,94,.12);--rose-bdr:rgba(244,63,94,.28);
+  --sky:#38bdf8;--sky-bg:rgba(56,189,248,.12);--sky-bdr:rgba(56,189,248,.28);
+  --ind:#6366f1;--ind-bg:rgba(99,102,241,.14);--ind-bdr:rgba(99,102,241,.32);
 }
 *{box-sizing:border-box}
-body{margin:0;font-family:Inter,Segoe UI,system-ui,sans-serif;background:radial-gradient(ellipse 80% 50% at 75% -10%,#152b59 0%,var(--bg) 55%);color:var(--txt);min-height:100vh}
-.wrap{max-width:1560px;margin:0 auto;padding:14px 16px 26px}
-.topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px}
-.brand{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.logo{width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,#0284c7,#10b981);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:13px;color:#fff;box-shadow:0 4px 14px rgba(16,185,129,.25)}
-.brand h1{margin:0;font-size:18px;font-weight:700;letter-spacing:-.02em;line-height:1.15}
-.brand .subt{font-size:11px;color:var(--mut);margin-top:1px}
-.pill{font-size:11px;padding:3px 9px;border-radius:999px;background:#0f2942;color:var(--cyan);border:1px solid #1e4976;font-weight:600}
-.pill.em{background:#052e22;color:#34d399;border-color:#065f46}
-.pill.amb{background:#352105;color:#fbbf24;border-color:#92400e}
-.pill.rose{background:#360d12;color:#f87171;border-color:#991b1b}
-.controls{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
-button,select,input,textarea{font-family:inherit;font-size:12.5px;border-radius:8px;border:1px solid var(--line);background:#0a101f;color:var(--txt);padding:6px 10px;outline:none;transition:.15s}
-input:focus,select:focus,textarea:focus{border-color:#38bdf8;box-shadow:0 0 0 2px rgba(56,189,248,.15)}
-button{cursor:pointer;font-weight:600;background:#162238}
-button:hover{background:#1f304d;border-color:var(--line2)}
-button.pri{background:#0284c7;border-color:#0369a1;color:#fff}
-button.pri:hover{background:#0369a1}
-button.em{background:#059669;border-color:#047857;color:#fff}
-button.em:hover{background:#047857}
-button.amb{background:#b45309;border-color:#92400e;color:#fff}
-button.amb:hover{background:#92400e}
-button.rose{background:#b91c1c;border-color:#991b1b;color:#fff}
-button.rose:hover{background:#991b1b}
-button.sm{padding:3px 6px;font-size:11px;border-radius:6px}
-.authbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:rgba(14,21,38,.9);border:1px solid var(--line);border-radius:12px;padding:8px 12px;margin-bottom:12px}
-.authbar .left{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
-.kpis{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-bottom:12px}
-@media(max-width:1100px){.kpis{grid-template-columns:repeat(3,1fr)}}
-@media(max-width:650px){.kpis{grid-template-columns:repeat(2,1fr)}}
-.kpi{background:linear-gradient(180deg,#111a2e 0%,#0c1324 100%);border:1px solid var(--line);border-top:2px solid var(--line2);border-radius:12px;padding:11px 13px;position:relative}
-.kpi.k-cy{border-top-color:var(--cyan)}
-.kpi.k-em{border-top-color:var(--em)}
-.kpi.k-amb{border-top-color:var(--amb)}
-.kpi.k-rose{border-top-color:var(--rose)}
-.kpi.k-blue{border-top-color:var(--blue)}
-.kpi .lbl{font-size:10.5px;color:var(--mut);text-transform:uppercase;letter-spacing:.06em;font-weight:600}
-.kpi .val{font-size:21px;font-weight:700;margin-top:4px;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
-.kpi .sub{font-size:11px;color:var(--mut);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bar-bg{height:5px;border-radius:999px;background:#1e293b;overflow:hidden;margin-top:6px}
-.bar-fill{height:100%;border-radius:999px;background:var(--em);transition:width .25s}
-.banner{background:rgba(53,33,5,.92);border:1px solid #92400e;color:#fde68a;border-radius:10px;padding:9px 13px;font-size:12px;margin-bottom:10px;display:none}
-.panel{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-bottom:12px;box-shadow:0 8px 24px rgba(0,0,0,.28)}
-.filterbar{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:9px 12px;background:#0a1120;border-bottom:1px solid var(--line)}
-.ftabs{display:flex;gap:5px;flex-wrap:wrap}
-.ftab{padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;border:1px solid var(--line);background:#111a2e;color:var(--mut);cursor:pointer}
-.ftab:hover{color:var(--txt);border-color:var(--line2)}
-.ftab.active{background:#0284c7;border-color:#0369a1;color:#fff}
-.toolbar{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:8px 12px;background:#0d1526;border-bottom:1px solid var(--line)}
-.tbl-wrap{overflow-x:auto}
-table{width:100%;border-collapse:collapse;font-size:11.5px}
-th,td{padding:6px 5px;text-align:left;border-bottom:1px solid rgba(30,41,59,.8);white-space:nowrap}
-th{font-size:10px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut);background:#09101f;position:sticky;top:0;font-weight:700}
-tbody tr:nth-child(even) td{background:rgba(15,23,42,.38)}
-tbody tr:hover td{background:#16233a}
-.mono{font-family:Consolas,ui-monospace,monospace;font-size:11.5px}
-.badge{display:inline-flex;align-items:center;gap:5px;padding:2px 7px;border-radius:999px;font-size:10px;font-weight:700;letter-spacing:.02em}
-.dot{width:6px;height:6px;border-radius:50%;display:inline-block}
-.b-ok{background:#052e22;color:#34d399;border:1px solid #065f46}.b-ok .dot{background:#34d399;box-shadow:0 0 6px #34d399}
-.b-warn{background:#352105;color:#fbbf24;border:1px solid #92400e}.b-warn .dot{background:#fbbf24}
-.b-err{background:#360d12;color:#f87171;border:1px solid #991b1b}.b-err .dot{background:#f87171}
-.b-mut{background:#1a2438;color:#94a3b8;border:1px solid #334155}.b-mut .dot{background:#64748b}
-.b-cy{background:#083344;color:#22d3ee;border:1px solid #155e75}.b-cy .dot{background:#22d3ee}
-.gram-cell{display:flex;align-items:center;gap:5px}
-.gbar{width:34px;height:6px;border-radius:999px;background:#1e293b;overflow:hidden;flex-shrink:0}
-.gbar-in{height:100%;border-radius:999px}
-.drawer{background:#050811;border:1px solid var(--line);border-radius:12px;overflow:hidden}
-.drawer-hdr{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;background:#0a1120;border-bottom:1px solid var(--line);font-size:12px}
-.drawer pre{margin:0;padding:11px 12px;max-height:220px;overflow:auto;font-family:Consolas,ui-monospace,monospace;font-size:11.5px;line-height:1.45;color:#cbd5e1;white-space:pre-wrap;word-break:break-word}
-.modal-bg{position:fixed;inset:0;background:rgba(2,6,23,.8);backdrop-filter:blur(3px);display:none;align-items:center;justify-content:center;padding:16px;z-index:50}
-.modal{background:var(--card);border:1px solid #334155;border-radius:14px;width:100%;max-width:520px;padding:18px;box-shadow:0 20px 50px rgba(0,0,0,.65)}
-.modal h3{margin:0 0 12px;font-size:15.5px}
-.field{margin-bottom:11px}
-.field label{display:block;font-size:12px;color:var(--mut);margin-bottom:5px}
-.field input,.field textarea,.field select{width:100%}
-.modal-btns{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
-.acts{display:flex;gap:4px;align-items:center}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--txt);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;font-size:13px;-webkit-font-smoothing:antialiased}
+body{min-height:100vh;background-image:radial-gradient(ellipse 70% 42% at 50% -12%,rgba(56,189,248,.085),transparent 70%)}
+.wrap{max-width:1440px;margin:0 auto;padding:18px 20px 32px}
+.mono{font-family:"Cascadia Mono","JetBrains Mono",Consolas,ui-monospace,monospace}
 .mut{color:var(--mut)}
+.txt2{color:var(--txt2)}
+
+/* Header */
+.hdr{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:18px}
+.brand{display:flex;align-items:center;gap:12px}
+.brand-ic{width:36px;height:36px;border-radius:10px;background:linear-gradient(145deg,#181a24,#0d0e13);border:1px solid var(--bdr2);display:grid;place-items:center;color:var(--sky);box-shadow:0 4px 16px rgba(0,0,0,.4)}
+.brand-t{display:flex;align-items:center;gap:8px}
+.brand h1{margin:0;font-size:17px;font-weight:700;letter-spacing:-.025em;color:var(--txt)}
+.ver-tag{font-size:10.5px;font-weight:600;padding:2px 7px;border-radius:6px;background:var(--surf2);border:1px solid var(--bdr);color:var(--txt2)}
+.meta-line{display:flex;align-items:center;gap:8px;margin-top:2px;font-size:11.5px;color:var(--mut)}
+.meta-dot{width:6px;height:6px;border-radius:50%;background:var(--em);display:inline-block;box-shadow:0 0 8px rgba(16,185,129,.7)}
+.hdr-acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+
+/* Controls & Buttons */
+button,select,input,textarea{font-family:inherit;font-size:12.5px;color:var(--txt);background:var(--surf);border:1px solid var(--bdr);border-radius:8px;outline:none;transition:background .15s,border-color .15s,color .15s,box-shadow .15s}
+input,textarea,select{padding:7px 11px}
+input::placeholder,textarea::placeholder{color:var(--mut)}
+input:focus,textarea:focus,select:focus{border-color:rgba(56,189,248,.55);box-shadow:0 0 0 3px rgba(56,189,248,.12)}
+button{cursor:pointer;font-weight:500;padding:7px 12px;display:inline-flex;align-items:center;justify-content:center;gap:6px;background:var(--surf2);border:1px solid var(--bdr)}
+button:hover{background:var(--surf3);border-color:var(--bdr2)}
+button:disabled{opacity:.5;cursor:not-allowed}
+button svg{width:14px;height:14px;flex-shrink:0}
+.btn-ic{padding:7px 9px}
+.btn-pri{background:var(--txt);color:#09090b;border-color:var(--txt);font-weight:600}
+.btn-pri:hover{background:#e4e4e7;border-color:#e4e4e7}
+.btn-em{background:var(--em-bg);color:#34d399;border-color:var(--em-bdr);font-weight:600}
+.btn-em:hover{background:rgba(16,185,129,.22);border-color:rgba(16,185,129,.45)}
+.btn-sky{background:var(--sky-bg);color:#7dd3fc;border-color:var(--sky-bdr);font-weight:600}
+.btn-sky:hover{background:rgba(56,189,248,.22);border-color:rgba(56,189,248,.45)}
+.btn-rose{background:var(--rose-bg);color:#fda4af;border-color:var(--rose-bdr);font-weight:600}
+.btn-rose:hover{background:rgba(244,63,94,.22);border-color:rgba(244,63,94,.45)}
+.btn-ghost{background:transparent;border-color:transparent;color:var(--txt2);padding:5px 8px;font-size:12px}
+.btn-ghost:hover{background:rgba(255,255,255,.06);border-color:var(--bdr);color:var(--txt)}
+.btn-ghost.danger:hover{background:var(--rose-bg);border-color:var(--rose-bdr);color:#fda4af}
+.btn-ghost.ok:hover{background:var(--em-bg);border-color:var(--em-bdr);color:#34d399}
+.btn-ghost.sky:hover{background:var(--sky-bg);border-color:var(--sky-bdr);color:#7dd3fc}
+.btn-sm{padding:5px 10px;font-size:12px;border-radius:7px}
+.auth-pill{padding:6px 11px;border-radius:999px;font-size:12px;background:var(--surf);border:1px solid var(--bdr)}
+.auth-pill.ok{border-color:var(--em-bdr);background:rgba(16,185,129,.08);color:#6ee7b7}
+.auth-pill.warn{border-color:var(--amb-bdr);background:rgba(245,158,11,.08);color:#fcd34d}
+.sdot{width:7px;height:7px;border-radius:50%;display:inline-block}
+
+/* Custom Dark Checkbox */
+input[type="checkbox"].cb{
+  appearance:none;-webkit-appearance:none;width:16px;height:16px;padding:0;margin:0;
+  border-radius:5px;border:1px solid rgba(255,255,255,.2);background:#09090b;
+  cursor:pointer;display:inline-grid;place-items:center;vertical-align:middle;transition:.14s;
+}
+input[type="checkbox"].cb:hover{border-color:rgba(255,255,255,.38)}
+input[type="checkbox"].cb:checked{
+  background:var(--sky);border-color:var(--sky);
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%2309090b' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5l3 3 6-6.5'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:center;background-size:12px 12px;
+}
+
+/* Bento KPI Grid */
+.kpis{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:16px}
+@media(max-width:1120px){
+  .kpis{grid-template-columns:repeat(3,1fr)}
+  th,td{padding:8px 7px}
+  .ram-box{min-width:86px}
+  .btn-ghost{padding:4px 5px;font-size:11px;gap:4px}
+}
+@media(max-width:680px){.kpis{grid-template-columns:repeat(2,1fr)}}
+.kpi{background:var(--surf);border:1px solid var(--bdr);border-radius:13px;padding:14px 16px;display:flex;flex-direction:column;justify-content:space-between;min-height:102px}
+.kpi-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.kpi-lbl{font-size:11.5px;font-weight:500;color:var(--txt2)}
+.kpi-ic{width:26px;height:26px;border-radius:7px;background:rgba(255,255,255,.035);border:1px solid var(--bdr);display:grid;place-items:center;color:var(--mut)}
+.kpi-ic svg{width:14px;height:14px}
+.kpi-val{font-size:24px;font-weight:700;letter-spacing:-.03em;margin-top:6px;font-variant-numeric:tabular-nums;line-height:1.1;display:flex;align-items:baseline;gap:8px}
+.kpi-val .sm-u{font-size:13px;font-weight:500;color:var(--mut)}
+.kpi-sub{font-size:11.5px;color:var(--mut);margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.track{height:4px;border-radius:999px;background:rgba(255,255,255,.07);overflow:hidden;margin-top:8px}
+.fill{height:100%;border-radius:999px;transition:width .3s ease}
+
+/* Alert Banner */
+.banner{background:rgba(245,158,11,.09);border:1px solid var(--amb-bdr);color:#fde68a;border-radius:11px;padding:10px 14px;font-size:12px;margin-bottom:14px;display:none;line-height:1.45}
+
+/* Main Fleet Panel */
+.panel{background:var(--surf);border:1px solid var(--bdr);border-radius:14px;overflow:visible;margin-bottom:16px;box-shadow:0 12px 36px rgba(0,0,0,.35)}
+.p-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 14px;border-bottom:1px solid var(--bdr)}
+.seg{display:inline-flex;gap:3px;padding:3px;background:#09090b;border:1px solid var(--bdr);border-radius:10px;flex-wrap:wrap}
+.seg button{border:none;background:transparent;color:var(--txt2);padding:5px 11px;border-radius:7px;font-size:12px;font-weight:500}
+.seg button:hover{color:var(--txt);background:rgba(255,255,255,.05)}
+.seg button.active{background:var(--surf3);color:var(--txt);box-shadow:0 1px 4px rgba(0,0,0,.4)}
+.seg .cnt{font-size:11px;color:var(--mut);margin-left:3px;font-variant-numeric:tabular-nums}
+.seg button.active .cnt{color:var(--sky)}
+.p-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.search-box{position:relative;display:flex;align-items:center}
+.search-box svg{position:absolute;left:10px;width:14px;height:14px;color:var(--mut);pointer-events:none}
+.search-box input{padding:6px 10px 6px 31px;width:225px;background:#09090b;border-radius:9px;font-size:12.5px}
+
+/* Contextual Bulk Action Bar */
+.bulkbar{display:none;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:9px 14px;background:linear-gradient(90deg,rgba(56,189,248,.09),rgba(99,102,241,.07));border-bottom:1px solid rgba(56,189,248,.22)}
+.bulkbar.show{display:flex}
+.bulk-grp{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.bulk-sep{width:1px;height:18px;background:var(--bdr2);margin:0 2px}
+.bulk-cnt{font-size:12px;font-weight:600;color:var(--sky);padding-right:4px}
+
+/* Table */
+.tbl-wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse}
+th{padding:10px 12px;font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);text-align:left;background:#0c0d12;border-bottom:1px solid var(--bdr);white-space:nowrap}
+th.r,td.r{text-align:right}
+td{padding:10px 12px;border-bottom:1px solid rgba(255,255,255,.045);vertical-align:middle;white-space:nowrap}
+tbody tr{transition:background .12s}
+tbody tr:hover td{background:rgba(255,255,255,.025)}
+tbody tr.sel td{background:rgba(56,189,248,.055)}
+tbody tr:last-child td{border-bottom:none}
+
+.cell-main{font-size:13px;font-weight:600;color:var(--txt);display:flex;align-items:center;gap:7px;line-height:1.25}
+.cell-sub{font-size:11px;color:var(--mut);margin-top:2px;line-height:1.25}
+.tag-xs{font-size:9.5px;font-weight:600;padding:1px 6px;border-radius:4px;background:var(--surf3);color:var(--txt2);border:1px solid var(--bdr);text-transform:uppercase;letter-spacing:.03em}
+.tag-xs.em{background:var(--em-bg);color:#34d399;border-color:var(--em-bdr)}
+.tag-xs.rose{background:var(--rose-bg);color:#fda4af;border-color:var(--rose-bdr)}
+.tag-xs.amb{background:var(--amb-bg);color:#fcd34d;border-color:var(--amb-bdr)}
+
+/* Status Badge */
+.st{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid transparent}
+.st-ok{background:var(--em-bg);color:#34d399;border-color:var(--em-bdr)}
+.st-ok .sdot{background:#10b981;box-shadow:0 0 8px rgba(16,185,129,.85)}
+.st-warn{background:var(--amb-bg);color:#fcd34d;border-color:var(--amb-bdr)}
+.st-warn .sdot{background:#f59e0b}
+.st-err{background:var(--rose-bg);color:#fda4af;border-color:var(--rose-bdr)}
+.st-err .sdot{background:#f43f5e}
+.st-cy{background:var(--sky-bg);color:#7dd3fc;border-color:var(--sky-bdr)}
+.st-cy .sdot{background:#38bdf8}
+.st-off{background:rgba(255,255,255,.04);color:var(--mut);border-color:var(--bdr)}
+.st-off .sdot{background:#52525b}
+
+/* Guest RAM Mini Meter */
+.ram-box{min-width:118px}
+.ram-top{display:flex;justify-content:space-between;align-items:baseline;font-size:11.5px;gap:8px}
+.ram-track{height:4px;border-radius:999px;background:rgba(255,255,255,.07);overflow:hidden;margin-top:5px}
+.ram-fill{height:100%;border-radius:999px}
+
+/* Row Actions */
+.acts{display:inline-flex;align-items:center;justify-content:flex-end;gap:4px}
+
+/* Floating Dropdown Menu */
+.menu-pop{position:fixed;min-width:210px;background:#161822;border:1px solid var(--bdr2);border-radius:11px;padding:5px;box-shadow:0 16px 40px rgba(0,0,0,.65);z-index:80;display:none}
+.menu-pop.open{display:block}
+.menu-item{width:100%;justify-content:flex-start;background:transparent;border:none;border-radius:7px;padding:7px 10px;font-size:12px;color:var(--txt2);font-weight:500}
+.menu-item:hover{background:rgba(255,255,255,.07);color:var(--txt)}
+.menu-item.em{color:#34d399}.menu-item.em:hover{background:var(--em-bg)}
+.menu-item.rose{color:#fda4af}.menu-item.rose:hover{background:var(--rose-bg)}
+.menu-div{height:1px;background:var(--bdr);margin:4px 6px}
+
+/* Live Console Drawer */
+.drawer{background:var(--surf);border:1px solid var(--bdr);border-radius:13px;overflow:hidden}
+.drawer-hdr{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 14px;background:#0c0d12;border-bottom:1px solid var(--bdr);flex-wrap:wrap}
+.drawer-l{display:flex;align-items:center;gap:8px;font-size:12px}
+.drawer pre{margin:0;padding:12px 14px;max-height:210px;overflow:auto;background:#09090b;font-size:11.5px;line-height:1.5;color:#cbd5e1;white-space:pre-wrap;word-break:break-word}
+.drawer.collapsed pre{display:none}
+.drawer.collapsed .drawer-hdr{border-bottom:none}
+
+/* Modals */
+.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.72);backdrop-filter:blur(5px);display:none;align-items:center;justify-content:center;padding:16px;z-index:90}
+.modal{background:var(--surf);border:1px solid var(--bdr2);border-radius:15px;width:100%;max-width:480px;padding:20px;box-shadow:0 24px 60px rgba(0,0,0,.75)}
 .modal.wide{max-width:780px}
-.term-box{background:#030712;border:1px solid #1e293b;border-radius:10px;padding:10px 12px;height:340px;overflow:auto;font-family:Consolas,ui-monospace,monospace;font-size:12px;line-height:1.45;color:#e2e8f0;white-space:pre-wrap;word-break:break-word;margin-bottom:8px}
-.term-chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
-.term-bar{display:flex;gap:6px;align-items:center}
-.term-bar input{flex:1;font-family:Consolas,ui-monospace,monospace;font-size:12.5px}
-.chkline{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--txt);margin:6px 0}
-.chkline input{width:auto}
+.modal-h{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+.modal-h h3{margin:0;font-size:15.5px;font-weight:600;letter-spacing:-.01em}
+.field{margin-bottom:12px}
+.field label{display:block;font-size:12px;color:var(--txt2);margin-bottom:5px;font-weight:500}
+.field input,.field textarea,.field select{width:100%;background:#09090b}
+.modal-btns{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+.chkline{display:flex;align-items:center;gap:9px;font-size:12.5px;color:var(--txt2);margin:8px 0;cursor:pointer}
+.term-box{background:#09090b;border:1px solid var(--bdr);border-radius:10px;padding:12px;height:340px;overflow:auto;font-size:12px;line-height:1.5;color:#e4e4e7;white-space:pre-wrap;word-break:break-word;margin-bottom:10px}
+.term-chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.term-bar{display:flex;gap:8px;align-items:center}
+.term-bar input{flex:1;background:#09090b}
+.note-box{font-size:11.5px;color:var(--txt2);background:rgba(255,255,255,.03);border:1px solid var(--bdr);border-radius:9px;padding:10px 12px;line-height:1.45;margin-bottom:12px}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <div class="topbar">
+  <header class="hdr">
     <div class="brand">
-      <div class="logo">VM</div>
-      <div>
-        <h1>VMware Fleet Monitor</h1>
-        <div class="subt">Kontrol Mesin VMware &amp; Kesehatan Tunnel Localhost</div>
+      <div class="brand-ic">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>
       </div>
-      <span class="pill">__APP_VER__</span>
-      <span class="pill em">LOCALHOST</span>
-      <span class="pill em" id="autoDietPill">AUTO-DIET ON</span>
-      <span class="pill" id="lastSync">Loading...</span>
+      <div>
+        <div class="brand-t">
+          <h1>VMware Fleet</h1>
+          <span class="ver-tag mono">__APP_VER__</span>
+        </div>
+        <div class="meta-line">
+          <span class="meta-dot"></span>
+          <span>Localhost</span>
+          <span>&middot;</span>
+          <span id="autoDietMeta">Auto-Diet ON (768M)</span>
+          <span>&middot;</span>
+          <span id="lastSync" class="mono">Syncing...</span>
+        </div>
+      </div>
     </div>
-    <div class="controls">
-      <select id="autoRef" title="Auto refresh">
-        <option value="0">Auto: OFF</option>
+
+    <div class="hdr-acts">
+      <button class="auth-pill warn" id="authPillBtn" onclick="openAuthModal()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+        <span id="authPillTxt">Guest Auth</span>
+      </button>
+      <select id="autoRef" title="Auto refresh" style="padding:6px 9px;font-size:12px">
+        <option value="0">Auto: Off</option>
         <option value="15000">Auto: 15s</option>
         <option value="30000" selected>Auto: 30s</option>
         <option value="60000">Auto: 60s</option>
       </select>
-      <button class="pri" onclick="refreshFleet()">Refresh</button>
-      <button onclick="exportCsv()">Export CSV</button>
-      <button onclick="openSettings()">Settings</button>
+      <button class="btn-ic" onclick="refreshFleet()" title="Refresh data">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+      </button>
+      <button class="btn-ic" onclick="exportCsv()" title="Export CSV">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      </button>
+      <button class="btn-ic" onclick="openSettings()" title="Pengaturan">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      </button>
+      <button class="btn-pri" onclick="openCloneModal('')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        <span>Linked Clone</span>
+      </button>
     </div>
-  </div>
+  </header>
 
-  <div class="authbar">
-    <div class="left">
-      <strong style="font-size:12px;color:var(--mut)">Guest Remote (RAM):</strong>
-      <input id="gUser" placeholder="Username (Admin)" style="width:155px" autocomplete="off">
-      <input id="gPass" type="password" placeholder="Password VM" style="width:145px" autocomplete="new-password">
-      <button class="pri sm" onclick="saveCreds()">Set Session</button>
-      <button class="sm" onclick="clearCreds()">Clear</button>
-      <button class="sm" id="copyPassBtn" onclick="copySetupPassCmd()" title="Salin perintah 1 baris set password 1234 + Auto-Login untuk dijalankan di CMD VM">Copy Setup Pass</button>
-      <span id="authState" class="pill amb">Belum di-set</span>
+  <section class="kpis">
+    <div class="kpi">
+      <div class="kpi-top">
+        <span class="kpi-lbl">Mesin Aktif</span>
+        <span class="kpi-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="8" y1="20" x2="16" y2="20"/><line x1="12" y1="16" x2="12" y2="20"/></svg></span>
+      </div>
+      <div class="kpi-val"><span id="kRun">-</span><span class="sm-u" id="kTot">/ -</span></div>
+      <div class="track"><div class="fill" id="bRun" style="width:0%;background:var(--sky)"></div></div>
+      <div class="kpi-sub mono" id="kRoot">-</div>
     </div>
-    <div class="mut" style="font-size:11px">Hanya untuk tombol CMD / Install / Proxy / Non-GUI. Tidak disimpan ke disk.</div>
-  </div>
 
-  <div class="kpis">
-    <div class="kpi k-cy">
-      <div class="lbl">Mesin VM Aktif</div>
-      <div class="val" id="kRun">-</div>
-      <div class="bar-bg"><div class="bar-fill" id="bRun" style="width:0%;background:var(--cyan)"></div></div>
-      <div class="sub" id="kRoot">-</div>
+    <div class="kpi">
+      <div class="kpi-top">
+        <span class="kpi-lbl">Tunnel Online</span>
+        <span class="kpi-ic" style="color:var(--em)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></span>
+      </div>
+      <div class="kpi-val" style="color:var(--em)"><span id="kOn">-</span><span class="sm-u" id="kOnPct"></span></div>
+      <div class="track"><div class="fill" id="bOn" style="width:0%;background:var(--em)"></div></div>
+      <div class="kpi-sub">PeerJS &amp; tunnel aktif</div>
     </div>
-    <div class="kpi k-em">
-      <div class="lbl">Tunnel Online</div>
-      <div class="val" style="color:var(--em)" id="kOn">-</div>
-      <div class="bar-bg"><div class="bar-fill" id="bOn" style="width:0%;background:var(--em)"></div></div>
-      <div class="sub">PeerJS &amp; Tunnel sehat</div>
+
+    <div class="kpi">
+      <div class="kpi-top">
+        <span class="kpi-lbl">Perlu Perhatian</span>
+        <span class="kpi-ic" style="color:var(--amb)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>
+      </div>
+      <div class="kpi-val" id="kIssue">-</div>
+      <div class="track"><div class="fill" id="bIssue" style="width:0%;background:var(--amb)"></div></div>
+      <div class="kpi-sub" id="kIssueSub">Stale: - &middot; Error: - &middot; Baru: -</div>
     </div>
-    <div class="kpi k-amb">
-      <div class="lbl">Wait / Stale</div>
-      <div class="val" style="color:var(--amb)" id="kWait">-</div>
-      <div class="sub" id="kNoData" style="margin-top:11px">NO-DATA: -</div>
+
+    <div class="kpi">
+      <div class="kpi-top">
+        <span class="kpi-lbl">PC Host &middot; CPU &amp; Disk</span>
+        <span class="kpi-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/></svg></span>
+      </div>
+      <div class="kpi-val"><span id="kCpu">-</span><span class="sm-u" id="kQ">Q=-</span></div>
+      <div class="track"><div class="fill" id="bCpu" style="width:0%;background:var(--ind)"></div></div>
+      <div class="kpi-sub" id="kDiskSub">Disk: -</div>
     </div>
-    <div class="kpi k-rose">
-      <div class="lbl">Proxy / IP Error</div>
-      <div class="val" style="color:var(--rose)" id="kDown">-</div>
-      <div class="sub" style="margin-top:11px">PROXY-DN / CUJO / IP-BLK</div>
+
+    <div class="kpi">
+      <div class="kpi-top">
+        <span class="kpi-lbl">PC Host &middot; Memori</span>
+        <span class="kpi-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 19v-3a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v3"/><rect x="2" y="5" width="20" height="9" rx="2"/><line x1="6" y1="9" x2="6.01" y2="9"/><line x1="10" y1="9" x2="10.01" y2="9"/></svg></span>
+      </div>
+      <div class="kpi-val"><span id="kRamFree">-</span><span class="sm-u" id="kRamTot">GB free</span></div>
+      <div class="track"><div class="fill" id="bHostRam" style="width:0%;background:var(--sky)"></div></div>
+      <div class="kpi-sub" id="kRamSub">Terpakai -%</div>
     </div>
-    <div class="kpi k-blue">
-      <div class="lbl">Kesehatan PC Host</div>
-      <div class="val" id="kHost">-</div>
-      <div class="bar-bg"><div class="bar-fill" id="bHostRam" style="width:0%;background:var(--blue)"></div></div>
-      <div class="sub" id="kHostSub">CPU / RAM / Disk Queue</div>
-    </div>
-  </div>
+  </section>
 
   <div class="banner" id="hddBanner"></div>
 
-  <div class="panel">
-    <div class="filterbar">
-      <div class="ftabs">
-        <button class="ftab active" id="ft-all" onclick="setFilter('all')">Semua (0)</button>
-        <button class="ftab" id="ft-running" onclick="setFilter('running')">Running (0)</button>
-        <button class="ftab" id="ft-online" onclick="setFilter('online')">Online (0)</button>
-        <button class="ftab" id="ft-issue" onclick="setFilter('issue')">Bermasalah (0)</button>
-        <button class="ftab" id="ft-stopped" onclick="setFilter('stopped')">Stopped (0)</button>
+  <section class="panel">
+    <div class="p-head">
+      <div class="seg">
+        <button class="active" id="ft-all" onclick="setFilter('all')">Semua <span class="cnt" id="fc-all">0</span></button>
+        <button id="ft-running" onclick="setFilter('running')">Running <span class="cnt" id="fc-running">0</span></button>
+        <button id="ft-online" onclick="setFilter('online')">Online <span class="cnt" id="fc-online">0</span></button>
+        <button id="ft-issue" onclick="setFilter('issue')">Bermasalah <span class="cnt" id="fc-issue">0</span></button>
+        <button id="ft-stopped" onclick="setFilter('stopped')">Stopped <span class="cnt" id="fc-stopped">0</span></button>
       </div>
-      <input id="vmSearch" placeholder="Cari nama VM / IP / ISP..." style="width:220px;padding:5px 10px" oninput="renderTable()">
+      <div class="p-right">
+        <div class="search-box">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input id="vmSearch" placeholder="Cari VM, IP, atau ISP..." oninput="renderTable()">
+        </div>
+        <button class="btn-sm" onclick="toggleSelectMenu(event)">
+          <span>Pilih Cepat</span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
+      </div>
     </div>
 
-    <div class="toolbar">
-      <span class="mut" style="font-size:11.5px;margin-right:4px" id="selCount">0 dipilih:</span>
-      <button class="pri sm" onclick="openCloneModal('')" title="Buat Linked Clone baru dari VM utama (tanpa buka VMware)">+ Linked Clone</button>
-      <span style="width:1px;height:18px;background:var(--line);margin:0 2px"></span>
-      <button class="em sm" onclick="batchPower('start_nogui')">Start NOGUI</button>
-      <button class="rose sm" onclick="batchPower('stop_hard')">Power Off</button>
-      <button class="sm" onclick="batchPower('stop_soft')">Stop (Soft)</button>
-      <button class="sm" onclick="batchPower('reset_soft')">Reboot (Soft)</button>
-      <button class="sm" onclick="openDietModal()">Diet .vmx</button>
-      <span style="width:1px;height:18px;background:var(--line);margin:0 2px"></span>
-      <button class="pri sm" onclick="batchGuest('status')">Status</button>
-      <button class="pri sm" onclick="batchGuest('nongui')">Full Non-GUI</button>
-      <button class="em sm" onclick="batchGuest('upgrade_nongui')">1-Klik v5.6 + Non-GUI</button>
-      <button class="sm" onclick="batchGuest('upgrade_v56')">Upgrade v5.6</button>
-      <button class="sm" onclick="openCustomCmd(selectedIds())">Custom CMD</button>
-      <span style="flex:1"></span>
-      <button class="sm" onclick="selectHealthy(false)">Pilih Running</button>
-      <button class="sm" onclick="selectHealthy(true)">Pilih Stopped Sehat</button>
+    <div class="bulkbar" id="bulkBar">
+      <div class="bulk-grp">
+        <span class="bulk-cnt" id="selCount">0 dipilih</span>
+        <span class="bulk-sep"></span>
+        <button class="btn-sm btn-em" onclick="batchPower('start_nogui')">Start NOGUI</button>
+        <button class="btn-sm btn-rose" onclick="batchPower('stop_hard')">Power Off</button>
+        <button class="btn-sm" onclick="batchPower('stop_soft')">Stop Soft</button>
+        <button class="btn-sm" onclick="batchPower('reset_soft')">Reboot</button>
+        <button class="btn-sm" onclick="openDietModal()">Diet .vmx</button>
+        <span class="bulk-sep"></span>
+        <button class="btn-sm btn-sky" onclick="batchGuest('upgrade_nongui')">1-Klik v5.6 + Non-GUI</button>
+        <button class="btn-sm" onclick="batchGuest('nongui')">Full Non-GUI</button>
+        <button class="btn-sm" onclick="batchGuest('upgrade_v56')">Upgrade v5.6</button>
+        <button class="btn-sm" onclick="batchGuest('status')">Status</button>
+        <button class="btn-sm" onclick="openCustomCmd(selectedIds())">Custom CMD</button>
+      </div>
+      <button class="btn-ghost" onclick="clearSelection()">Batal</button>
     </div>
 
     <div class="tbl-wrap">
       <table>
         <thead>
           <tr>
-            <th style="width:30px"><input type="checkbox" id="chkAll" onchange="toggleAll(this.checked)"></th>
-            <th>VM Name</th>
-            <th>Power</th>
-            <th>State</th>
-            <th>VMX</th>
+            <th style="width:40px"><input type="checkbox" class="cb" id="chkAll" onchange="toggleAll(this.checked)"></th>
+            <th>Mesin VM</th>
+            <th>Status</th>
             <th>Guest RAM</th>
-            <th>Egress IP</th>
-            <th>ISP</th>
+            <th>Jaringan &amp; ISP</th>
             <th>PeerJS</th>
-            <th>IP Check</th>
-            <th>Ver</th>
-            <th>Age</th>
-            <th>Actions</th>
+            <th class="r">Kontrol</th>
           </tr>
         </thead>
         <tbody id="vmBody">
-          <tr><td colspan="13" class="mut" style="text-align:center;padding:24px">Memuat data mesin VMware...</td></tr>
+          <tr><td colspan="7" class="mut" style="text-align:center;padding:34px">Memuat data mesin VMware...</td></tr>
         </tbody>
       </table>
     </div>
-  </div>
+  </section>
 
-  <div class="drawer">
+  <section class="drawer" id="consoleDrawer">
     <div class="drawer-hdr">
-      <div><strong>Live Control Console</strong> <span id="jobTitle" class="mut" style="margin-left:8px">(siap)</span></div>
+      <div class="drawer-l">
+        <span class="sdot" id="jobDot" style="background:var(--mut)"></span>
+        <strong style="font-weight:600">Live Console</strong>
+        <span id="jobTitle" class="mut">(siap)</span>
+      </div>
       <div style="display:flex;gap:6px;align-items:center">
-        <select id="jobSelect" class="sm" onchange="renderActiveJob()" style="padding:2px 6px;font-size:11.5px"></select>
-        <button class="sm" onclick="refreshJobs()">Refresh Log</button>
+        <select id="jobSelect" onchange="renderActiveJob()" style="padding:4px 8px;font-size:11.5px;max-width:290px"></select>
+        <button class="btn-sm" onclick="refreshJobs()">Refresh</button>
+        <button class="btn-sm" id="colBtn" onclick="toggleConsole()">Sembunyikan</button>
       </div>
     </div>
-    <pre id="jobLog">[i] Pilih VM lalu klik tombol kontrol di atas (0% perlu buka layar GUI VMware).</pre>
-  </div>
+    <pre class="mono" id="jobLog">[i] Siap. Centang VM untuk aksi massal, atau klik tombol kontrol di tiap baris.</pre>
+  </section>
 </div>
 
-<!-- Modals -->
-<div class="modal-bg" id="mProxy"><div class="modal">
-  <h3>Ganti Proxy (<span id="mpTarget"></span>)</h3>
-  <div class="field"><label>Proxy Baru (host:port:user:pass | IP:PORT lokal | socks5:// | http://)</label><input id="mpVal" placeholder="global.rpip.linkup.onl:35001:USER:PASS"></div>
-  <div class="modal-btns"><button onclick="closeModal('mProxy')">Batal</button><button class="em" onclick="submitProxy()">Terapkan Proxy</button></div>
+<!-- Floating Action Menu & Select Menu -->
+<div class="menu-pop" id="rowMenu"></div>
+<div class="menu-pop" id="selMenu">
+  <button class="menu-item" onclick="quickSel('running')">Pilih semua VM Running</button>
+  <button class="menu-item" onclick="quickSel('stopped')">Pilih semua VM Stopped sehat</button>
+  <button class="menu-item" onclick="quickSel('issue')">Pilih semua VM Bermasalah</button>
+  <div class="menu-div"></div>
+  <button class="menu-item rose" onclick="quickSel('none')">Kosongkan pilihan</button>
+</div>
+
+<!-- Guest Auth Modal -->
+<div class="modal-bg" id="mAuth"><div class="modal">
+  <div class="modal-h"><h3>Guest Remote Login (RAM Only)</h3><button class="btn-ghost" onclick="closeModal('mAuth')">&#10005;</button></div>
+  <div class="note-box">Hanya diperlukan untuk tombol <strong>CMD</strong>, <strong>Install</strong>, <strong>Proxy</strong>, <strong>Full Non-GUI</strong>, &amp; <strong>Upgrade</strong>. Disimpan di RAM sementara saja (tidak ditulis ke disk).</div>
+  <div class="field"><label>Username Windows VM</label><input id="gUser" placeholder="Admin" autocomplete="off"></div>
+  <div class="field"><label>Password Windows VM</label><input id="gPass" type="password" placeholder="1234" autocomplete="new-password"></div>
+  <div class="field" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:2px">
+    <span class="mut" style="font-size:11.5px">VM belum punya password?</span>
+    <button class="btn-sm" id="copyPassBtn" onclick="copySetupPassCmd()">Copy Perintah Setup Pass + Auto-Login</button>
+  </div>
+  <div class="modal-btns">
+    <button onclick="clearCreds()">Hapus Sesi</button>
+    <button onclick="closeModal('mAuth')">Tutup</button>
+    <button class="btn-pri" onclick="saveCreds()">Simpan ke RAM</button>
+  </div>
 </div></div>
 
-<div class="modal-bg" id="mLink"><div class="modal">
-  <h3>Auto-Link Akun EarnApp (<span id="mlTarget"></span>)</h3>
-  <div class="field"><label>Full Cookie Header (hanya di memori, langsung dihapus setelah dikirim)</label><textarea id="mlCookie" rows="4" placeholder="brd_sess_id=...; auth=1; ..."></textarea></div>
-  <div class="field"><label>Nama Device di Dashboard (opsional)</label><input id="mlName" placeholder="mis. win-1.9"></div>
-  <div class="modal-btns"><button onclick="closeModal('mLink')">Batal</button><button class="em" onclick="submitLink()">Auto-Link</button></div>
-</div></div>
-
-<div class="modal-bg" id="mCmd"><div class="modal">
-  <h3>Jalankan PowerShell di Dalam VM (<span id="mcTarget"></span>)</h3>
-  <div class="field"><label>Perintah PowerShell (output tampil di Live Control Console bawah)</label><textarea id="mcVal" rows="4" placeholder="Get-Content 'C:\ProgramData\EarnAppTunnel\logs\supervisor.log' -Tail 20"></textarea></div>
-  <div class="modal-btns"><button onclick="closeModal('mCmd')">Batal</button><button class="pri" onclick="submitCmd()">Jalankan</button></div>
-</div></div>
-
+<!-- Linked Clone Modal -->
 <div class="modal-bg" id="mClone"><div class="modal">
-  <h3>Buat Linked Clone Baru (Tanpa Buka VMware)</h3>
-  <div class="field"><label>VM Induk / Utama (harus dalam keadaan OFF / STOPPED)</label><select id="mcSrc"></select></div>
-  <div class="field"><label>Nama VM Baru (bila jumlah &gt; 1, angka belakang otomatis urut)</label><input id="mcName" placeholder="mis. win-2.6" oninput="updateClonePreview()"></div>
+  <div class="modal-h"><h3>Buat Linked Clone Baru</h3><button class="btn-ghost" onclick="closeModal('mClone')">&#10005;</button></div>
+  <div class="field"><label>VM Induk / Utama (harus dalam keadaan Stopped)</label><select id="mcSrc"></select></div>
+  <div class="field"><label>Nama VM Baru (bila jumlah &gt; 1, angka belakang otomatis urut)</label><input id="mcName" placeholder="win-2.6" oninput="updateClonePreview()"></div>
   <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
     <div class="field"><label>Jumlah Clone (1 - 10)</label><input id="mcCount" type="number" min="1" max="10" value="1" oninput="updateClonePreview()"></div>
-    <div class="field"><label>Auto-Diet RAM VM Baru</label>
+    <div class="field"><label>Auto-Diet RAM</label>
       <select id="mcRam">
-        <option value="768" selected>768 MB (Aman GUI / Default)</option>
+        <option value="768" selected>768 MB (Aman GUI)</option>
         <option value="640">640 MB</option>
         <option value="512">512 MB (Non-GUI / v5.6)</option>
         <option value="0">Ikut RAM induk</option>
       </select>
     </div>
   </div>
-  <div class="mut" id="mcPreview" style="font-size:11.5px;margin:-4px 0 8px"></div>
-  <label class="chkline"><input type="checkbox" id="mcStart"> <span>Langsung nyalakan (Start NOGUI) setelah selesai clone</span></label>
-  <div class="modal-btns"><button onclick="closeModal('mClone')">Batal</button><button class="em" onclick="submitClone()">Buat Linked Clone</button></div>
+  <div class="mut mono" id="mcPreview" style="font-size:11.5px;margin:-4px 0 8px"></div>
+  <label class="chkline"><input type="checkbox" class="cb" id="mcStart"> <span>Langsung nyalakan (Start NOGUI) setelah selesai clone</span></label>
+  <div class="modal-btns"><button onclick="closeModal('mClone')">Batal</button><button class="btn-pri" onclick="submitClone()">Buat Linked Clone</button></div>
 </div></div>
 
+<!-- Proxy Modal -->
+<div class="modal-bg" id="mProxy"><div class="modal">
+  <div class="modal-h"><h3>Ganti Proxy &middot; <span id="mpTarget" style="color:var(--sky)"></span></h3><button class="btn-ghost" onclick="closeModal('mProxy')">&#10005;</button></div>
+  <div class="field"><label>Proxy Baru (host:port:user:pass | IP:PORT lokal | socks5:// | http://)</label><input id="mpVal" placeholder="global.rpip.linkup.onl:35001:USER:PASS"></div>
+  <div class="modal-btns"><button onclick="closeModal('mProxy')">Batal</button><button class="btn-pri" onclick="submitProxy()">Terapkan Proxy</button></div>
+</div></div>
+
+<!-- Auto-Link Modal -->
+<div class="modal-bg" id="mLink"><div class="modal">
+  <div class="modal-h"><h3>Auto-Link Akun &middot; <span id="mlTarget" style="color:var(--sky)"></span></h3><button class="btn-ghost" onclick="closeModal('mLink')">&#10005;</button></div>
+  <div class="field"><label>Full Cookie Header (memori saja, langsung dihapus)</label><textarea id="mlCookie" rows="4" placeholder="brd_sess_id=...; auth=1; ..."></textarea></div>
+  <div class="field"><label>Nama Device (opsional)</label><input id="mlName" placeholder="mis. win-1.9"></div>
+  <div class="modal-btns"><button onclick="closeModal('mLink')">Batal</button><button class="btn-pri" onclick="submitLink()">Auto-Link</button></div>
+</div></div>
+
+<!-- Batch PowerShell Modal -->
+<div class="modal-bg" id="mCmd"><div class="modal">
+  <div class="modal-h"><h3>Batch PowerShell &middot; <span id="mcTarget" style="color:var(--sky)"></span></h3><button class="btn-ghost" onclick="closeModal('mCmd')">&#10005;</button></div>
+  <div class="field"><label>Perintah PowerShell (output tampil di Live Console)</label><textarea id="mcVal" class="mono" rows="4" placeholder="Get-Content 'C:\ProgramData\EarnAppTunnel\logs\supervisor.log' -Tail 20"></textarea></div>
+  <div class="modal-btns"><button onclick="closeModal('mCmd')">Batal</button><button class="btn-pri" onclick="submitCmd()">Jalankan</button></div>
+</div></div>
+
+<!-- Diet Modal -->
 <div class="modal-bg" id="mDiet"><div class="modal">
-  <h3>Diet File .vmx (Hanya VM yang Sedang STOPPED)</h3>
+  <div class="modal-h"><h3>Diet File .vmx (VM Stopped)</h3><button class="btn-ghost" onclick="closeModal('mDiet')">&#10005;</button></div>
   <div class="field"><label>Target RAM per VM</label>
     <select id="mdRam">
       <option value="0">Jangan ubah RAM (cuma matikan .vmem / 3D / Audio)</option>
-      <option value="768" selected>768 MB (Rekomendasi 64-bit GUI -- Anti Swap HDD!)</option>
-      <option value="640">640 MB (64-bit ringan / SSD)</option>
-      <option value="512">512 MB (KHUSUS 32-bit x86 atau Full Non-GUI gui-off + v5.6!)</option>
-      <option value="1024">1024 MB</option>
-    </select>
-  </div>
-  <div class="modal-btns"><button onclick="closeModal('mDiet')">Batal</button><button class="em" onclick="submitDiet()">Jalankan Diet</button></div>
-</div></div>
-
-<div class="modal-bg" id="mSettings"><div class="modal">
-  <h3>Pengaturan Fleet & PC Host</h3>
-  <div class="field"><label>Folder VMware (VmRoot)</label><input id="sRoot"></div>
-  <div class="field"><label>Jeda Antar Start NOGUI (detik)</label><input id="sStag" type="number" min="5" max="120"></div>
-  <div class="field"><label>Batas Antrean Disk (auto-wait sebelum start VM berikutnya)</label><input id="sQ" type="number" min="1" max="50"></div>
-  <div class="field">
-    <label class="chkline"><input type="checkbox" id="sAutoDiet"> <span>Auto-Diet otomatis saat deteksi VM baru (STOPPED) & sebelum Start</span></label>
-  </div>
-  <div class="field"><label>Target RAM saat Auto-Diet VM baru</label>
-    <select id="sAutoRam">
-      <option value="0">Jangan ubah RAM (hanya matikan .vmem / 3D / Audio)</option>
-      <option value="768">768 MB (Rekomendasi aman untuk GUI & kloningan baru)</option>
+      <option value="768" selected>768 MB (Rekomendasi GUI -- Anti Swap HDD)</option>
       <option value="640">640 MB</option>
-      <option value="512">512 MB (KHUSUS 32-bit / Full Non-GUI gui-off + v5.6)</option>
+      <option value="512">512 MB (Khusus 32-bit / Full Non-GUI + v5.6)</option>
       <option value="1024">1024 MB</option>
     </select>
   </div>
-  <div class="field"><button class="sm pri" onclick="addDefenderExclusion()">Tambah Folder VM ke Defender Exclusion (butuh Admin)</button></div>
-  <div class="modal-btns"><button onclick="closeModal('mSettings')">Batal</button><button class="em" onclick="saveSettings()">Simpan</button></div>
+  <div class="modal-btns"><button onclick="closeModal('mDiet')">Batal</button><button class="btn-pri" onclick="submitDiet()">Jalankan Diet</button></div>
 </div></div>
 
+<!-- Settings Modal -->
+<div class="modal-bg" id="mSettings"><div class="modal">
+  <div class="modal-h"><h3>Pengaturan Fleet &amp; PC Host</h3><button class="btn-ghost" onclick="closeModal('mSettings')">&#10005;</button></div>
+  <div class="field"><label>Folder VMware (VmRoot)</label><input id="sRoot" class="mono"></div>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+    <div class="field"><label>Jeda Start NOGUI (detik)</label><input id="sStag" type="number" min="5" max="120"></div>
+    <div class="field"><label>Batas Antrean Disk (Queue)</label><input id="sQ" type="number" min="1" max="50"></div>
+  </div>
+  <label class="chkline"><input type="checkbox" class="cb" id="sAutoDiet"> <span>Auto-Diet otomatis saat deteksi VM baru &amp; sebelum Start</span></label>
+  <div class="field" style="margin-top:8px"><label>Target RAM Auto-Diet VM Baru</label>
+    <select id="sAutoRam">
+      <option value="0">Jangan ubah RAM (.vmem / 3D / Audio saja)</option>
+      <option value="768">768 MB (Rekomendasi aman)</option>
+      <option value="640">640 MB</option>
+      <option value="512">512 MB (Khusus Non-GUI / v5.6)</option>
+      <option value="1024">1024 MB</option>
+    </select>
+  </div>
+  <div class="field"><button class="btn-sm" style="width:100%" onclick="addDefenderExclusion()">Tambah Folder VM ke Windows Defender Exclusion (Admin)</button></div>
+  <div class="modal-btns"><button onclick="closeModal('mSettings')">Batal</button><button class="btn-pri" onclick="saveSettings()">Simpan</button></div>
+</div></div>
+
+<!-- Interactive Web CMD Terminal Modal -->
 <div class="modal-bg" id="mTerm"><div class="modal wide">
-  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap">
-    <h3 style="margin:0">Web CMD Terminal: <span id="mtTarget" style="color:var(--cyan)"></span></h3>
+  <div class="modal-h">
+    <h3>Web Terminal &middot; <span id="mtTarget" style="color:var(--sky)"></span></h3>
     <div style="display:flex;gap:6px;align-items:center">
-      <select id="mtShell" class="sm" style="padding:3px 7px;font-size:12px">
+      <select id="mtShell" style="padding:4px 8px;font-size:12px">
         <option value="cmd" selected>CMD (Admin)</option>
         <option value="ps">PowerShell</option>
       </select>
-      <button class="sm" onclick="clearTerm()">Clear</button>
-      <button class="sm" onclick="closeModal('mTerm')">Tutup</button>
+      <button class="btn-sm" onclick="clearTerm()">Clear</button>
+      <button class="btn-ghost" onclick="closeModal('mTerm')">&#10005;</button>
     </div>
   </div>
   <div class="term-chips">
-    <button class="sm" onclick="runTermPreset('earnapp-status')">earnapp-status</button>
-    <button class="sm" onclick="runTermPreset('gui-off')">gui-off</button>
-    <button class="sm" onclick="runTermPreset('ipconfig')">ipconfig</button>
-    <button class="sm" onclick="runTermPreset('whoami')">whoami</button>
-    <button class="sm em" onclick="openInstallFromTerm()">Install Baru v5.6...</button>
+    <button class="btn-sm" onclick="runTermPreset('earnapp-status')">earnapp-status</button>
+    <button class="btn-sm" onclick="runTermPreset('gui-off')">gui-off</button>
+    <button class="btn-sm" onclick="runTermPreset('ipconfig')">ipconfig</button>
+    <button class="btn-sm" onclick="runTermPreset('whoami')">whoami</button>
+    <button class="btn-sm btn-em" onclick="openInstallFromTerm()">Install Baru v5.6...</button>
   </div>
-  <pre class="term-box" id="termOut"></pre>
+  <pre class="term-box mono" id="termOut"></pre>
   <div class="term-bar">
-    <input id="termIn" placeholder="Ketik perintah CMD lalu tekan Enter (mis. earnapp-status, gui-off, dir)..." autocomplete="off">
-    <button class="pri" id="termRunBtn" onclick="sendTermCmd()">Jalankan</button>
+    <input id="termIn" class="mono" placeholder="Ketik perintah CMD lalu tekan Enter..." autocomplete="off">
+    <button class="btn-pri" id="termRunBtn" onclick="sendTermCmd()">Jalankan</button>
   </div>
 </div></div>
 
+<!-- Fresh Install Modal -->
 <div class="modal-bg" id="mInstall"><div class="modal">
-  <h3>Install EarnApp v5.6 di VM Baru (<span id="miTarget"></span>)</h3>
+  <div class="modal-h"><h3>Install v5.6 &middot; <span id="miTarget" style="color:var(--sky)"></span></h3><button class="btn-ghost" onclick="closeModal('mInstall')">&#10005;</button></div>
   <div class="field"><label>Proxy (host:port:user:pass | IP:PORT lokal | socks5:// | http://)</label><input id="miProxy" placeholder="global.rpip.linkup.onl:35001:USER:PASS"></div>
-  <div class="field"><label>Full Cookie Header EarnApp (opsional -- memori saja, langsung dihapus)</label><textarea id="miCookie" rows="3" placeholder="Kosongkan bila ingin auto-link nanti"></textarea></div>
-  <div class="field"><label>Nama Device di Dashboard EarnApp (opsional)</label><input id="miDevName" placeholder="Otomatis pakai nama VM"></div>
-  <label class="chkline"><input type="checkbox" id="miNonGui" checked> <span>Otomatis aktifkan Full Non-GUI (CMD Admin + matikan 12 service berat)</span></label>
-  <label class="chkline"><input type="checkbox" id="miReboot" checked> <span>Reboot (Soft) otomatis setelah install selesai</span></label>
-  <div class="modal-btns"><button onclick="closeModal('mInstall')">Batal</button><button class="em" onclick="submitInstall()">Install Sekarang (0 KB Lokal)</button></div>
+  <div class="field"><label>Full Cookie Header (opsional &middot; memori saja)</label><textarea id="miCookie" rows="3" placeholder="Kosongkan bila ingin auto-link nanti"></textarea></div>
+  <div class="field"><label>Nama Device (opsional)</label><input id="miDevName" placeholder="Otomatis pakai nama VM"></div>
+  <label class="chkline"><input type="checkbox" class="cb" id="miNonGui" checked> <span>Otomatis aktifkan Full Non-GUI (CMD Admin + matikan 12 service berat)</span></label>
+  <label class="chkline"><input type="checkbox" class="cb" id="miReboot" checked> <span>Reboot otomatis setelah install selesai</span></label>
+  <div class="modal-btns"><button onclick="closeModal('mInstall')">Batal</button><button class="btn-pri" onclick="submitInstall()">Install Sekarang (0 KB Lokal)</button></div>
 </div></div>
 
 <script>
@@ -1598,6 +1768,7 @@ let selectedSet = new Set();
 let jobsCache = [];
 let refTimer = null;
 let curFilter = 'all';
+let hadRunningJob = false;
 
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 
@@ -1606,19 +1777,22 @@ async function apiPost(url, data={}){
   return await r.json();
 }
 
-function stateBadge(st){
-  if(st==='ONLINE') return '<span class="badge b-ok"><span class="dot"></span>ONLINE</span>';
-  if(st==='WAIT-JS'||st==='STALE') return `<span class="badge b-warn"><span class="dot"></span>${esc(st)}</span>`;
-  if(['PROXY-DN','OFFLINE','CUJO/SNI','IP-BLK'].includes(st)) return `<span class="badge b-err"><span class="dot"></span>${esc(st)}</span>`;
-  if(st==='STOPPED') return '<span class="badge b-mut"><span class="dot"></span>STOPPED</span>';
-  return `<span class="badge b-cy"><span class="dot"></span>${esc(st)}</span>`;
+function closeMenus(){
+  document.getElementById('rowMenu').classList.remove('open');
+  document.getElementById('selMenu').classList.remove('open');
 }
-
-function powerBadge(pw){
-  if(pw==='RUNNING') return '<span class="badge b-ok"><span class="dot"></span>RUN</span>';
-  if(pw==='SUSPENDED') return '<span class="badge b-warn"><span class="dot"></span>SUSP</span>';
-  return '<span class="badge b-mut"><span class="dot"></span>OFF</span>';
-}
+document.addEventListener('click', e=>{
+  if(!e.target.closest('.menu-pop') && !e.target.closest('[data-menu-btn]')) closeMenus();
+});
+document.addEventListener('keydown', e=>{
+  if(e.key === 'Escape'){
+    closeMenus();
+    document.querySelectorAll('.modal-bg').forEach(m=>{ if(m.style.display==='flex') m.style.display='none'; });
+  }
+});
+document.querySelectorAll('.modal-bg').forEach(bg=>{
+  bg.addEventListener('click', e=>{ if(e.target === bg) bg.style.display='none'; });
+});
 
 function setFilter(f){
   curFilter = f;
@@ -1629,11 +1803,15 @@ function setFilter(f){
   renderTable();
 }
 
+function isIssue(v){
+  return ['WAIT-JS','STALE','PROXY-DN','OFFLINE','CUJO/SNI','IP-BLK','NO-DATA'].includes(v.state);
+}
+
 function matchFilter(v){
   if(curFilter==='running' && v.power!=='RUNNING') return false;
   if(curFilter==='online' && v.state!=='ONLINE') return false;
   if(curFilter==='stopped' && v.power==='RUNNING') return false;
-  if(curFilter==='issue' && !['WAIT-JS','STALE','PROXY-DN','OFFLINE','CUJO/SNI','IP-BLK','NO-DATA'].includes(v.state)) return false;
+  if(curFilter==='issue' && !isIssue(v)) return false;
   const q = (document.getElementById('vmSearch')?.value || '').trim().toLowerCase();
   if(q){
     const hay = `${v.name} ${v.egress_ip} ${v.isp} ${v.state} ${v.version}`.toLowerCase();
@@ -1642,13 +1820,22 @@ function matchFilter(v){
   return true;
 }
 
-function updateSelCount(){
-  document.getElementById('selCount').textContent = `${selectedSet.size} dipilih:`;
+function updateBulkBar(){
+  const n = selectedSet.size;
+  document.getElementById('selCount').textContent = `${n} VM dipilih`;
+  document.getElementById('bulkBar').classList.toggle('show', n > 0);
+}
+
+function clearSelection(){
+  selectedSet.clear();
+  const ca = document.getElementById('chkAll');
+  if(ca) ca.checked = false;
+  renderTable();
 }
 
 function toggleOne(id, on){
   if(on) selectedSet.add(id); else selectedSet.delete(id);
-  updateSelCount();
+  renderTable();
 }
 
 function toggleAll(on){
@@ -1660,18 +1847,29 @@ function toggleAll(on){
   renderTable();
 }
 
-function selectHealthy(stoppedOnly){
+function toggleSelectMenu(ev){
+  ev.stopPropagation();
+  const m = document.getElementById('selMenu');
+  const was = m.classList.contains('open');
+  closeMenus();
+  if(was) return;
+  const r = ev.currentTarget.getBoundingClientRect();
+  m.style.top = (r.bottom + 6) + 'px';
+  m.style.left = Math.max(12, r.right - 210) + 'px';
+  m.classList.add('open');
+}
+
+function quickSel(mode){
+  closeMenus();
   if(!fleet) return;
   selectedSet.clear();
-  fleet.vms.forEach(v=>{
-    if(stoppedOnly){ if(v.power!=='RUNNING' && !v.exclude_default) selectedSet.add(v.vm_id); }
-    else { if(v.power==='RUNNING') selectedSet.add(v.vm_id); }
-  });
+  if(mode==='running') fleet.vms.forEach(v=>{ if(v.power==='RUNNING') selectedSet.add(v.vm_id); });
+  else if(mode==='stopped') fleet.vms.forEach(v=>{ if(v.power!=='RUNNING' && !v.exclude_default) selectedSet.add(v.vm_id); });
+  else if(mode==='issue') fleet.vms.forEach(v=>{ if(isIssue(v)) selectedSet.add(v.vm_id); });
   renderTable();
 }
 
 function selectedIds(){return Array.from(selectedSet);}
-
 function vmByIdx(i){return (fleet && fleet.vms && fleet.vms[i]) || null;}
 function toggleIdx(i, on){const v=vmByIdx(i); if(v) toggleOne(v.vm_id, on);}
 function singlePowerIdx(i, act){const v=vmByIdx(i); if(v) singlePower(v.vm_id, act);}
@@ -1680,86 +1878,264 @@ function openProxyIdx(i){const v=vmByIdx(i); if(v) openProxy(v.vm_id, v.name);}
 function openTermIdx(i){const v=vmByIdx(i); if(v) openTerm(v.vm_id, v.name);}
 function openInstallIdx(i){const v=vmByIdx(i); if(v) openInstall(v.vm_id, v.name);}
 function openCloneIdx(i){const v=vmByIdx(i); if(v) openCloneModal(v.vm_id);}
-function moreActIdx(sel, i){const v=vmByIdx(i); if(v) moreAct(sel, v.vm_id, v.name);}
+
+function openRowMenu(ev, i){
+  ev.stopPropagation();
+  const v = vmByIdx(i);
+  if(!v) return;
+  const m = document.getElementById('rowMenu');
+  const key = 'vm-' + i;
+  const was = m.classList.contains('open') && m.dataset.key === key;
+  closeMenus();
+  if(was) return;
+  m.dataset.key = key;
+  m.innerHTML = `
+    <button class="menu-item" onclick="rowAct(${i},'status')">Status Detail</button>
+    <button class="menu-item em" onclick="rowAct(${i},'upgrade_nongui')">1-Klik v5.6 + Non-GUI</button>
+    <button class="menu-item" onclick="rowAct(${i},'fresh_install')">Install Baru / Ulang (v5.6)</button>
+    <button class="menu-item" onclick="rowAct(${i},'nongui')">Full Non-GUI (gui-off)</button>
+    <button class="menu-item" onclick="rowAct(${i},'upgrade_v56')">Upgrade v5.6 Saja</button>
+    <button class="menu-item" onclick="rowAct(${i},'link_cookie')">Auto-Link Cookie</button>
+    <button class="menu-item" onclick="rowAct(${i},'new_node')">Reset UUID Baru</button>
+    <button class="menu-item" onclick="rowAct(${i},'custom_cmd')">Batch PowerShell</button>
+    <div class="menu-div"></div>
+    <button class="menu-item" onclick="rowAct(${i},'reset_soft')">Reboot (Soft)</button>
+    <button class="menu-item" onclick="rowAct(${i},'stop_soft')">Stop (Soft)</button>
+    <button class="menu-item" onclick="rowAct(${i},'gui_on')">Restore GUI (gui-on)</button>
+    <button class="menu-item" onclick="rowAct(${i},'start_gui')">Buka Tab VMware GUI</button>
+  `;
+  m.classList.add('open');
+  const r = ev.currentTarget.getBoundingClientRect();
+  const mw = 215, mh = m.offsetHeight || 340;
+  const left = Math.max(12, Math.min(window.innerWidth - mw - 12, r.right - mw));
+  const top = (r.bottom + 6 + mh > window.innerHeight) ? Math.max(12, r.top - mh - 6) : (r.bottom + 6);
+  m.style.left = left + 'px';
+  m.style.top = top + 'px';
+}
+
+function rowAct(i, act){
+  closeMenus();
+  const v = vmByIdx(i);
+  if(!v) return;
+  if(act==='start_gui' || act==='reset_soft' || act==='stop_soft') return singlePower(v.vm_id, act);
+  if(act==='fresh_install') return openInstall(v.vm_id, v.name);
+  if(act==='custom_cmd') return openCustomCmd([v.vm_id], v.name);
+  if(act==='link_cookie'){
+    if(!needAuth()) return;
+    modalIds=[v.vm_id]; document.getElementById('mlTarget').textContent=v.name;
+    document.getElementById('mlCookie').value=''; document.getElementById('mlName').value=v.name;
+    document.getElementById('mLink').style.display='flex'; return;
+  }
+  singleGuest(v.vm_id, act);
+}
+
+function renderStatusCell(v){
+  if(v.power !== 'RUNNING'){
+    const lbl = v.power === 'SUSPENDED' ? 'Suspended' : 'Stopped';
+    const cls = v.power === 'SUSPENDED' ? 'st-warn' : 'st-off';
+    return `<span class="st ${cls}"><span class="sdot"></span>${lbl}</span><div class="cell-sub">Mesin mati</div>`;
+  }
+  let cls = 'st-cy', lbl = v.state;
+  if(v.state==='ONLINE'){ cls='st-ok'; lbl='Online'; }
+  else if(v.state==='STALE'){ cls='st-warn'; lbl='Stale'; }
+  else if(v.state==='WAIT-JS'){ cls='st-warn'; lbl='Menyambung'; }
+  else if(v.state==='PROXY-DN'){ cls='st-err'; lbl='Proxy Down'; }
+  else if(v.state==='OFFLINE'){ cls='st-err'; lbl='Offline'; }
+  else if(v.state==='CUJO/SNI'){ cls='st-err'; lbl='Blokir SNI'; }
+  else if(v.state==='IP-BLK'){ cls='st-err'; lbl='IP Diblokir'; }
+  else if(v.state==='NO-DATA'){ cls='st-cy'; lbl='Belum Setup'; }
+  const sub = v.proxy_down ? esc(v.proxy_down.slice(0,26)) : (v.age_str && v.age_str !== '-' ? `Sync ${esc(v.age_str)} lalu` : 'Menunggu data');
+  const tip = v.proxy_down ? ` title="${esc(v.proxy_down)}"` : '';
+  return `<div${tip}><span class="st ${cls}"><span class="sdot"></span>${esc(lbl)}</span><div class="cell-sub mono">${sub}</div></div>`;
+}
 
 function renderGuestRamCell(v){
-  if(v.guest_ram==='-' || v.guest_ram_free_mb===null) return '<span class="mut">-</span>';
+  if(v.power !== 'RUNNING' || v.guest_ram==='-' || v.guest_ram_free_mb===null) return '<span class="mut">-</span>';
   const tot = v.guest_ram_total_mb || v.ram_mb || 768;
   const free = v.guest_ram_free_mb;
   const usedPct = Math.max(0, Math.min(100, Math.round(((tot - free) / tot) * 100)));
   let clr = 'var(--em)';
-  let note = '';
-  if(free < 60){ clr = 'var(--rose)'; note = ' !'; }
-  else if(free < 120){ clr = 'var(--amb)'; }
-  const tip = `Free ${free} MB / ${tot} MB (${usedPct}% terpakai)`;
-  return `<div class="gram-cell" title="${esc(tip)}"><div class="gbar"><div class="gbar-in" style="width:${usedPct}%;background:${clr}"></div></div><span style="color:${clr};font-weight:${free<60?700:600}">${esc(v.guest_ram)}${note}</span></div>`;
+  if(free < 60) clr = 'var(--rose)';
+  else if(free < 120) clr = 'var(--amb)';
+  return `<div class="ram-box" title="Free ${free} MB dari ${tot} MB (${usedPct}% terpakai)">
+    <div class="ram-top"><span class="mono" style="color:${clr};font-weight:600">${free}M free</span><span class="mut mono">${usedPct}%</span></div>
+    <div class="ram-track"><div class="ram-fill" style="width:${usedPct}%;background:${clr}"></div></div>
+  </div>`;
+}
+
+function renderNetCell(v){
+  if(v.power !== 'RUNNING' || v.egress_ip === '-'){
+    return '<span class="mut">-</span>';
+  }
+  const isp = v.isp === '-' ? '' : (v.isp.length > 22 ? v.isp.slice(0, 20) + '..' : v.isp);
+  const ipTag = v.ip_status === 'CLEAN' ? '<span class="tag-xs em">CLEAN</span>'
+    : (v.ip_status === 'BLOCKED' ? '<span class="tag-xs rose">BLK</span>' : '');
+  const sniTag = v.smartsni ? '<span class="tag-xs" title="SmartSNI bypass aktif">SNI</span>' : '';
+  return `<div class="cell-main mono" style="font-size:12.5px;font-weight:500">${esc(v.egress_ip)} ${ipTag}${sniTag}</div>
+          <div class="cell-sub" title="${esc(v.isp)}">${esc(isp || '-')}</div>`;
 }
 
 function renderTable(){
   const tb = document.getElementById('vmBody');
   if(!fleet || !fleet.vms.length){
-    tb.innerHTML = '<tr><td colspan="13" class="mut" style="text-align:center;padding:24px">Tidak ada file .vmx ditemukan di folder VM. Cek tombol Settings.</td></tr>';
+    tb.innerHTML = '<tr><td colspan="7" class="mut" style="text-align:center;padding:34px">Tidak ada file .vmx ditemukan di folder VM. Cek tombol Pengaturan.</td></tr>';
+    updateBulkBar();
     return;
   }
   const items = fleet.vms.map((v, i) => ({v, i})).filter(x => matchFilter(x.v));
   if(!items.length){
-    tb.innerHTML = '<tr><td colspan="13" class="mut" style="text-align:center;padding:20px">Tidak ada VM yang cocok dengan filter / pencarian.</td></tr>';
-    updateSelCount();
+    tb.innerHTML = '<tr><td colspan="7" class="mut" style="text-align:center;padding:30px">Tidak ada mesin VM yang cocok dengan filter / pencarian.</td></tr>';
+    updateBulkBar();
     return;
   }
   tb.innerHTML = items.map(({v, i})=>{
-    const chk = selectedSet.has(v.vm_id) ? 'checked' : '';
-    const diet = v.diet_ok ? `<span style="color:var(--em)">${v.ram_mb}M OK</span>` : `<span style="color:var(--rose);font-weight:700">${v.ram_mb}M NO</span>`;
-    const ispShort = v.isp==='-' ? '-' : esc(v.isp.length>14 ? v.isp.slice(0,12)+'..' : v.isp);
-    const ipClr = v.ip_status==='CLEAN' ? 'var(--em)' : (v.ip_status==='BLOCKED' ? 'var(--rose)' : 'var(--mut)');
-    const pwrBtn = v.power==='RUNNING'
-      ? `<button class="rose sm" onclick="singlePowerIdx(${i},'stop_hard')" title="Power Off langsung (instan)">Off</button>`
-      : `<button class="em sm" onclick="singlePowerIdx(${i},'start_nogui')">Start</button>`;
-    const freshBtn = (v.power==='RUNNING' && v.state==='NO-DATA')
-      ? `<button class="em sm" onclick="openInstallIdx(${i})" title="Install EarnApp v5.6 + Full Non-GUI">Install</button>`
-      : '';
-    const guestBtns = v.power==='RUNNING'
-      ? `<button class="sm" style="background:#0f2942;border-color:#1e4976;color:var(--cyan)" onclick="openTermIdx(${i})" title="Buka Web CMD Terminal untuk VM ini">CMD</button>
-         ${freshBtn}
-         <button class="pri sm" onclick="openProxyIdx(${i})">Proxy</button>
-         <button class="sm" onclick="singleGuestIdx(${i},'status')">Stat</button>
-         <select class="sm" style="padding:2px 4px;font-size:11px;width:62px" onchange="moreActIdx(this,${i})">
-           <option value="">Lain...</option>
-           <option value="fresh_install">Install Baru (v5.6)</option>
-           <option value="nongui">Full Non-GUI (gui-off)</option>
-           <option value="upgrade_nongui">1-Klik v5.6 + Non-GUI</option>
-           <option value="upgrade_v56">Upgrade v5.6</option>
-           <option value="link_cookie">Auto-Link Cookie</option>
-           <option value="new_node">Reset UUID Baru</option>
-           <option value="custom_cmd">Batch PowerShell</option>
-           <option value="reset_soft">Reboot (Soft)</option>
-           <option value="stop_soft">Stop (Soft)</option>
-           <option value="gui_on">Restore GUI (gui-on)</option>
-           <option value="start_gui">Buka Tab GUI</option>
-         </select>`
-      : `<button class="pri sm" onclick="openCloneIdx(${i})" title="Buat Linked Clone dari VM ini">Clone</button>
-         <button class="sm" onclick="singlePowerIdx(${i},'start_gui')">GUI</button>`;
-    const qNote = v.exclude_default ? ' <span class="badge b-warn">skip</span>' : '';
-    const pdownTip = v.proxy_down ? ` title="${esc(v.proxy_down)}"` : '';
-    return `<tr>
-      <td><input type="checkbox" ${chk} onchange="toggleIdx(${i},this.checked)"></td>
-      <td><strong>${esc(v.name)}</strong>${qNote}</td>
-      <td>${powerBadge(v.power)}</td>
-      <td${pdownTip}>${stateBadge(v.state)}</td>
-      <td class="mono">${diet}</td>
-      <td class="mono">${renderGuestRamCell(v)}</td>
-      <td class="mono" style="color:var(--cyan)">${esc(v.egress_ip)}${v.smartsni?' <span style="color:var(--em)" title="SmartSNI bypass aktif">*</span>':''}</td>
-      <td class="mut" title="${esc(v.isp)}">${ispShort}</td>
-      <td class="mono">${esc(v.jscid)}</td>
-      <td style="color:${ipClr};font-weight:600">${esc(v.ip_status)}</td>
-      <td class="mono mut">${esc(v.version)}</td>
-      <td class="mono mut">${esc(v.age_str)}</td>
-      <td><div class="acts">${pwrBtn}${guestBtns}</div></td>
+    const isSel = selectedSet.has(v.vm_id);
+    const dietBadge = v.diet_ok ? `<span style="color:var(--em)">DIET</span>` : `<span style="color:var(--rose);font-weight:600">NO-DIET</span>`;
+    const verTxt = v.version && v.version !== '-' ? ` &middot; v${esc(v.version)}` : '';
+    const extraTag = v.exclude_default ? '<span class="tag-xs amb">skip</span>' : (/^win-1$/i.test(v.name) ? '<span class="tag-xs">master</span>' : '');
+    const peerTxt = v.power !== 'RUNNING' ? '<span class="mut">-</span>'
+      : (v.jscid === 'DOWN' ? '<span class="tag-xs rose mono">DOWN</span>'
+        : (v.jscid === 'WAIT' ? '<span class="tag-xs amb mono">WAIT</span>'
+          : `<span class="mono txt2">${esc(v.jscid)}</span>`));
+
+    let acts = '';
+    if(v.power === 'RUNNING'){
+      const instBtn = v.state === 'NO-DATA'
+        ? `<button class="btn-sm btn-em" onclick="openInstallIdx(${i})">Install</button>`
+        : '';
+      acts = `${instBtn}
+        <button class="btn-ghost sky" onclick="openTermIdx(${i})" title="Buka Web CMD Terminal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>CMD</button>
+        <button class="btn-ghost" onclick="openProxyIdx(${i})" title="Ganti Proxy"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>Proxy</button>
+        <button class="btn-ghost danger" onclick="singlePowerIdx(${i},'stop_hard')" title="Power Off instan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>Off</button>
+        <button class="btn-ghost" data-menu-btn="1" onclick="openRowMenu(event,${i})" title="Menu lainnya"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/><circle cx="5" cy="12" r="1.5"/></svg></button>`;
+    } else {
+      acts = `
+        <button class="btn-ghost ok" onclick="singlePowerIdx(${i},'start_nogui')" title="Start NOGUI"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>Start</button>
+        <button class="btn-ghost sky" onclick="openCloneIdx(${i})" title="Buat Linked Clone dari VM ini"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>Clone</button>
+        <button class="btn-ghost" onclick="singlePowerIdx(${i},'start_gui')" title="Buka layar VMware GUI"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>GUI</button>`;
+    }
+
+    return `<tr class="${isSel?'sel':''}">
+      <td><input type="checkbox" class="cb" ${isSel?'checked':''} onchange="toggleIdx(${i},this.checked)"></td>
+      <td>
+        <div class="cell-main">${esc(v.name)} ${extraTag}</div>
+        <div class="cell-sub mono">${v.ram_mb}M &middot; ${dietBadge}${verTxt}</div>
+      </td>
+      <td>${renderStatusCell(v)}</td>
+      <td>${renderGuestRamCell(v)}</td>
+      <td>${renderNetCell(v)}</td>
+      <td>${peerTxt}</td>
+      <td class="r"><div class="acts">${acts}</div></td>
     </tr>`;
   }).join('');
-  updateSelCount();
+  updateBulkBar();
 }
 
+async function refreshFleet(){
+  document.getElementById('lastSync').textContent = 'Syncing...';
+  try{
+    const r = await fetch('/api/fleet');
+    fleet = await r.json();
+    const s = fleet.summary, h = fleet.host, c = fleet.config;
+    document.getElementById('lastSync').textContent = 'Sync ' + fleet.ts_str.split(' ')[1];
+    document.getElementById('autoDietMeta').textContent = c.auto_diet
+      ? (c.auto_diet_ram_mb >= 512 ? `Auto-Diet ON (${c.auto_diet_ram_mb}M)` : 'Auto-Diet ON')
+      : 'Auto-Diet OFF';
+
+    document.getElementById('kRun').textContent = s.running;
+    document.getElementById('kTot').textContent = `/ ${s.total}`;
+    document.getElementById('bRun').style.width = s.total ? Math.round((s.running/s.total)*100)+'%' : '0%';
+    document.getElementById('kRoot').textContent = c.vm_root;
+
+    document.getElementById('kOn').textContent = s.online;
+    const onPct = s.running ? Math.round((s.online/s.running)*100) : 0;
+    document.getElementById('kOnPct').textContent = s.running ? `${onPct}%` : '';
+    document.getElementById('bOn').style.width = onPct + '%';
+
+    const issueCnt = fleet.vms.filter(isIssue).length;
+    const kIs = document.getElementById('kIssue');
+    kIs.textContent = issueCnt;
+    kIs.style.color = issueCnt === 0 ? 'var(--em)' : (s.down_blk > 0 ? 'var(--rose)' : 'var(--amb)');
+    const bIs = document.getElementById('bIssue');
+    bIs.style.width = s.running ? Math.min(100, Math.round((issueCnt/s.running)*100))+'%' : '0%';
+    bIs.style.background = s.down_blk > 0 ? 'var(--rose)' : (issueCnt > 0 ? 'var(--amb)' : 'var(--em)');
+    document.getElementById('kIssueSub').textContent = `Stale: ${s.wait}  |  Error: ${s.down_blk}  |  Baru: ${s.no_data}`;
+
+    document.getElementById('kCpu').textContent = `${h.cpu_pct}%`;
+    const qEl = document.getElementById('kQ');
+    qEl.textContent = h.hdd_queue >= 0 ? `Q=${h.hdd_queue}` : 'Q=?';
+    qEl.style.color = h.hdd_queue > 15 ? 'var(--rose)' : (h.hdd_queue > 5 ? 'var(--amb)' : 'var(--em)');
+    document.getElementById('bCpu').style.width = Math.min(100, Math.round(h.cpu_pct || 0)) + '%';
+    const diskState = h.hdd_queue <= 4 ? 'Lancar' : (h.hdd_queue <= 15 ? 'Sedang' : 'Padat');
+    document.getElementById('kDiskSub').textContent = `Disk ${h.hdd_drive} ${h.hdd_disk_pct>=0?h.hdd_disk_pct+'%':''} (${diskState})`;
+
+    const freeGb = (h.ram_free_mb / 1024).toFixed(1);
+    const totGb = (h.ram_total_mb / 1024).toFixed(1);
+    const ramPct = Math.max(0, Math.min(100, h.ram_used_pct || 0));
+    document.getElementById('kRamFree').textContent = freeGb;
+    document.getElementById('kRamTot').textContent = `/ ${totGb} GB free`;
+    const bRam = document.getElementById('bHostRam');
+    bRam.style.width = ramPct + '%';
+    bRam.style.background = ramPct > 92 ? 'var(--amb)' : 'var(--sky)';
+    document.getElementById('kRamSub').textContent = `Terpakai ${ramPct}% dari ${totGb} GB`;
+
+    const stopCnt = fleet.vms.filter(v => v.power !== 'RUNNING').length;
+    document.getElementById('fc-all').textContent = s.total;
+    document.getElementById('fc-running').textContent = s.running;
+    document.getElementById('fc-online').textContent = s.online;
+    document.getElementById('fc-issue').textContent = issueCnt;
+    document.getElementById('fc-stopped').textContent = stopCnt;
+
+    const b = document.getElementById('hddBanner');
+    const lowRamVms = fleet.vms.filter(v => v.power==='RUNNING' && v.guest_ram_free_mb !== null && v.guest_ram_free_mb < 60);
+    const msgs = [];
+    if(lowRamVms.length > 0){
+      msgs.push(`Perhatian: ${lowRamVms.length} VM sisa RAM guest < 60 MB (${lowRamVms.slice(0,4).map(x=>x.name).join(', ')}). Pertimbangkan upgrade v5.6 + Full Non-GUI atau naikkan RAM ke 768 MB.`);
+    }
+    if(h.hdd_queue > 15){
+      msgs.push(`Antrean disk ${h.hdd_drive} sedang tinggi (Queue=${h.hdd_queue}, ${h.hdd_disk_pct}%).`);
+    }
+    if(msgs.length){ b.style.display='block'; b.textContent=msgs.join('  |  '); } else { b.style.display='none'; }
+
+    const ap = document.getElementById('authPillBtn');
+    const at = document.getElementById('authPillTxt');
+    if(c.auth_set){
+      ap.className = 'auth-pill ok';
+      at.textContent = `Guest: ${c.auth_user}`;
+    } else {
+      ap.className = 'auth-pill warn';
+      at.textContent = 'Guest Auth';
+    }
+    renderTable();
+  } catch(e){
+    document.getElementById('lastSync').textContent = 'Offline';
+  }
+}
+
+function openAuthModal(){
+  if(fleet && fleet.config.auth_user) document.getElementById('gUser').value = fleet.config.auth_user;
+  document.getElementById('mAuth').style.display = 'flex';
+  setTimeout(()=>document.getElementById(document.getElementById('gUser').value ? 'gPass' : 'gUser').focus(), 50);
+}
+async function saveCreds(){
+  const u = document.getElementById('gUser').value.trim();
+  const p = document.getElementById('gPass').value;
+  const r = await apiPost('/api/auth',{user:u,pass:p});
+  if(r.ok){ document.getElementById('gPass').value=''; closeModal('mAuth'); refreshFleet(); } else alert(r.error||'Gagal');
+}
+async function clearCreds(){
+  await apiPost('/api/auth/clear');
+  document.getElementById('gPass').value='';
+  closeModal('mAuth');
+  refreshFleet();
+}
+function needAuth(){
+  if(!fleet || !fleet.config.auth_set){
+    openAuthModal();
+    return false;
+  }
+  return true;
+}
 function copySetupPassCmd(){
   const cmd = 'net user "%USERNAME%" 1234 && reg add "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon" /v AutoAdminLogon /t REG_SZ /d 1 /f && reg add "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon" /v DefaultUserName /t REG_SZ /d "%USERNAME%" /f && reg add "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon" /v DefaultPassword /t REG_SZ /d 1234 /f && echo === USERNAME: %USERNAME% ===';
   const btn = document.getElementById('copyPassBtn');
@@ -1773,96 +2149,6 @@ function copySetupPassCmd(){
   }
 }
 
-async function refreshFleet(){
-  document.getElementById('lastSync').textContent = 'Syncing...';
-  try{
-    const r = await fetch('/api/fleet');
-    fleet = await r.json();
-    const s = fleet.summary, h = fleet.host, c = fleet.config;
-    document.getElementById('lastSync').textContent = 'Sync ' + fleet.ts_str.split(' ')[1];
-    document.getElementById('kRun').textContent = `${s.running} / ${s.total}`;
-    document.getElementById('bRun').style.width = s.total ? Math.round((s.running/s.total)*100)+'%' : '0%';
-    document.getElementById('kRoot').textContent = c.vm_root;
-    document.getElementById('kOn').textContent = s.online;
-    document.getElementById('bOn').style.width = s.running ? Math.round((s.online/s.running)*100)+'%' : '0%';
-    document.getElementById('kWait').textContent = s.wait;
-    document.getElementById('kNoData').textContent = `NO-DATA: ${s.no_data}`;
-    document.getElementById('kDown').textContent = s.down_blk;
-
-    const qClr = h.hdd_queue > 15 ? 'var(--rose)' : (h.hdd_queue > 5 ? 'var(--amb)' : 'var(--em)');
-    const qStr = h.hdd_queue >= 0 ? `<span style="color:${qClr}">Q=${h.hdd_queue}</span>` : 'Q=?';
-    document.getElementById('kHost').innerHTML = `${h.cpu_pct}% <span class="mut" style="font-size:15px">|</span> ${qStr}`;
-    const ramPct = Math.max(0, Math.min(100, h.ram_used_pct || 0));
-    const bRam = document.getElementById('bHostRam');
-    bRam.style.width = ramPct + '%';
-    bRam.style.background = ramPct > 92 ? 'var(--amb)' : 'var(--blue)';
-    document.getElementById('kHostSub').textContent = `RAM Free ${(h.ram_free_mb/1024).toFixed(1)}/${(h.ram_total_mb/1024).toFixed(1)} GB (${h.hdd_drive} ${h.hdd_disk_pct>=0?h.hdd_disk_pct+'%':''})`;
-
-    const issueCnt = fleet.vms.filter(v => ['WAIT-JS','STALE','PROXY-DN','OFFLINE','CUJO/SNI','IP-BLK','NO-DATA'].includes(v.state)).length;
-    const stopCnt = fleet.vms.filter(v => v.power !== 'RUNNING').length;
-    document.getElementById('ft-all').textContent = `Semua (${s.total})`;
-    document.getElementById('ft-running').textContent = `Running (${s.running})`;
-    document.getElementById('ft-online').textContent = `Online (${s.online})`;
-    document.getElementById('ft-issue').textContent = `Bermasalah (${issueCnt})`;
-    document.getElementById('ft-stopped').textContent = `Stopped (${stopCnt})`;
-
-    const b = document.getElementById('hddBanner');
-    const lowRamVms = fleet.vms.filter(v => v.power==='RUNNING' && v.guest_ram_free_mb !== null && v.guest_ram_free_mb < 60);
-    const msgs = [];
-    if(lowRamVms.length > 0){
-      msgs.push(`[!] ${lowRamVms.length} VM kehabisan RAM di dalam guest (<60 MB free: ${lowRamVms.slice(0,4).map(x=>x.name).join(', ')}). Ini memicu swap pagefile ke HDD! Matikan lalu Diet .vmx ke 768 MB (untuk GUI) atau aktifkan Full Non-GUI (gui-off) + v5.6.`);
-    }
-    if(h.hdd_queue > 15){
-      msgs.push(`[!] Disk ${h.hdd_drive} sedang antre tinggi (Queue=${h.hdd_queue}, ${h.hdd_disk_pct}%). Bila ada VM tampil NO-DATA/STALE, kurangi jumlah VM aktif atau naikkan RAM VM ke 768 MB agar tidak swap ke HDD.`);
-    }
-    if(msgs.length > 0){
-      b.style.display = 'block';
-      b.textContent = msgs.join(' | ');
-    } else { b.style.display = 'none'; }
-
-    const adp = document.getElementById('autoDietPill');
-    if(c.auto_diet){
-      adp.className = 'pill em';
-      adp.textContent = c.auto_diet_ram_mb >= 512 ? `AUTO-DIET ON (${c.auto_diet_ram_mb}M)` : 'AUTO-DIET ON';
-    } else {
-      adp.className = 'pill amb';
-      adp.textContent = 'AUTO-DIET OFF';
-    }
-
-    const as = document.getElementById('authState');
-    if(c.auth_set){
-      as.className = 'pill em';
-      as.textContent = `Aktif (${c.auth_user})`;
-    } else {
-      as.className = 'pill amb';
-      as.textContent = 'Belum di-set';
-    }
-    renderTable();
-  } catch(e){
-    document.getElementById('lastSync').textContent = 'Error';
-  }
-}
-
-async function saveCreds(){
-  const u = document.getElementById('gUser').value.trim();
-  const p = document.getElementById('gPass').value;
-  const r = await apiPost('/api/auth',{user:u,pass:p});
-  if(r.ok){ document.getElementById('gPass').value=''; refreshFleet(); } else alert(r.error||'Gagal');
-}
-async function clearCreds(){
-  await apiPost('/api/auth/clear');
-  document.getElementById('gPass').value='';
-  refreshFleet();
-}
-
-function needAuth(){
-  if(!fleet || !fleet.config.auth_set){
-    alert('Isi Guest User & Guest Pass Windows VM di panel atas dulu (disimpan di RAM saja).');
-    return false;
-  }
-  return true;
-}
-
 async function singlePower(id, act){
   const r = await apiPost('/api/power',{action:act,vm_ids:[id]});
   handleJobResp(r);
@@ -1873,14 +2159,6 @@ async function batchPower(act){
   const r = await apiPost('/api/power',{action:act,vm_ids:ids});
   handleJobResp(r);
 }
-async function confirmBatch(act, msg){
-  const ids = selectedIds();
-  if(!ids.length) return alert('Centang minimal 1 VM dulu.');
-  if(!confirm(msg)) return;
-  const r = await apiPost('/api/power',{action:act,vm_ids:ids});
-  handleJobResp(r);
-}
-
 async function singleGuest(id, act){
   if(!needAuth()) return;
   const r = await apiPost('/api/guest',{action:act,vm_ids:[id]});
@@ -1890,24 +2168,9 @@ async function batchGuest(act){
   if(!needAuth()) return;
   const ids = selectedIds();
   if(!ids.length) return alert('Centang minimal 1 VM dulu.');
-  if((act==='upgrade_v56' || act==='upgrade_nongui') && !confirm(`Upgrade ${ids.length} VM ke v5.6` + (act==='upgrade_nongui'?' + Full Non-GUI (CMD Admin only)':'') + ` langsung dari win-install.ps1 lokal (0 KB download)?`)) return;
+  if((act==='upgrade_v56' || act==='upgrade_nongui') && !confirm(`Jalankan pada ${ids.length} VM dari win-install.ps1 lokal (0 KB download)?`)) return;
   const r = await apiPost('/api/guest',{action:act,vm_ids:ids});
   handleJobResp(r);
-}
-
-function moreAct(sel, id, name){
-  const act = sel.value; sel.value='';
-  if(!act) return;
-  if(act==='start_gui' || act==='reset_soft' || act==='stop_soft') return singlePower(id, act);
-  if(act==='fresh_install') return openInstall(id, name);
-  if(act==='custom_cmd') return openCustomCmd([id], name);
-  if(act==='link_cookie'){
-    if(!needAuth()) return;
-    modalIds=[id]; document.getElementById('mlTarget').textContent=name;
-    document.getElementById('mlCookie').value=''; document.getElementById('mlName').value='';
-    document.getElementById('mLink').style.display='flex'; return;
-  }
-  singleGuest(id, act);
 }
 
 function openProxy(id, name){
@@ -1915,6 +2178,7 @@ function openProxy(id, name){
   modalIds=[id]; document.getElementById('mpTarget').textContent=name;
   document.getElementById('mpVal').value='';
   document.getElementById('mProxy').style.display='flex';
+  setTimeout(()=>document.getElementById('mpVal').focus(), 50);
 }
 async function submitProxy(){
   const px = document.getElementById('mpVal').value.trim();
@@ -1945,6 +2209,7 @@ async function submitCmd(){
   const r = await apiPost('/api/guest',{action:'custom_cmd',vm_ids:modalIds,command:cmd});
   handleJobResp(r);
 }
+
 function suggestNextCloneName(){
   if(!fleet || !fleet.vms.length) return 'win-2.6';
   let bestPref = 'win-2.', bestNum = 0;
@@ -1974,7 +2239,7 @@ function updateClonePreview(){
 function openCloneModal(preVmId){
   if(!fleet) return;
   const stopped = fleet.vms.filter(v => v.power === 'STOPPED');
-  if(!stopped.length) return alert('Tidak ada VM yang STOPPED untuk dijadikan induk Linked Clone! Matikan dulu VM utama (mis. win-1).');
+  if(!stopped.length) return alert('Tidak ada VM yang Stopped untuk dijadikan induk Linked Clone! Matikan dulu VM utama (mis. win-1).');
   const sel = document.getElementById('mcSrc');
   sel.innerHTML = stopped.map(v => `<option value="${esc(v.vm_id)}">${esc(v.name)} (${v.ram_mb}M)</option>`).join('');
   if(preVmId && stopped.some(v => v.vm_id === preVmId)){
@@ -2002,9 +2267,10 @@ async function submitClone(){
   const r = await apiPost('/api/clone', {src_vm_id: src, name: name, count: cnt, ram_mb: ram, auto_start: st});
   handleJobResp(r);
 }
+
 function openDietModal(){
   const ids = selectedIds();
-  if(!ids.length) return alert('Centang minimal 1 VM (yang STOPPED) dulu.');
+  if(!ids.length) return alert('Centang minimal 1 VM (yang Stopped) dulu.');
   modalIds=ids; document.getElementById('mDiet').style.display='flex';
 }
 async function submitDiet(){
@@ -2033,34 +2299,24 @@ async function saveSettings(){
   closeModal('mSettings');
   if(r.ok) refreshFleet(); else alert(r.error||'Gagal');
 }
+async function addDefenderExclusion(){
+  const r = await apiPost('/api/defender_exclude');
+  alert(r.ok ? r.message : ('Gagal: ' + (r.error||'')));
+}
 
-let termVmId = '';
-let termVmName = '';
-let termHist = [];
-let termHistIdx = -1;
-let termBusy = false;
-
+let termVmId = '', termVmName = '', termHist = [], termHistIdx = -1, termBusy = false;
 function openTerm(id, name){
   if(!needAuth()) return;
   termVmId = id; termVmName = name;
   document.getElementById('mtTarget').textContent = name;
-  const out = document.getElementById('termOut');
-  out.textContent = `[Web CMD Terminal terhubung ke ${name} via VMware Tools]\n[i] Ketik perintah CMD/PowerShell lalu tekan Enter (panah Atas/Bawah untuk riwayat).\n\n`;
+  document.getElementById('termOut').textContent = `[Web Terminal terhubung ke ${name} via VMware Tools]\n[i] Ketik perintah CMD/PowerShell lalu tekan Enter (panah Atas/Bawah untuk riwayat).\n\n`;
   document.getElementById('termIn').value = '';
   document.getElementById('mTerm').style.display = 'flex';
   setTimeout(()=>document.getElementById('termIn').focus(), 60);
 }
-function clearTerm(){
-  document.getElementById('termOut').textContent = `[Terminal ${termVmName} dibersihkan]\n`;
-}
-function runTermPreset(cmd){
-  document.getElementById('termIn').value = cmd;
-  sendTermCmd();
-}
-function openInstallFromTerm(){
-  closeModal('mTerm');
-  openInstall(termVmId, termVmName);
-}
+function clearTerm(){ document.getElementById('termOut').textContent = `[Terminal ${termVmName} dibersihkan]\n`; }
+function runTermPreset(cmd){ document.getElementById('termIn').value = cmd; sendTermCmd(); }
+function openInstallFromTerm(){ closeModal('mTerm'); openInstall(termVmId, termVmName); }
 async function sendTermCmd(){
   if(termBusy) return;
   const inp = document.getElementById('termIn');
@@ -2072,8 +2328,7 @@ async function sendTermCmd(){
   if(!termHist.length || termHist[termHist.length-1] !== cmd) termHist.push(cmd);
   termHistIdx = termHist.length;
   inp.value = '';
-  const prompt = sh === 'cmd' ? 'C:\\Windows\\System32> ' : 'PS> ';
-  out.textContent += prompt + cmd + '\n';
+  out.textContent += (sh === 'cmd' ? 'C:\\Windows\\System32> ' : 'PS> ') + cmd + '\n';
   out.scrollTop = out.scrollHeight;
   termBusy = true; btn.disabled = true; btn.textContent = 'Running...';
   try{
@@ -2091,12 +2346,8 @@ async function sendTermCmd(){
 }
 document.getElementById('termIn').addEventListener('keydown', e=>{
   if(e.key === 'Enter'){ e.preventDefault(); sendTermCmd(); }
-  else if(e.key === 'ArrowUp'){
-    if(termHist.length && termHistIdx > 0){ e.preventDefault(); termHistIdx--; e.target.value = termHist[termHistIdx]; }
-  } else if(e.key === 'ArrowDown'){
-    if(termHistIdx < termHist.length - 1){ e.preventDefault(); termHistIdx++; e.target.value = termHist[termHistIdx]; }
-    else { termHistIdx = termHist.length; e.target.value = ''; }
-  }
+  else if(e.key === 'ArrowUp'){ if(termHist.length && termHistIdx > 0){ e.preventDefault(); termHistIdx--; e.target.value = termHist[termHistIdx]; } }
+  else if(e.key === 'ArrowDown'){ if(termHistIdx < termHist.length - 1){ e.preventDefault(); termHistIdx++; e.target.value = termHist[termHistIdx]; } else { termHistIdx = termHist.length; e.target.value = ''; } }
 });
 
 function openInstall(id, name){
@@ -2109,6 +2360,7 @@ function openInstall(id, name){
   document.getElementById('miNonGui').checked = true;
   document.getElementById('miReboot').checked = true;
   document.getElementById('mInstall').style.display = 'flex';
+  setTimeout(()=>document.getElementById('miProxy').focus(), 50);
 }
 async function submitInstall(){
   const px = document.getElementById('miProxy').value.trim();
@@ -2118,29 +2370,24 @@ async function submitInstall(){
   const rb = document.getElementById('miReboot').checked;
   if(!px) return alert('Masukkan proxy dulu.');
   closeModal('mInstall');
-  const r = await apiPost('/api/guest', {
-    action: 'fresh_install',
-    vm_ids: modalIds,
-    proxy: px,
-    cookie: ck,
-    device_name: dn,
-    apply_nongui: ng,
-    auto_reboot: rb,
-  });
+  const r = await apiPost('/api/guest', {action:'fresh_install',vm_ids:modalIds,proxy:px,cookie:ck,device_name:dn,apply_nongui:ng,auto_reboot:rb});
   document.getElementById('miCookie').value = '';
   handleJobResp(r);
 }
-async function addDefenderExclusion(){
-  const r = await apiPost('/api/defender_exclude');
-  alert(r.ok ? r.message : ('Gagal: ' + (r.error||'')));
-}
+
 function closeModal(id){document.getElementById(id).style.display='none';}
 function exportCsv(){window.location.href='/api/export.csv';}
+function toggleConsole(){
+  const d = document.getElementById('consoleDrawer');
+  const c = d.classList.toggle('collapsed');
+  document.getElementById('colBtn').textContent = c ? 'Tampilkan' : 'Sembunyikan';
+}
 
-let hadRunningJob = false;
 function handleJobResp(r){
   if(!r.ok) return alert(r.error||'Gagal menjalankan aksi');
   hadRunningJob = true;
+  const d = document.getElementById('consoleDrawer');
+  if(d.classList.contains('collapsed')) toggleConsole();
   refreshJobs(r.job_id);
 }
 async function refreshJobs(selectId){
@@ -2154,6 +2401,8 @@ async function refreshJobs(selectId){
     if(cur) sel.value = cur;
     renderActiveJob();
     const anyRun = jobsCache.some(x=>x.status==='running');
+    const dot = document.getElementById('jobDot');
+    dot.style.background = anyRun ? 'var(--sky)' : (jobsCache[0] && jobsCache[0].status==='warn' ? 'var(--amb)' : (jobsCache.length ? 'var(--em)' : 'var(--mut)'));
     if(hadRunningJob && !anyRun){
       hadRunningJob = false;
       setTimeout(refreshFleet, 700);
@@ -2186,7 +2435,6 @@ setupAutoRef();
 </body>
 </html>
 """
-
 
 class FleetHandler(BaseHTTPRequestHandler):
     server_port = DEFAULT_PORT
