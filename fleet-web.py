@@ -34,7 +34,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-APP_VER = "v5.8.1"
+APP_VER = "v5.9"
 SCRIPT_DIR = Path(__file__).resolve().parent
 WIN_INSTALL_LOCAL = SCRIPT_DIR / "win-install.ps1"
 DIET_VMX_LOCAL = SCRIPT_DIR / "diet-vmx.ps1"
@@ -343,6 +343,7 @@ def build_vm_row(vmx_path, info, is_running, data):
         "bw_str": "-",
         "guest_ram": "-",
         "guest_ram_free_mb": None,
+        "guest_ram_total_mb": None,
         "version": "-",
         "age_str": "-",
         "age_sec": -1,
@@ -426,6 +427,7 @@ def build_vm_row(vmx_path, info, is_running, data):
         if rt > 0:
             row["guest_ram"] = f"{rf}/{rt}M"
             row["guest_ram_free_mb"] = rf
+            row["guest_ram_total_mb"] = rt
     except Exception:
         pass
 
@@ -1158,26 +1160,29 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>REA-EarnApp Fleet Control __APP_VER__</title>
+<title>VMware Fleet Monitor __APP_VER__</title>
 <style>
 :root{
-  --bg:#090e1a;--card:#111827;--card2:#0f172a;--line:#1e293b;--txt:#e2e8f0;--mut:#94a3b8;
+  --bg:#060a14;--card:#0e1526;--card2:#0b1120;--line:#1e293b;--line2:#2a3952;--txt:#e2e8f0;--mut:#94a3b8;
   --em:#10b981;--amb:#f59e0b;--rose:#ef4444;--cyan:#22d3ee;--blue:#3b82f6;--slate:#334155;
 }
 *{box-sizing:border-box}
-body{margin:0;font-family:Inter,Segoe UI,system-ui,sans-serif;background:radial-gradient(circle at top right,#172554 0%,var(--bg) 42%);color:var(--txt);min-height:100vh}
-.wrap{max-width:1600px;margin:0 auto;padding:12px 14px 24px}
-.topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px}
-.brand{display:flex;align-items:center;gap:10px}
-.brand h1{margin:0;font-size:20px;font-weight:700;letter-spacing:-.02em}
+body{margin:0;font-family:Inter,Segoe UI,system-ui,sans-serif;background:radial-gradient(ellipse 80% 50% at 75% -10%,#152b59 0%,var(--bg) 55%);color:var(--txt);min-height:100vh}
+.wrap{max-width:1560px;margin:0 auto;padding:14px 16px 26px}
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.brand{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.logo{width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,#0284c7,#10b981);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:13px;color:#fff;box-shadow:0 4px 14px rgba(16,185,129,.25)}
+.brand h1{margin:0;font-size:18px;font-weight:700;letter-spacing:-.02em;line-height:1.15}
+.brand .subt{font-size:11px;color:var(--mut);margin-top:1px}
 .pill{font-size:11px;padding:3px 9px;border-radius:999px;background:#0f2942;color:var(--cyan);border:1px solid #1e4976;font-weight:600}
 .pill.em{background:#052e22;color:#34d399;border-color:#065f46}
 .pill.amb{background:#352105;color:#fbbf24;border-color:#92400e}
 .pill.rose{background:#360d12;color:#f87171;border-color:#991b1b}
-.controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-button,select,input,textarea{font-family:inherit;font-size:13px;border-radius:8px;border:1px solid var(--line);background:#0f172a;color:var(--txt);padding:7px 11px;outline:none}
-button{cursor:pointer;font-weight:600;transition:.15s;background:#1e293b}
-button:hover{background:#29384e;border-color:#3b4d6b}
+.controls{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+button,select,input,textarea{font-family:inherit;font-size:12.5px;border-radius:8px;border:1px solid var(--line);background:#0a101f;color:var(--txt);padding:6px 10px;outline:none;transition:.15s}
+input:focus,select:focus,textarea:focus{border-color:#38bdf8;box-shadow:0 0 0 2px rgba(56,189,248,.15)}
+button{cursor:pointer;font-weight:600;background:#162238}
+button:hover{background:#1f304d;border-color:var(--line2)}
 button.pri{background:#0284c7;border-color:#0369a1;color:#fff}
 button.pri:hover{background:#0369a1}
 button.em{background:#059669;border-color:#047857;color:#fff}
@@ -1186,36 +1191,54 @@ button.amb{background:#b45309;border-color:#92400e;color:#fff}
 button.amb:hover{background:#92400e}
 button.rose{background:#b91c1c;border-color:#991b1b;color:#fff}
 button.rose:hover{background:#991b1b}
-button.sm{padding:3px 6px;font-size:11px;border-radius:6px}
-.authbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin-bottom:12px}
-.authbar .left{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+button.sm{padding:4px 8px;font-size:11px;border-radius:6px}
+.authbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:rgba(14,21,38,.9);border:1px solid var(--line);border-radius:12px;padding:8px 12px;margin-bottom:12px}
+.authbar .left{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
 .kpis{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-bottom:12px}
 @media(max-width:1100px){.kpis{grid-template-columns:repeat(3,1fr)}}
 @media(max-width:650px){.kpis{grid-template-columns:repeat(2,1fr)}}
-.kpi{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
-.kpi .lbl{font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:.05em}
-.kpi .val{font-size:22px;font-weight:700;margin-top:4px;font-variant-numeric:tabular-nums}
-.kpi .sub{font-size:11px;color:var(--mut);margin-top:3px}
-.banner{background:#352105;border:1px solid #92400e;color:#fde68a;border-radius:10px;padding:9px 13px;font-size:12.5px;margin-bottom:10px;display:none}
-.toolbar{display:flex;gap:7px;align-items:center;flex-wrap:wrap;background:var(--card);border:1px solid var(--line);border-radius:12px 12px 0 0;padding:10px 12px;border-bottom:none}
-.tbl-wrap{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:0 0 12px 12px;margin-bottom:12px}
-table{width:100%;border-collapse:collapse;font-size:11.5px}
-th,td{padding:6px 6px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
-th{font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);background:#0c1425;position:sticky;top:0}
-tr:hover td{background:#162033}
-.mono{font-family:Consolas,ui-monospace,monospace;font-size:11px}
-.badge{display:inline-block;padding:2px 6px;border-radius:6px;font-size:10px;font-weight:700}
-.b-ok{background:#052e22;color:#34d399;border:1px solid #065f46}
-.b-warn{background:#352105;color:#fbbf24;border:1px solid #92400e}
-.b-err{background:#360d12;color:#f87171;border:1px solid #991b1b}
-.b-mut{background:#1e293b;color:#94a3b8;border:1px solid #334155}
-.b-cy{background:#083344;color:#22d3ee;border:1px solid #155e75}
-.drawer{background:#060a14;border:1px solid var(--line);border-radius:12px;overflow:hidden}
-.drawer-hdr{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;background:#0c1425;border-bottom:1px solid var(--line);font-size:12px}
-.drawer pre{margin:0;padding:12px;max-height:240px;overflow:auto;font-family:Consolas,ui-monospace,monospace;font-size:12px;line-height:1.45;color:#cbd5e1;white-space:pre-wrap;word-break:break-word}
-.modal-bg{position:fixed;inset:0;background:rgba(2,6,23,.78);display:none;align-items:center;justify-content:center;padding:16px;z-index:50}
-.modal{background:var(--card);border:1px solid #334155;border-radius:14px;width:100%;max-width:520px;padding:18px;box-shadow:0 20px 50px rgba(0,0,0,.6)}
-.modal h3{margin:0 0 12px;font-size:16px}
+.kpi{background:linear-gradient(180deg,#111a2e 0%,#0c1324 100%);border:1px solid var(--line);border-top:2px solid var(--line2);border-radius:12px;padding:11px 13px;position:relative}
+.kpi.k-cy{border-top-color:var(--cyan)}
+.kpi.k-em{border-top-color:var(--em)}
+.kpi.k-amb{border-top-color:var(--amb)}
+.kpi.k-rose{border-top-color:var(--rose)}
+.kpi.k-blue{border-top-color:var(--blue)}
+.kpi .lbl{font-size:10.5px;color:var(--mut);text-transform:uppercase;letter-spacing:.06em;font-weight:600}
+.kpi .val{font-size:21px;font-weight:700;margin-top:4px;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.kpi .sub{font-size:11px;color:var(--mut);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bar-bg{height:5px;border-radius:999px;background:#1e293b;overflow:hidden;margin-top:6px}
+.bar-fill{height:100%;border-radius:999px;background:var(--em);transition:width .25s}
+.banner{background:rgba(53,33,5,.92);border:1px solid #92400e;color:#fde68a;border-radius:10px;padding:9px 13px;font-size:12px;margin-bottom:10px;display:none}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-bottom:12px;box-shadow:0 8px 24px rgba(0,0,0,.28)}
+.filterbar{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:9px 12px;background:#0a1120;border-bottom:1px solid var(--line)}
+.ftabs{display:flex;gap:5px;flex-wrap:wrap}
+.ftab{padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;border:1px solid var(--line);background:#111a2e;color:var(--mut);cursor:pointer}
+.ftab:hover{color:var(--txt);border-color:var(--line2)}
+.ftab.active{background:#0284c7;border-color:#0369a1;color:#fff}
+.toolbar{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:8px 12px;background:#0d1526;border-bottom:1px solid var(--line)}
+.tbl-wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{padding:7px 8px;text-align:left;border-bottom:1px solid rgba(30,41,59,.8);white-space:nowrap}
+th{font-size:10px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut);background:#09101f;position:sticky;top:0;font-weight:700}
+tbody tr:nth-child(even) td{background:rgba(15,23,42,.38)}
+tbody tr:hover td{background:#16233a}
+.mono{font-family:Consolas,ui-monospace,monospace;font-size:11.5px}
+.badge{display:inline-flex;align-items:center;gap:5px;padding:2px 7px;border-radius:999px;font-size:10px;font-weight:700;letter-spacing:.02em}
+.dot{width:6px;height:6px;border-radius:50%;display:inline-block}
+.b-ok{background:#052e22;color:#34d399;border:1px solid #065f46}.b-ok .dot{background:#34d399;box-shadow:0 0 6px #34d399}
+.b-warn{background:#352105;color:#fbbf24;border:1px solid #92400e}.b-warn .dot{background:#fbbf24}
+.b-err{background:#360d12;color:#f87171;border:1px solid #991b1b}.b-err .dot{background:#f87171}
+.b-mut{background:#1a2438;color:#94a3b8;border:1px solid #334155}.b-mut .dot{background:#64748b}
+.b-cy{background:#083344;color:#22d3ee;border:1px solid #155e75}.b-cy .dot{background:#22d3ee}
+.gram-cell{display:flex;align-items:center;gap:7px}
+.gbar{width:46px;height:6px;border-radius:999px;background:#1e293b;overflow:hidden;flex-shrink:0}
+.gbar-in{height:100%;border-radius:999px}
+.drawer{background:#050811;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.drawer-hdr{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;background:#0a1120;border-bottom:1px solid var(--line);font-size:12px}
+.drawer pre{margin:0;padding:11px 12px;max-height:220px;overflow:auto;font-family:Consolas,ui-monospace,monospace;font-size:11.5px;line-height:1.45;color:#cbd5e1;white-space:pre-wrap;word-break:break-word}
+.modal-bg{position:fixed;inset:0;background:rgba(2,6,23,.8);backdrop-filter:blur(3px);display:none;align-items:center;justify-content:center;padding:16px;z-index:50}
+.modal{background:var(--card);border:1px solid #334155;border-radius:14px;width:100%;max-width:520px;padding:18px;box-shadow:0 20px 50px rgba(0,0,0,.65)}
+.modal h3{margin:0 0 12px;font-size:15.5px}
 .field{margin-bottom:11px}
 .field label{display:block;font-size:12px;color:var(--mut);margin-bottom:5px}
 .field input,.field textarea,.field select{width:100%}
@@ -1235,9 +1258,13 @@ tr:hover td{background:#162033}
 <div class="wrap">
   <div class="topbar">
     <div class="brand">
-      <h1>REA-EarnApp Fleet Control</h1>
+      <div class="logo">VM</div>
+      <div>
+        <h1>VMware Fleet Monitor</h1>
+        <div class="subt">Kontrol Mesin VMware &amp; Kesehatan Tunnel Localhost</div>
+      </div>
       <span class="pill">__APP_VER__</span>
-      <span class="pill em">LOCALHOST ONLY</span>
+      <span class="pill em">LOCALHOST</span>
       <span class="pill em" id="autoDietPill">AUTO-DIET ON</span>
       <span class="pill" id="lastSync">Loading...</span>
     </div>
@@ -1248,7 +1275,7 @@ tr:hover td{background:#162033}
         <option value="30000" selected>Auto: 30s</option>
         <option value="60000">Auto: 60s</option>
       </select>
-      <button onclick="refreshFleet()">Refresh</button>
+      <button class="pri" onclick="refreshFleet()">Refresh</button>
       <button onclick="exportCsv()">Export CSV</button>
       <button onclick="openSettings()">Settings</button>
     </div>
@@ -1256,69 +1283,104 @@ tr:hover td{background:#162033}
 
   <div class="authbar">
     <div class="left">
-      <strong style="font-size:12.5px">Guest Login (RAM Only):</strong>
-      <input id="gUser" placeholder="Username (mis. Admin)" style="width:175px" autocomplete="off">
-      <input id="gPass" type="password" placeholder="Password Windows VM" style="width:175px" autocomplete="new-password">
+      <strong style="font-size:12px;color:var(--mut)">Guest Remote (RAM):</strong>
+      <input id="gUser" placeholder="Username (Admin)" style="width:155px" autocomplete="off">
+      <input id="gPass" type="password" placeholder="Password VM" style="width:145px" autocomplete="new-password">
       <button class="pri sm" onclick="saveCreds()">Set Session</button>
       <button class="sm" onclick="clearCreds()">Clear</button>
-      <span id="authState" class="pill amb">Belum di-set (untuk kontrol isi VM)</span>
+      <button class="sm" id="copyPassBtn" onclick="copySetupPassCmd()" title="Salin perintah 1 baris set password 1234 + Auto-Login untuk dijalankan di CMD VM">Copy Setup Pass</button>
+      <span id="authState" class="pill amb">Belum di-set</span>
     </div>
-    <div class="mut" style="font-size:11.5px">Tidak pernah disimpan ke disk / GitHub. Wajib hanya untuk tombol Proxy / Status / Non-GUI / Upgrade.</div>
+    <div class="mut" style="font-size:11px">Hanya untuk tombol CMD / Install / Proxy / Non-GUI. Tidak disimpan ke disk.</div>
   </div>
 
   <div class="kpis">
-    <div class="kpi"><div class="lbl">Running VMs</div><div class="val" id="kRun">-</div><div class="sub" id="kRoot">-</div></div>
-    <div class="kpi"><div class="lbl">ONLINE</div><div class="val" style="color:var(--em)" id="kOn">-</div><div class="sub">Siap Earning</div></div>
-    <div class="kpi"><div class="lbl">WAIT / STALE</div><div class="val" style="color:var(--amb)" id="kWait">-</div><div class="sub" id="kNoData">NO-DATA: -</div></div>
-    <div class="kpi"><div class="lbl">DOWN / BLOCKED</div><div class="val" style="color:var(--rose)" id="kDown">-</div><div class="sub">Proxy / CUJO / IP</div></div>
-    <div class="kpi"><div class="lbl">Host Health</div><div class="val" id="kHost">-</div><div class="sub" id="kHostSub">CPU / RAM / Queue</div></div>
+    <div class="kpi k-cy">
+      <div class="lbl">Mesin VM Aktif</div>
+      <div class="val" id="kRun">-</div>
+      <div class="bar-bg"><div class="bar-fill" id="bRun" style="width:0%;background:var(--cyan)"></div></div>
+      <div class="sub" id="kRoot">-</div>
+    </div>
+    <div class="kpi k-em">
+      <div class="lbl">Tunnel Online</div>
+      <div class="val" style="color:var(--em)" id="kOn">-</div>
+      <div class="bar-bg"><div class="bar-fill" id="bOn" style="width:0%;background:var(--em)"></div></div>
+      <div class="sub">PeerJS &amp; Tunnel sehat</div>
+    </div>
+    <div class="kpi k-amb">
+      <div class="lbl">Wait / Stale</div>
+      <div class="val" style="color:var(--amb)" id="kWait">-</div>
+      <div class="sub" id="kNoData" style="margin-top:11px">NO-DATA: -</div>
+    </div>
+    <div class="kpi k-rose">
+      <div class="lbl">Proxy / IP Error</div>
+      <div class="val" style="color:var(--rose)" id="kDown">-</div>
+      <div class="sub" style="margin-top:11px">PROXY-DN / CUJO / IP-BLK</div>
+    </div>
+    <div class="kpi k-blue">
+      <div class="lbl">Kesehatan PC Host</div>
+      <div class="val" id="kHost">-</div>
+      <div class="bar-bg"><div class="bar-fill" id="bHostRam" style="width:0%;background:var(--blue)"></div></div>
+      <div class="sub" id="kHostSub">CPU / RAM / Disk Queue</div>
+    </div>
   </div>
 
   <div class="banner" id="hddBanner"></div>
 
-  <div class="toolbar">
-    <span class="mut" style="font-size:12px;margin-right:4px" id="selCount">0 dipilih:</span>
-    <button class="em sm" onclick="batchPower('start_nogui')">Start NOGUI</button>
-    <button class="rose sm" onclick="batchPower('stop_hard')">Power Off</button>
-    <button class="sm" onclick="batchPower('stop_soft')">Stop (Soft)</button>
-    <button class="sm" onclick="batchPower('reset_soft')">Reboot (Soft)</button>
-    <button class="sm" onclick="openDietModal()">Diet .vmx</button>
-    <span style="width:1px;height:18px;background:var(--line);margin:0 2px"></span>
-    <button class="pri sm" onclick="batchGuest('status')">Status Detail</button>
-    <button class="pri sm" onclick="batchGuest('nongui')">Full Non-GUI (gui-off)</button>
-    <button class="em sm" onclick="batchGuest('upgrade_nongui')">1-Klik v5.6 + Non-GUI</button>
-    <button class="sm" onclick="batchGuest('upgrade_v56')">Upgrade v5.6</button>
-    <button class="sm" onclick="openCustomCmd(selectedIds())">Custom CMD</button>
-    <span style="flex:1"></span>
-    <button class="sm" onclick="selectHealthy(false)">Pilih Running</button>
-    <button class="sm" onclick="selectHealthy(true)">Pilih Stopped Sehat</button>
-  </div>
+  <div class="panel">
+    <div class="filterbar">
+      <div class="ftabs">
+        <button class="ftab active" id="ft-all" onclick="setFilter('all')">Semua (0)</button>
+        <button class="ftab" id="ft-running" onclick="setFilter('running')">Running (0)</button>
+        <button class="ftab" id="ft-online" onclick="setFilter('online')">Online (0)</button>
+        <button class="ftab" id="ft-issue" onclick="setFilter('issue')">Bermasalah (0)</button>
+        <button class="ftab" id="ft-stopped" onclick="setFilter('stopped')">Stopped (0)</button>
+      </div>
+      <input id="vmSearch" placeholder="Cari nama VM / IP / ISP..." style="width:220px;padding:5px 10px" oninput="renderTable()">
+    </div>
 
-  <div class="tbl-wrap">
-    <table>
-      <thead>
-        <tr>
-          <th style="width:30px"><input type="checkbox" id="chkAll" onchange="toggleAll(this.checked)"></th>
-          <th>VM Name</th>
-          <th>Power</th>
-          <th>State</th>
-          <th>RAM</th>
-          <th>Egress IP</th>
-          <th>ISP</th>
-          <th>JSCID</th>
-          <th>IP</th>
-          <th>Linked</th>
-          <th>Earned</th>
-          <th>G-RAM</th>
-          <th>Ver</th>
-          <th>Age</th>
-          <th>Actions</th>
-        </tr>
-      </thead>
-      <tbody id="vmBody">
-        <tr><td colspan="15" class="mut" style="text-align:center;padding:24px">Memuat data VMware fleet...</td></tr>
-      </tbody>
-    </table>
+    <div class="toolbar">
+      <span class="mut" style="font-size:11.5px;margin-right:4px" id="selCount">0 dipilih:</span>
+      <button class="em sm" onclick="batchPower('start_nogui')">Start NOGUI</button>
+      <button class="rose sm" onclick="batchPower('stop_hard')">Power Off</button>
+      <button class="sm" onclick="batchPower('stop_soft')">Stop (Soft)</button>
+      <button class="sm" onclick="batchPower('reset_soft')">Reboot (Soft)</button>
+      <button class="sm" onclick="openDietModal()">Diet .vmx</button>
+      <span style="width:1px;height:18px;background:var(--line);margin:0 2px"></span>
+      <button class="pri sm" onclick="batchGuest('status')">Status</button>
+      <button class="pri sm" onclick="batchGuest('nongui')">Full Non-GUI</button>
+      <button class="em sm" onclick="batchGuest('upgrade_nongui')">1-Klik v5.6 + Non-GUI</button>
+      <button class="sm" onclick="batchGuest('upgrade_v56')">Upgrade v5.6</button>
+      <button class="sm" onclick="openCustomCmd(selectedIds())">Custom CMD</button>
+      <span style="flex:1"></span>
+      <button class="sm" onclick="selectHealthy(false)">Pilih Running</button>
+      <button class="sm" onclick="selectHealthy(true)">Pilih Stopped Sehat</button>
+    </div>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:30px"><input type="checkbox" id="chkAll" onchange="toggleAll(this.checked)"></th>
+            <th>VM Name</th>
+            <th>Power</th>
+            <th>State</th>
+            <th>VMX</th>
+            <th>Guest RAM</th>
+            <th>Egress IP</th>
+            <th>ISP</th>
+            <th>PeerJS</th>
+            <th>IP Check</th>
+            <th>Ver</th>
+            <th>Age</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="vmBody">
+          <tr><td colspan="13" class="mut" style="text-align:center;padding:24px">Memuat data mesin VMware...</td></tr>
+        </tbody>
+      </table>
+    </div>
   </div>
 
   <div class="drawer">
@@ -1431,6 +1493,7 @@ let modalIds = [];
 let selectedSet = new Set();
 let jobsCache = [];
 let refTimer = null;
+let curFilter = 'all';
 
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 
@@ -1440,17 +1503,39 @@ async function apiPost(url, data={}){
 }
 
 function stateBadge(st){
-  if(st==='ONLINE') return '<span class="badge b-ok">ONLINE</span>';
-  if(st==='WAIT-JS'||st==='STALE') return `<span class="badge b-warn">${esc(st)}</span>`;
-  if(['PROXY-DN','OFFLINE','CUJO/SNI','IP-BLK'].includes(st)) return `<span class="badge b-err">${esc(st)}</span>`;
-  if(st==='STOPPED') return '<span class="badge b-mut">STOPPED</span>';
-  return `<span class="badge b-cy">${esc(st)}</span>`;
+  if(st==='ONLINE') return '<span class="badge b-ok"><span class="dot"></span>ONLINE</span>';
+  if(st==='WAIT-JS'||st==='STALE') return `<span class="badge b-warn"><span class="dot"></span>${esc(st)}</span>`;
+  if(['PROXY-DN','OFFLINE','CUJO/SNI','IP-BLK'].includes(st)) return `<span class="badge b-err"><span class="dot"></span>${esc(st)}</span>`;
+  if(st==='STOPPED') return '<span class="badge b-mut"><span class="dot"></span>STOPPED</span>';
+  return `<span class="badge b-cy"><span class="dot"></span>${esc(st)}</span>`;
 }
 
 function powerBadge(pw){
-  if(pw==='RUNNING') return '<span class="badge b-ok">RUNNING</span>';
-  if(pw==='SUSPENDED') return '<span class="badge b-warn">SUSP</span>';
-  return '<span class="badge b-mut">STOPPED</span>';
+  if(pw==='RUNNING') return '<span class="badge b-ok"><span class="dot"></span>RUN</span>';
+  if(pw==='SUSPENDED') return '<span class="badge b-warn"><span class="dot"></span>SUSP</span>';
+  return '<span class="badge b-mut"><span class="dot"></span>OFF</span>';
+}
+
+function setFilter(f){
+  curFilter = f;
+  ['all','running','online','issue','stopped'].forEach(k=>{
+    const el = document.getElementById('ft-'+k);
+    if(el) el.classList.toggle('active', k===f);
+  });
+  renderTable();
+}
+
+function matchFilter(v){
+  if(curFilter==='running' && v.power!=='RUNNING') return false;
+  if(curFilter==='online' && v.state!=='ONLINE') return false;
+  if(curFilter==='stopped' && v.power==='RUNNING') return false;
+  if(curFilter==='issue' && !['WAIT-JS','STALE','PROXY-DN','OFFLINE','CUJO/SNI','IP-BLK','NO-DATA'].includes(v.state)) return false;
+  const q = (document.getElementById('vmSearch')?.value || '').trim().toLowerCase();
+  if(q){
+    const hay = `${v.name} ${v.egress_ip} ${v.isp} ${v.state} ${v.version}`.toLowerCase();
+    if(!hay.includes(q)) return false;
+  }
+  return true;
 }
 
 function updateSelCount(){
@@ -1464,7 +1549,10 @@ function toggleOne(id, on){
 
 function toggleAll(on){
   if(!fleet) return;
-  fleet.vms.forEach(v=>{if(on) selectedSet.add(v.vm_id); else selectedSet.delete(v.vm_id);});
+  fleet.vms.forEach(v=>{
+    if(!matchFilter(v)) return;
+    if(on) selectedSet.add(v.vm_id); else selectedSet.delete(v.vm_id);
+  });
   renderTable();
 }
 
@@ -1489,17 +1577,35 @@ function openTermIdx(i){const v=vmByIdx(i); if(v) openTerm(v.vm_id, v.name);}
 function openInstallIdx(i){const v=vmByIdx(i); if(v) openInstall(v.vm_id, v.name);}
 function moreActIdx(sel, i){const v=vmByIdx(i); if(v) moreAct(sel, v.vm_id, v.name);}
 
+function renderGuestRamCell(v){
+  if(v.guest_ram==='-' || v.guest_ram_free_mb===null) return '<span class="mut">-</span>';
+  const tot = v.guest_ram_total_mb || v.ram_mb || 768;
+  const free = v.guest_ram_free_mb;
+  const usedPct = Math.max(0, Math.min(100, Math.round(((tot - free) / tot) * 100)));
+  let clr = 'var(--em)';
+  let note = '';
+  if(free < 60){ clr = 'var(--rose)'; note = ' !'; }
+  else if(free < 120){ clr = 'var(--amb)'; }
+  const tip = `Free ${free} MB / ${tot} MB (${usedPct}% terpakai)`;
+  return `<div class="gram-cell" title="${esc(tip)}"><div class="gbar"><div class="gbar-in" style="width:${usedPct}%;background:${clr}"></div></div><span style="color:${clr};font-weight:${free<60?700:600}">${esc(v.guest_ram)}${note}</span></div>`;
+}
+
 function renderTable(){
   const tb = document.getElementById('vmBody');
   if(!fleet || !fleet.vms.length){
-    tb.innerHTML = '<tr><td colspan="15" class="mut" style="text-align:center;padding:24px">Tidak ada file .vmx ditemukan di folder VM. Cek tombol Settings.</td></tr>';
+    tb.innerHTML = '<tr><td colspan="13" class="mut" style="text-align:center;padding:24px">Tidak ada file .vmx ditemukan di folder VM. Cek tombol Settings.</td></tr>';
     return;
   }
-  tb.innerHTML = fleet.vms.map((v,i)=>{
+  const items = fleet.vms.map((v, i) => ({v, i})).filter(x => matchFilter(x.v));
+  if(!items.length){
+    tb.innerHTML = '<tr><td colspan="13" class="mut" style="text-align:center;padding:20px">Tidak ada VM yang cocok dengan filter / pencarian.</td></tr>';
+    updateSelCount();
+    return;
+  }
+  tb.innerHTML = items.map(({v, i})=>{
     const chk = selectedSet.has(v.vm_id) ? 'checked' : '';
-    const diet = v.diet_ok ? `<span style="color:var(--em)">${v.ram_mb}M OK</span>` : `<span style="color:var(--rose)">${v.ram_mb}M NO</span>`;
-    const ispShort = v.isp==='-' ? '-' : esc(v.isp.length>13 ? v.isp.slice(0,11)+'..' : v.isp);
-    const lkShort = v.linked==='-' ? '-' : esc(v.linked.length>11 ? v.linked.slice(0,9)+'..' : v.linked);
+    const diet = v.diet_ok ? `<span style="color:var(--em)">${v.ram_mb}M OK</span>` : `<span style="color:var(--rose);font-weight:700">${v.ram_mb}M NO</span>`;
+    const ispShort = v.isp==='-' ? '-' : esc(v.isp.length>18 ? v.isp.slice(0,16)+'..' : v.isp);
     const ipClr = v.ip_status==='CLEAN' ? 'var(--em)' : (v.ip_status==='BLOCKED' ? 'var(--rose)' : 'var(--mut)');
     const pwrBtn = v.power==='RUNNING'
       ? `<button class="rose sm" onclick="singlePowerIdx(${i},'stop_hard')" title="Power Off langsung (instan)">Off</button>`
@@ -1528,30 +1634,37 @@ function renderTable(){
          </select>`
       : `<button class="sm" onclick="singlePowerIdx(${i},'start_gui')">GUI</button>`;
     const qNote = v.exclude_default ? ' <span class="badge b-warn">skip</span>' : '';
-    const gRamHtml = (v.guest_ram_free_mb !== null && v.guest_ram_free_mb < 60)
-      ? `<span style="color:var(--rose);font-weight:700" title="RAM di dalam VM kritis (<60 MB) -- rawan swap ke HDD! Naikkan ke 768 MB atau pakai gui-off!">${esc(v.guest_ram)} !</span>`
-      : (v.guest_ram_free_mb !== null && v.guest_ram_free_mb < 120)
-        ? `<span style="color:var(--amb)">${esc(v.guest_ram)}</span>`
-        : esc(v.guest_ram);
+    const pdownTip = v.proxy_down ? ` title="${esc(v.proxy_down)}"` : '';
     return `<tr>
       <td><input type="checkbox" ${chk} onchange="toggleIdx(${i},this.checked)"></td>
       <td><strong>${esc(v.name)}</strong>${qNote}</td>
       <td>${powerBadge(v.power)}</td>
-      <td>${stateBadge(v.state)}</td>
+      <td${pdownTip}>${stateBadge(v.state)}</td>
       <td class="mono">${diet}</td>
+      <td class="mono">${renderGuestRamCell(v)}</td>
       <td class="mono" style="color:var(--cyan)">${esc(v.egress_ip)}${v.smartsni?' <span style="color:var(--em)" title="SmartSNI bypass aktif">*</span>':''}</td>
-      <td class="mut">${ispShort}</td>
+      <td class="mut" title="${esc(v.isp)}">${ispShort}</td>
       <td class="mono">${esc(v.jscid)}</td>
       <td style="color:${ipClr};font-weight:600">${esc(v.ip_status)}</td>
-      <td class="mut" title="${esc(v.linked)}">${lkShort}</td>
-      <td class="mono" style="color:var(--em);font-weight:700">${esc(v.earned_str)}</td>
-      <td class="mono">${gRamHtml}</td>
       <td class="mono mut">${esc(v.version)}</td>
       <td class="mono mut">${esc(v.age_str)}</td>
       <td><div class="acts">${pwrBtn}${guestBtns}</div></td>
     </tr>`;
   }).join('');
   updateSelCount();
+}
+
+function copySetupPassCmd(){
+  const cmd = 'net user "%USERNAME%" 1234 && reg add "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon" /v AutoAdminLogon /t REG_SZ /d 1 /f && reg add "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon" /v DefaultUserName /t REG_SZ /d "%USERNAME%" /f && reg add "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon" /v DefaultPassword /t REG_SZ /d 1234 /f && echo === USERNAME: %USERNAME% ===';
+  const btn = document.getElementById('copyPassBtn');
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(cmd).then(()=>{
+      const old = btn.textContent; btn.textContent = 'Tersalin!';
+      setTimeout(()=>btn.textContent = old, 1800);
+    }).catch(()=>prompt('Copy perintah ini ke CMD Admin VM:', cmd));
+  } else {
+    prompt('Copy perintah ini ke CMD Admin VM:', cmd);
+  }
 }
 
 async function refreshFleet(){
@@ -1562,14 +1675,30 @@ async function refreshFleet(){
     const s = fleet.summary, h = fleet.host, c = fleet.config;
     document.getElementById('lastSync').textContent = 'Sync ' + fleet.ts_str.split(' ')[1];
     document.getElementById('kRun').textContent = `${s.running} / ${s.total}`;
+    document.getElementById('bRun').style.width = s.total ? Math.round((s.running/s.total)*100)+'%' : '0%';
     document.getElementById('kRoot').textContent = c.vm_root;
     document.getElementById('kOn').textContent = s.online;
+    document.getElementById('bOn').style.width = s.running ? Math.round((s.online/s.running)*100)+'%' : '0%';
     document.getElementById('kWait').textContent = s.wait;
     document.getElementById('kNoData').textContent = `NO-DATA: ${s.no_data}`;
     document.getElementById('kDown').textContent = s.down_blk;
-    const qStr = h.hdd_queue >= 0 ? `Q=${h.hdd_queue}` : 'Q=?';
-    document.getElementById('kHost').textContent = `${h.cpu_pct}% | ${qStr}`;
-    document.getElementById('kHostSub').textContent = `RAM Free ${(h.ram_free_mb/1024).toFixed(1)}/${(h.ram_total_mb/1024).toFixed(1)} GB (${h.hdd_drive})`;
+
+    const qClr = h.hdd_queue > 15 ? 'var(--rose)' : (h.hdd_queue > 5 ? 'var(--amb)' : 'var(--em)');
+    const qStr = h.hdd_queue >= 0 ? `<span style="color:${qClr}">Q=${h.hdd_queue}</span>` : 'Q=?';
+    document.getElementById('kHost').innerHTML = `${h.cpu_pct}% <span class="mut" style="font-size:15px">|</span> ${qStr}`;
+    const ramPct = Math.max(0, Math.min(100, h.ram_used_pct || 0));
+    const bRam = document.getElementById('bHostRam');
+    bRam.style.width = ramPct + '%';
+    bRam.style.background = ramPct > 92 ? 'var(--amb)' : 'var(--blue)';
+    document.getElementById('kHostSub').textContent = `RAM Free ${(h.ram_free_mb/1024).toFixed(1)}/${(h.ram_total_mb/1024).toFixed(1)} GB (${h.hdd_drive} ${h.hdd_disk_pct>=0?h.hdd_disk_pct+'%':''})`;
+
+    const issueCnt = fleet.vms.filter(v => ['WAIT-JS','STALE','PROXY-DN','OFFLINE','CUJO/SNI','IP-BLK','NO-DATA'].includes(v.state)).length;
+    const stopCnt = fleet.vms.filter(v => v.power !== 'RUNNING').length;
+    document.getElementById('ft-all').textContent = `Semua (${s.total})`;
+    document.getElementById('ft-running').textContent = `Running (${s.running})`;
+    document.getElementById('ft-online').textContent = `Online (${s.online})`;
+    document.getElementById('ft-issue').textContent = `Bermasalah (${issueCnt})`;
+    document.getElementById('ft-stopped').textContent = `Stopped (${stopCnt})`;
 
     const b = document.getElementById('hddBanner');
     const lowRamVms = fleet.vms.filter(v => v.power==='RUNNING' && v.guest_ram_free_mb !== null && v.guest_ram_free_mb < 60);
@@ -1597,10 +1726,10 @@ async function refreshFleet(){
     const as = document.getElementById('authState');
     if(c.auth_set){
       as.className = 'pill em';
-      as.textContent = `Credentials RAM aktif (${c.auth_user})`;
+      as.textContent = `Aktif (${c.auth_user})`;
     } else {
       as.className = 'pill amb';
-      as.textContent = 'Belum di-set (untuk kontrol isi VM)';
+      as.textContent = 'Belum di-set';
     }
     renderTable();
   } catch(e){
@@ -1935,7 +2064,7 @@ class FleetHandler(BaseHTTPRequestHandler):
         elif path == "/api/export.csv":
             snap = collect_fleet_snapshot()
             buf = io.StringIO()
-            cols = ["name", "power", "state", "ram_mb", "diet_ok", "egress_ip", "isp", "country", "jscid", "smartsni", "ip_status", "linked", "earned", "bw_str", "guest_ram", "version", "age_str", "proxy", "proxy_down", "uuid"]
+            cols = ["name", "power", "state", "ram_mb", "diet_ok", "guest_ram", "egress_ip", "isp", "country", "jscid", "smartsni", "ip_status", "version", "age_str", "proxy", "proxy_down", "uuid"]
             w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
             w.writeheader()
             for r in snap["vms"]:
