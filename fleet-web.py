@@ -34,7 +34,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-APP_VER = "v6.0.1"
+APP_VER = "v6.0.2"
 SCRIPT_DIR = Path(__file__).resolve().parent
 WIN_INSTALL_LOCAL = SCRIPT_DIR / "win-install.ps1"
 DIET_VMX_LOCAL = SCRIPT_DIR / "diet-vmx.ps1"
@@ -45,6 +45,7 @@ CSRF_TOKEN = secrets.token_urlsafe(24)
 LOCK = threading.Lock()
 AUTO_DIET_LOCK = threading.Lock()
 AUTO_DIET_COOLDOWN = {}
+LAST_GOOD_GUESTVAR = {}
 STATE = {
     "vm_root": DEFAULT_VM_ROOT,
     "stagger_sec": 30,
@@ -450,13 +451,16 @@ def build_vm_row(vmx_path, info, is_running, data):
 
 
 def read_guestvar_single(vmx_path):
-    rc, out, _ = run_vmrun(["readVariable", vmx_path, "guestVar", "earnapp"], timeout=6, host_type="ws")
-    if rc != 0 or not out:
-        rc2, out2, _ = run_vmrun(["readVariable", vmx_path, "guestVar", "earnapp"], timeout=4, host_type="player")
-        if rc2 == 0 and out2:
-            return decode_guestinfo(out2)
-        return None
-    return decode_guestinfo(out)
+    for tout in (9, 8):
+        rc, out, _ = run_vmrun(["readVariable", vmx_path, "guestVar", "earnapp"], timeout=tout, host_type="ws")
+        if rc == 0 and out:
+            dec = decode_guestinfo(out)
+            if dec:
+                return dec
+    rc2, out2, _ = run_vmrun(["readVariable", vmx_path, "guestVar", "earnapp"], timeout=5, host_type="player")
+    if rc2 == 0 and out2:
+        return decode_guestinfo(out2)
+    return None
 
 
 def collect_fleet_snapshot():
@@ -466,15 +470,29 @@ def collect_fleet_snapshot():
 
     payload_map = {}
     if running_paths:
-        max_w = min(12, max(2, len(running_paths)))
+        max_w = min(6, max(2, len(running_paths)))
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_w) as ex:
             futs = {ex.submit(read_guestvar_single, p): p for p in running_paths}
             for fut in concurrent.futures.as_completed(futs):
                 p = futs[fut]
+                norm_p = os.path.normcase(os.path.abspath(p))
                 try:
-                    payload_map[os.path.normcase(os.path.abspath(p))] = fut.result()
+                    payload_map[norm_p] = fut.result()
                 except Exception:
-                    payload_map[os.path.normcase(os.path.abspath(p))] = None
+                    payload_map[norm_p] = None
+
+    now_ts = time.time()
+    with LOCK:
+        for k in list(LAST_GOOD_GUESTVAR.keys()):
+            if k not in running_set:
+                LAST_GOOD_GUESTVAR.pop(k, None)
+        for norm_p, val in list(payload_map.items()):
+            if val:
+                LAST_GOOD_GUESTVAR[norm_p] = (now_ts, val)
+            elif norm_p in LAST_GOOD_GUESTVAR:
+                prev_ts, prev_val = LAST_GOOD_GUESTVAR[norm_p]
+                if now_ts - prev_ts <= 600:
+                    payload_map[norm_p] = prev_val
 
     rows = []
     for p, info in discovered:
