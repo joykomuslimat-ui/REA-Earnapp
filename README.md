@@ -27,10 +27,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager
 
 ---
 
-## Yang Baru di v5.7 (`FLEET-WEB.bat` — Localhost Full No-GUI Web Dashboard)
+## Yang Baru di v5.7.2 (`FLEET-WEB.bat` — Localhost Full No-GUI Web Dashboard & Anti-Swap RAM Guard)
 - **Web Control Center Localhost (`FLEET-WEB.bat` / `fleet-web.py`, Python stdlib only, ~20 MB RAM)**:
   - Akses di `http://127.0.0.1:18787` (terkunci **localhost-only**, validasi `Host` header + CSRF token acak per sesi; password Windows VM hanya disimpan di RAM proses — tidak pernah ditulis ke disk atau GitHub).
-  - Kontrol penuh **tanpa buka layar GUI VMware**: Start `nogui` bertahap (HDD Queue auto-wait + RAM Guard), Stop/Hard Stop/Reboot, Diet `.vmx` (`512M`–`1024M`), **Status Detail**, **Ganti Proxy**, **Full Non-GUI (`gui-off` + matikan service berat)**, **Upgrade v5.6 langsung dari `win-install.ps1` lokal (0 KB download, 0% leak)**, **Auto-Link Cookie**, **New UUID**, dan **Custom PowerShell CMD**.
+  - Kontrol penuh **tanpa buka layar GUI VMware**: Start `nogui` bertahap (HDD Queue auto-wait + RAM Guard `1000 MB`), Stop/Hard Stop/Reboot, Diet `.vmx` (default aman **`768 MB`** untuk 64-bit GUI anti-swap HDD; `512 MB` khusus 32-bit atau Full Non-GUI `gui-off` + `v5.6`), **Status Detail**, **Ganti Proxy**, **Full Non-GUI (`gui-off` + matikan service berat)**, **Upgrade v5.6 langsung dari `win-install.ps1` lokal (0 KB download, 0% leak)**, **Auto-Link Cookie**, **New UUID**, dan **Custom PowerShell CMD**.
+  - Indikator peringatan otomatis **Guest RAM Kritis (`< 60 MB`)** di kolom `G-RAM` & banner atas agar VM yang kehabisan RAM tidak memicu swap `pagefile.sys` ke HDD.
   - Perbaikan tampilan `BW` negatif di `VM-MONITOR.bat` & `FLEET-WEB.bat` (ditampilkan bersih sebagai `N/A`).
 
 ## Yang Baru di v5.6 (Ultra-Light Fleet Mode 15+ VM, Zero-Popup `/S` Fix, & `FLEET-START-NOGUI.bat`)
@@ -79,7 +80,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager
 | `FLEET-START-NOGUI.bat` / `fleet-manager.ps1` | Launcher Multi-VM `nogui` bertahap v5.6 (tanpa tab layar, jeda aman anti HDD freeze, RAM Safety Guard, soft shutdown, & 1-klik Defender Exclusion PC Host). |
 | `VM-MONITOR.bat` / `vm-monitor.ps1` | Dashboard Multi-VM Fleet Monitor v5.6 paralel (baca `guestinfo.earnapp` semua VM ~1 detik, nama asli `.vmx` `displayName`, natural sort, deteksi `PROXY-DN` & `STALE`, guard `BW` minus -> `N/A`, export CSV). |
 | `HOST-PROXY-SHARE.bat` / `host-proxy-share.ps1` | Helper PC Host v5.6 untuk membuka proxy desktop lokal (`LokiProxy Desktop`, `922S5`, `PIA S5`) ke VMware secara aman (scan IPv4 & dual-stack `[::]`, Firewall khusus LAN/VMware, & bridge `127.0.0.1`). |
-| `DIET-VMX.bat` / `diet-vmx.ps1` | Optimizer `.vmx` aman v5.6 (matikan `.vmem`, GPU 3D, Audio, USB 2.0, ISO CD-ROM `sata`/`ide`/`scsi`, plus opsional `-RamMb 512`; otomatis skip VM running/suspended + auto-backup). |
+| `DIET-VMX.bat` / `diet-vmx.ps1` | Optimizer `.vmx` aman v5.7.2 (matikan `.vmem`, GPU 3D, Audio, USB 2.0, ISO CD-ROM `sata`/`ide`/`scsi`, plus opsional `-RamMb 768` untuk 64-bit GUI / `-RamMb 512` khusus Non-GUI `gui-off`; otomatis skip VM running/suspended + auto-backup). |
 
 ---
 

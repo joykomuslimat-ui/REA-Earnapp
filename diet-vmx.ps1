@@ -1,8 +1,8 @@
-# REA-EarnApp VMware VMX Safe Diet Optimizer (v5.6)
+# REA-EarnApp VMware VMX Safe Diet Optimizer (v5.7.2)
 # Mengoptimalkan file .vmx agar VM jauh lebih ringan di HDD/RAM Host
 # TANPA mengubah jaringan (ethernet), disk (nvme/scsi), UUID/MAC, CPU,
 # mouse/keyboard (usb_xhci tetap aman), atau VMware Tools / Clipboard / GuestInfo.
-# Opsional: gunakan -RamMb 512 (atau 640) untuk ikut mengecilkan alokasi RAM VM yang mati.
+# Opsional: gunakan -RamMb 768 (rekomendasi 64-bit GUI, anti-swap HDD) atau -RamMb 512 (KHUSUS 32-bit / Full Non-GUI gui-off).
 #
 # Keamanan otomatis:
 # - Otomatis SKIP VM yang sedang RUNNING (terdaftar di vmrun list atau ada file *.vmem aktif)
@@ -121,15 +121,19 @@ $SAFE_DIET_SETTINGS = [ordered]@{
 }
 
 Write-Host "======================================================================" -ForegroundColor Cyan
-Write-Host "  REA-EARNAPP VMX SAFE DIET OPTIMIZER (v5.6)" -ForegroundColor Cyan
+Write-Host "  REA-EARNAPP VMX SAFE DIET OPTIMIZER (v5.7.2)" -ForegroundColor Cyan
 Write-Host "  Hemat Disk HDD (.vmem OFF) + GPU 3D/VRAM/Audio OFF | Network & Tools Aman" -ForegroundColor DarkGray
 Write-Host "======================================================================" -ForegroundColor Cyan
 if ($RamMb -gt 0) {
     if ($RamMb -lt 512 -or $RamMb -gt 8192) {
-        Write-Host "[ERROR] -RamMb harus antara 512 sampai 8192 (contoh: -RamMb 512 atau -RamMb 640)." -ForegroundColor Red
+        Write-Host "[ERROR] -RamMb harus antara 512 sampai 8192 (contoh: -RamMb 768 untuk GUI, -RamMb 512 khusus Non-GUI/32-bit)." -ForegroundColor Red
         exit 1
     }
     Write-Host "[MODE] TARGET RAM OVERRIDE: memsize = ${RamMb} MB (hanya untuk VM yang mati)" -ForegroundColor Cyan
+    if ($RamMb -lt 700) {
+        Write-Host "[WARN] RAM < 700 MB pada Windows 64-bit mode GUI berisiko memicu SWAP ke HDD (Queue tinggi / VM freeze)!" -ForegroundColor Yellow
+        Write-Host "       Gunakan -RamMb 768 untuk VM 64-bit GUI, atau aktifkan Full Non-GUI (gui-off) + v5.6 sebelum memakai 512 MB." -ForegroundColor Yellow
+    }
 }
 if ($DryRun) { Write-Host "[MODE] DRY-RUN (simulasi saja, tidak mengubah file apa pun)" -ForegroundColor Yellow }
 if ($RestoreLatest) { Write-Host "[MODE] RESTORE BACKUP TERBARU" -ForegroundColor Yellow }
@@ -220,6 +224,9 @@ foreach ($ent in $vmxEntries) {
         }
     }
     if ($RamMb -ge 512) {
+        if ($RamMb -lt 700) {
+            Write-Host ("  [PERINGATAN RAM  ] {0,-24} -> RAM {1} MB rawan swap ke HDD jika masih mode GUI! Pastikan gui-off + v5.6 aktif atau pakai 768 MB." -f $name, $RamMb) -ForegroundColor Yellow
+        }
         if (Set-VmxKey $list "memsize" "$RamMb") {
             $changedKeys += "memsize=$RamMb"
         }

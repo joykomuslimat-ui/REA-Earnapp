@@ -34,7 +34,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-APP_VER = "v5.7"
+APP_VER = "v5.7.2"
 SCRIPT_DIR = Path(__file__).resolve().parent
 WIN_INSTALL_LOCAL = SCRIPT_DIR / "win-install.ps1"
 DIET_VMX_LOCAL = SCRIPT_DIR / "diet-vmx.ps1"
@@ -47,7 +47,7 @@ STATE = {
     "vm_root": DEFAULT_VM_ROOT,
     "stagger_sec": 30,
     "max_hdd_queue": 6,
-    "min_free_ram_mb": 700,
+    "min_free_ram_mb": 1000,
     "guest_user": "",
     "guest_pass": "",
 }
@@ -1129,9 +1129,9 @@ tr:hover td{background:#162033}
   <div class="field"><label>Target RAM per VM</label>
     <select id="mdRam">
       <option value="0">Jangan ubah RAM (cuma matikan .vmem / 3D / Audio)</option>
-      <option value="512" selected>512 MB (Wajib gui-off / Non-GUI)</option>
-      <option value="640">640 MB</option>
-      <option value="768">768 MB (Aman untuk GUI ringan)</option>
+      <option value="768" selected>768 MB (Rekomendasi 64-bit GUI -- Anti Swap HDD!)</option>
+      <option value="640">640 MB (64-bit ringan / SSD)</option>
+      <option value="512">512 MB (KHUSUS 32-bit x86 atau Full Non-GUI gui-off + v5.6!)</option>
       <option value="1024">1024 MB</option>
     </select>
   </div>
@@ -1242,6 +1242,11 @@ function renderTable(){
          </select>`
       : `<button class="sm" onclick="singlePowerIdx(${i},'start_gui')">GUI</button>`;
     const qNote = v.exclude_default ? ' <span class="badge b-warn">skip</span>' : '';
+    const gRamHtml = (v.guest_ram_free_mb !== null && v.guest_ram_free_mb < 60)
+      ? `<span style="color:var(--rose);font-weight:700" title="RAM di dalam VM kritis (<60 MB) -- rawan swap ke HDD! Naikkan ke 768 MB atau pakai gui-off!">${esc(v.guest_ram)} !</span>`
+      : (v.guest_ram_free_mb !== null && v.guest_ram_free_mb < 120)
+        ? `<span style="color:var(--amb)">${esc(v.guest_ram)}</span>`
+        : esc(v.guest_ram);
     return `<tr>
       <td><input type="checkbox" ${chk} onchange="toggleIdx(${i},this.checked)"></td>
       <td><strong>${esc(v.name)}</strong>${qNote}</td>
@@ -1254,7 +1259,7 @@ function renderTable(){
       <td style="color:${ipClr};font-weight:600">${esc(v.ip_status)}</td>
       <td class="mut" title="${esc(v.linked)}">${lkShort}</td>
       <td class="mono" style="color:var(--em);font-weight:700">${esc(v.earned_str)}</td>
-      <td class="mono">${esc(v.guest_ram)}</td>
+      <td class="mono">${gRamHtml}</td>
       <td class="mono mut">${esc(v.version)}</td>
       <td class="mono mut">${esc(v.age_str)}</td>
       <td><div class="acts">${pwrBtn}${guestBtns}</div></td>
@@ -1282,9 +1287,17 @@ async function refreshFleet(){
     document.getElementById('kHostSub').textContent = `RAM Free ${(h.ram_free_mb/1024).toFixed(1)}/${(h.ram_total_mb/1024).toFixed(1)} GB (${h.hdd_drive})`;
 
     const b = document.getElementById('hddBanner');
+    const lowRamVms = fleet.vms.filter(v => v.power==='RUNNING' && v.guest_ram_free_mb !== null && v.guest_ram_free_mb < 60);
+    const msgs = [];
+    if(lowRamVms.length > 0){
+      msgs.push(`[!] ${lowRamVms.length} VM kehabisan RAM di dalam guest (<60 MB free: ${lowRamVms.slice(0,4).map(x=>x.name).join(', ')}). Ini memicu swap pagefile ke HDD! Matikan lalu Diet .vmx ke 768 MB (untuk GUI) atau aktifkan Full Non-GUI (gui-off) + v5.6.`);
+    }
     if(h.hdd_queue > 15){
+      msgs.push(`[!] Disk ${h.hdd_drive} sedang antre tinggi (Queue=${h.hdd_queue}, ${h.hdd_disk_pct}%). Bila ada VM tampil NO-DATA/STALE, kurangi jumlah VM aktif atau naikkan RAM VM ke 768 MB agar tidak swap ke HDD.`);
+    }
+    if(msgs.length > 0){
       b.style.display = 'block';
-      b.textContent = `[!] Disk ${h.hdd_drive} sedang antre tinggi (Queue=${h.hdd_queue}, ${h.hdd_disk_pct}%). Bila ada VM tampil NO-DATA sementara, itu karena vmrun timeout saat disk sibuk -- pertimbangkan jalankan Full Non-GUI (gui-off) + Upgrade v5.6 atau pindah VM ke SSD NVMe.`;
+      b.textContent = msgs.join(' | ');
     } else { b.style.display = 'none'; }
 
     const as = document.getElementById('authState');
@@ -1426,7 +1439,7 @@ async function saveSettings(){
     vm_root: document.getElementById('sRoot').value.trim(),
     stagger_sec: parseInt(document.getElementById('sStag').value,10)||30,
     max_hdd_queue: parseInt(document.getElementById('sQ').value,10)||6,
-    min_free_ram_mb: parseInt(document.getElementById('sRam').value,10)||700,
+    min_free_ram_mb: parseInt(document.getElementById('sRam').value,10)||1000,
   });
   closeModal('mSettings');
   if(r.ok) refreshFleet(); else alert(r.error||'Gagal');
@@ -1582,7 +1595,7 @@ class FleetHandler(BaseHTTPRequestHandler):
                 STATE["vm_root"] = vr
                 STATE["stagger_sec"] = max(5, min(120, int(body.get("stagger_sec") or 30)))
                 STATE["max_hdd_queue"] = max(1, min(50, int(body.get("max_hdd_queue") or 6)))
-                STATE["min_free_ram_mb"] = max(300, min(8192, int(body.get("min_free_ram_mb") or 700)))
+                STATE["min_free_ram_mb"] = max(300, min(8192, int(body.get("min_free_ram_mb") or 1000)))
             self._send_json(200, {"ok": True})
         elif path == "/api/defender_exclude":
             with LOCK:

@@ -3,14 +3,14 @@
 # agar HDD tidak terkena boot-storm, lengkap dengan RAM Safety Guard, soft shutdown, & Defender exclusion.
 param(
     [string]$VmRoot = "E:\Virtual Machine",
-    [int]$DelaySec = 18,
+    [int]$DelaySec = 25,
     [int]$MinFreeRamMb = 1200,
     [switch]$StatusOnly
 )
 
 $ErrorActionPreference = "Continue"
 $ProgressPreference    = "SilentlyContinue"
-$APP_VER               = "v5.6"
+$APP_VER               = "v5.7.2"
 
 try { $Host.UI.RawUI.WindowTitle = "REA-EarnApp Multi-VM NOGUI Fleet Launcher ($APP_VER)" } catch {}
 
