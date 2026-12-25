@@ -34,7 +34,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-APP_VER = "v5.7.2"
+APP_VER = "v5.7.3"
 SCRIPT_DIR = Path(__file__).resolve().parent
 WIN_INSTALL_LOCAL = SCRIPT_DIR / "win-install.ps1"
 DIET_VMX_LOCAL = SCRIPT_DIR / "diet-vmx.ps1"
@@ -47,7 +47,7 @@ STATE = {
     "vm_root": DEFAULT_VM_ROOT,
     "stagger_sec": 30,
     "max_hdd_queue": 6,
-    "min_free_ram_mb": 1000,
+    "min_free_ram_mb": 0,
     "guest_user": "",
     "guest_pass": "",
 }
@@ -487,7 +487,7 @@ def collect_fleet_snapshot():
     }
     host_perf = get_host_perf()
     with LOCK:
-        auth_set = bool(STATE["guest_user"] and STATE["guest_pass"])
+        auth_set = bool(STATE["guest_user"])
         auth_user = STATE["guest_user"] if auth_set else ""
         cfg = {
             "vm_root": STATE["vm_root"],
@@ -562,8 +562,8 @@ def get_guest_creds():
 
 def run_guest_ps(vmx_path, vm_name, ps_body, timeout_sec=120, extra_files=None, secret_mask="", jid=None):
     gu, gp = get_guest_creds()
-    if not gu or not gp:
-        return (False, "Guest credentials belum diisi! Isi Guest User & Guest Pass di panel atas dulu.")
+    if not gu:
+        return (False, "Guest credentials belum diisi! Isi Guest User (dan Password bila ada) di panel atas dulu.")
 
     tag = uuid.uuid4().hex[:8]
     g_script = rf"C:\Windows\Temp\reafw_{tag}.ps1"
@@ -610,7 +610,7 @@ def run_guest_ps(vmx_path, vm_name, ps_body, timeout_sec=120, extra_files=None, 
         if rc != 0:
             hint = ""
             if re.search(r"(?i)invalid user|authentication|login", err + out):
-                hint = " (Cek Guest User/Pass Windows VM. Password kosong kadang ditolak VMware!)"
+                hint = " (Cek Guest User/Pass Windows VM. Bila password kosong ditolak Windows, set dulu via 'net user Admin 1234' di CMD VM!)"
             return (False, f"Gagal upload script ke {vm_name}: {err or out}{hint}")
 
         if jid:
@@ -689,9 +689,6 @@ def worker_power(jid, action, targets):
         name = info["name"]
         if action == "start_nogui":
             free_mb, _, _ = get_host_ram_mb()
-            if free_mb > 0 and free_mb < min_ram:
-                job_log(jid, f"[!] RAM SAFETY GUARD: Sisa RAM Host tinggal {free_mb} MB (< {min_ram} MB). Berhenti demi keamanan!")
-                break
             if idx > 1:
                 q = get_hdd_queue_fast()
                 waited = 0
@@ -699,7 +696,7 @@ def worker_power(jid, action, targets):
                     time.sleep(5)
                     waited += 5
                     q = get_hdd_queue_fast()
-                job_log(jid, f"  [HDD-wait {waited}s] Queue={q} | RAM Free={free_mb}MB")
+                job_log(jid, f"  [HDD-wait {waited}s] Queue={q} | Host RAM Free={free_mb}MB")
             job_log(jid, f"[{idx}/{len(targets)}] Starting {name} (nogui)...")
             rc, out, err = run_vmrun(["start", vmx, "nogui"], timeout=60)
             if rc == 0:
@@ -776,6 +773,9 @@ powercfg.exe -change -standby-timeout-ac 0 2>$null | Out-Null
 powercfg.exe -change -hibernate-timeout-ac 0 2>$null | Out-Null
 powercfg.exe -change -monitor-timeout-ac 0 2>$null | Out-Null
 powercfg.exe -h off 2>$null | Out-Null
+foreach ($rk in @('HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run','HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run')) {
+  Remove-ItemProperty -Path $rk -Name 'EarnApp' -EA SilentlyContinue
+}
 $svcs = @('vmmemctl','Themes','Audiosrv','AudioEndpointBuilder','Spooler','SysMain','WSearch','DiagTrack','WbioSrvc','MapsBroker','TabletInputService','WerSvc')
 $offCnt = 0
 foreach ($s in $svcs) {
@@ -785,7 +785,7 @@ foreach ($s in $svcs) {
     $offCnt++
   }
 }
-foreach ($req in @('BFE','mpssvc')) {
+foreach ($req in @('BFE','mpssvc','EarnAppTunnel','luminati_net_updater_win_earnapp_com')) {
   if (Get-Service -Name $req -EA SilentlyContinue) {
     Set-Service -Name $req -StartupType Automatic -EA SilentlyContinue
     Start-Service -Name $req -EA SilentlyContinue
@@ -805,8 +805,62 @@ if (Test-Path $cf) {
   [System.IO.File]::WriteAllText('C:\ProgramData\EarnAppTunnel\.reload', "reload`n", $u8)
 }
 Get-Process -Name 'earnapp' -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
-Write-Output "[+] Full Non-GUI aktif (Shell = cmd.exe /k ea-console, $offCnt service berat dimatikan, AUTO_HEADLESS=1, Kill-Switch tetap AKTIF)."
-Write-Output "[i] Reboot VM (tombol Reboot Soft) agar Desktop explorer.exe sepenuhnya hilang."
+Write-Output "[+] Full Non-GUI aktif (Shell = cmd.exe /k ea-console, autostart GUI EarnApp dihapus, $offCnt service berat dimatikan, AUTO_HEADLESS=1, Kill-Switch & EarnApp Service Automatic)."
+Write-Output "[i] Klik tombol 'Reboot (Soft)' agar Desktop explorer.exe hilang total & VM boot langsung ke CMD Administrator."
+"""
+            elif action == "upgrade_nongui":
+                if not WIN_INSTALL_LOCAL.is_file():
+                    job_log(jid, f"  [X] win-install.ps1 lokal tidak ditemukan di {WIN_INSTALL_LOCAL}")
+                    continue
+                tag_u = uuid.uuid4().hex[:8]
+                g_inst = rf"C:\Windows\Temp\win-install-{tag_u}.ps1"
+                extra_files = [(str(WIN_INSTALL_LOCAL), g_inst)]
+                timeout_sec = 480
+                ps_body = f"""
+$inst = '{g_inst}'
+try {{
+  $cf = 'C:\\ProgramData\\EarnAppTunnel\\proxy.conf'
+  if (-not (Test-Path $cf)) {{
+    Write-Output '[X] proxy.conf belum ada di VM ini. Gunakan instalasi baru dulu.'
+    exit 1
+  }}
+  $m = @{{}}
+  Get-Content $cf -Encoding UTF8 -EA SilentlyContinue | ForEach-Object {{
+    $l = $_.TrimStart([char]0xFEFF).TrimEnd("`r")
+    if ($l -match '^(\\w+)=(.*)$') {{ $m[$Matches[1]] = $Matches[2] }}
+  }}
+  $h = $m['PROXY_HOST']; $p = $m['PROXY_PORT']; $u = $m['PROXY_USER']; $pw = $m['PROXY_PASS']
+  $sc = if ($m['PROXY_SCHEME'] -and $m['PROXY_SCHEME'].ToLower() -eq 'http') {{ 'http' }} else {{ 'socks5' }}
+  $px = if ($u) {{ "${{sc}}://$([uri]::EscapeDataString($u)):$([uri]::EscapeDataString($pw))@${{h}}:${{p}}" }} else {{ "${{sc}}://${{h}}:${{p}}" }}
+  & $inst -ProxyInput $px
+  Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon' -Name 'Shell' -Value 'cmd.exe /k ea-console' -EA SilentlyContinue
+  powercfg.exe -change -standby-timeout-ac 0 2>$null | Out-Null
+  powercfg.exe -change -hibernate-timeout-ac 0 2>$null | Out-Null
+  powercfg.exe -change -monitor-timeout-ac 0 2>$null | Out-Null
+  powercfg.exe -h off 2>$null | Out-Null
+  foreach ($rk in @('HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run','HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run','HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run')) {{
+    Remove-ItemProperty -Path $rk -Name 'EarnApp' -EA SilentlyContinue
+  }}
+  $svcs = @('vmmemctl','Themes','Audiosrv','AudioEndpointBuilder','Spooler','SysMain','WSearch','DiagTrack','WbioSrvc','MapsBroker','TabletInputService','WerSvc')
+  $offCnt = 0
+  foreach ($s in $svcs) {{
+    if (Get-Service -Name $s -EA SilentlyContinue) {{
+      Stop-Service -Name $s -Force -EA SilentlyContinue
+      Set-Service -Name $s -StartupType Disabled -EA SilentlyContinue
+      $offCnt++
+    }}
+  }}
+  foreach ($req in @('BFE','mpssvc','EarnAppTunnel','luminati_net_updater_win_earnapp_com')) {{
+    if (Get-Service -Name $req -EA SilentlyContinue) {{
+      Set-Service -Name $req -StartupType Automatic -EA SilentlyContinue
+      Start-Service -Name $req -EA SilentlyContinue
+    }}
+  }}
+  Get-Process -Name 'earnapp' -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
+  Write-Output "[+] Upgrade v5.6 + Full Non-GUI selesai ($offCnt service berat OFF, Shell = cmd.exe /k ea-console). Klik 'Reboot (Soft)' agar explorer.exe hilang total!"
+}} finally {{
+  Remove-Item -Path $inst -Force -EA SilentlyContinue
+}}
 """
             elif action == "gui_on":
                 ps_body = r"""
@@ -968,7 +1022,7 @@ button.rose:hover{background:#991b1b}
 button.sm{padding:3px 6px;font-size:11px;border-radius:6px}
 .authbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin-bottom:12px}
 .authbar .left{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.kpis{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;margin-bottom:12px}
+.kpis{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-bottom:12px}
 @media(max-width:1100px){.kpis{grid-template-columns:repeat(3,1fr)}}
 @media(max-width:650px){.kpis{grid-template-columns:repeat(2,1fr)}}
 .kpi{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
@@ -1042,7 +1096,6 @@ tr:hover td{background:#162033}
     <div class="kpi"><div class="lbl">ONLINE</div><div class="val" style="color:var(--em)" id="kOn">-</div><div class="sub">Siap Earning</div></div>
     <div class="kpi"><div class="lbl">WAIT / STALE</div><div class="val" style="color:var(--amb)" id="kWait">-</div><div class="sub" id="kNoData">NO-DATA: -</div></div>
     <div class="kpi"><div class="lbl">DOWN / BLOCKED</div><div class="val" style="color:var(--rose)" id="kDown">-</div><div class="sub">Proxy / CUJO / IP</div></div>
-    <div class="kpi"><div class="lbl">Total Earned</div><div class="val" style="color:var(--cyan)" id="kEarn">$0.0000</div><div class="sub">Dari VM yang lapor</div></div>
     <div class="kpi"><div class="lbl">Host Health</div><div class="val" id="kHost">-</div><div class="sub" id="kHostSub">CPU / RAM / Queue</div></div>
   </div>
 
@@ -1058,7 +1111,8 @@ tr:hover td{background:#162033}
     <span style="width:1px;height:18px;background:var(--line);margin:0 2px"></span>
     <button class="pri sm" onclick="batchGuest('status')">Status Detail</button>
     <button class="pri sm" onclick="batchGuest('nongui')">Full Non-GUI (gui-off)</button>
-    <button class="em sm" onclick="batchGuest('upgrade_v56')">Upgrade v5.6</button>
+    <button class="em sm" onclick="batchGuest('upgrade_nongui')">1-Klik v5.6 + Non-GUI</button>
+    <button class="sm" onclick="batchGuest('upgrade_v56')">Upgrade v5.6</button>
     <button class="sm" onclick="openCustomCmd(selectedIds())">Custom CMD</button>
     <span style="flex:1"></span>
     <button class="sm" onclick="selectHealthy(false)">Pilih Running</button>
@@ -1143,7 +1197,6 @@ tr:hover td{background:#162033}
   <div class="field"><label>Folder VMware (VmRoot)</label><input id="sRoot"></div>
   <div class="field"><label>Jeda Antar Start NOGUI (detik)</label><input id="sStag" type="number" min="5" max="120"></div>
   <div class="field"><label>Batas Antrean Disk (auto-wait sebelum start VM berikutnya)</label><input id="sQ" type="number" min="1" max="50"></div>
-  <div class="field"><label>RAM Safety Guard Host (MB minimum bebas)</label><input id="sRam" type="number" min="300" max="8192"></div>
   <div class="field"><button class="sm pri" onclick="addDefenderExclusion()">Tambah Folder VM ke Defender Exclusion (butuh Admin)</button></div>
   <div class="modal-btns"><button onclick="closeModal('mSettings')">Batal</button><button class="em" onclick="saveSettings()">Simpan</button></div>
 </div></div>
@@ -1232,6 +1285,7 @@ function renderTable(){
          <select class="sm" style="padding:2px 4px;font-size:11px;width:62px" onchange="moreActIdx(this,${i})">
            <option value="">Lain...</option>
            <option value="nongui">Full Non-GUI (gui-off)</option>
+           <option value="upgrade_nongui">1-Klik v5.6 + Non-GUI</option>
            <option value="upgrade_v56">Upgrade v5.6</option>
            <option value="link_cookie">Auto-Link Cookie</option>
            <option value="new_node">Reset UUID Baru</option>
@@ -1281,7 +1335,6 @@ async function refreshFleet(){
     document.getElementById('kWait').textContent = s.wait;
     document.getElementById('kNoData').textContent = `NO-DATA: ${s.no_data}`;
     document.getElementById('kDown').textContent = s.down_blk;
-    document.getElementById('kEarn').textContent = '$' + s.total_earned.toFixed(4);
     const qStr = h.hdd_queue >= 0 ? `Q=${h.hdd_queue}` : 'Q=?';
     document.getElementById('kHost').textContent = `${h.cpu_pct}% | ${qStr}`;
     document.getElementById('kHostSub').textContent = `RAM Free ${(h.ram_free_mb/1024).toFixed(1)}/${(h.ram_total_mb/1024).toFixed(1)} GB (${h.hdd_drive})`;
@@ -1361,7 +1414,7 @@ async function batchGuest(act){
   if(!needAuth()) return;
   const ids = selectedIds();
   if(!ids.length) return alert('Centang minimal 1 VM dulu.');
-  if(act==='upgrade_v56' && !confirm(`Upgrade ${ids.length} VM ke v5.6 langsung dari win-install.ps1 lokal (0 KB download)?`)) return;
+  if((act==='upgrade_v56' || act==='upgrade_nongui') && !confirm(`Upgrade ${ids.length} VM ke v5.6` + (act==='upgrade_nongui'?' + Full Non-GUI (CMD Admin only)':'') + ` langsung dari win-install.ps1 lokal (0 KB download)?`)) return;
   const r = await apiPost('/api/guest',{action:act,vm_ids:ids});
   handleJobResp(r);
 }
@@ -1431,7 +1484,6 @@ function openSettings(){
   document.getElementById('sRoot').value = fleet.config.vm_root;
   document.getElementById('sStag').value = fleet.config.stagger_sec;
   document.getElementById('sQ').value = fleet.config.max_hdd_queue;
-  document.getElementById('sRam').value = fleet.config.min_free_ram_mb;
   document.getElementById('mSettings').style.display='flex';
 }
 async function saveSettings(){
@@ -1439,7 +1491,6 @@ async function saveSettings(){
     vm_root: document.getElementById('sRoot').value.trim(),
     stagger_sec: parseInt(document.getElementById('sStag').value,10)||30,
     max_hdd_queue: parseInt(document.getElementById('sQ').value,10)||6,
-    min_free_ram_mb: parseInt(document.getElementById('sRam').value,10)||1000,
   });
   closeModal('mSettings');
   if(r.ok) refreshFleet(); else alert(r.error||'Gagal');
@@ -1574,8 +1625,8 @@ class FleetHandler(BaseHTTPRequestHandler):
         if path == "/api/auth":
             u = str(body.get("user") or "").strip()
             p = str(body.get("pass") or "")
-            if not u or not p:
-                self._send_json(400, {"ok": False, "error": "Username dan password wajib diisi."})
+            if not u:
+                self._send_json(400, {"ok": False, "error": "Username Windows VM wajib diisi."})
                 return
             with LOCK:
                 STATE["guest_user"] = u
@@ -1595,7 +1646,7 @@ class FleetHandler(BaseHTTPRequestHandler):
                 STATE["vm_root"] = vr
                 STATE["stagger_sec"] = max(5, min(120, int(body.get("stagger_sec") or 30)))
                 STATE["max_hdd_queue"] = max(1, min(50, int(body.get("max_hdd_queue") or 6)))
-                STATE["min_free_ram_mb"] = max(300, min(8192, int(body.get("min_free_ram_mb") or 1000)))
+                STATE["min_free_ram_mb"] = 0
             self._send_json(200, {"ok": True})
         elif path == "/api/defender_exclude":
             with LOCK:
@@ -1637,12 +1688,12 @@ class FleetHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "job_id": jid})
         elif path == "/api/guest":
             action = str(body.get("action") or "")
-            if action not in ("status", "nongui", "gui_on", "proxy_change", "link_cookie", "new_node", "upgrade_v56", "custom_cmd"):
+            if action not in ("status", "nongui", "upgrade_nongui", "gui_on", "proxy_change", "link_cookie", "new_node", "upgrade_v56", "custom_cmd"):
                 self._send_json(400, {"ok": False, "error": "Aksi guest tidak valid"})
                 return
             gu, gp = get_guest_creds()
-            if not gu or not gp:
-                self._send_json(400, {"ok": False, "error": "Isi Guest User & Guest Pass di panel atas terlebih dahulu!"})
+            if not gu:
+                self._send_json(400, {"ok": False, "error": "Isi Guest User (dan Password bila ada) di panel atas terlebih dahulu!"})
                 return
             targets = resolve_allowed_vmx(body.get("vm_ids") or [])
             if not targets:

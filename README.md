@@ -27,11 +27,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager
 
 ---
 
-## Yang Baru di v5.7.2 (`FLEET-WEB.bat` — Localhost Full No-GUI Web Dashboard & Anti-Swap RAM Guard)
+## Yang Baru di v5.7.3 (`FLEET-WEB.bat` — Localhost Full No-GUI Web Dashboard, 1-Klik v5.6 + Non-GUI, Tanpa RAM Block)
 - **Web Control Center Localhost (`FLEET-WEB.bat` / `fleet-web.py`, Python stdlib only, ~20 MB RAM)**:
-  - Akses di `http://127.0.0.1:18787` (terkunci **localhost-only**, validasi `Host` header + CSRF token acak per sesi; password Windows VM hanya disimpan di RAM proses — tidak pernah ditulis ke disk atau GitHub).
-  - Kontrol penuh **tanpa buka layar GUI VMware**: Start `nogui` bertahap (HDD Queue auto-wait + RAM Guard `1000 MB`), Stop/Hard Stop/Reboot, Diet `.vmx` (default aman **`768 MB`** untuk 64-bit GUI anti-swap HDD; `512 MB` khusus 32-bit atau Full Non-GUI `gui-off` + `v5.6`), **Status Detail**, **Ganti Proxy**, **Full Non-GUI (`gui-off` + matikan service berat)**, **Upgrade v5.6 langsung dari `win-install.ps1` lokal (0 KB download, 0% leak)**, **Auto-Link Cookie**, **New UUID**, dan **Custom PowerShell CMD**.
-  - Indikator peringatan otomatis **Guest RAM Kritis (`< 60 MB`)** di kolom `G-RAM` & banner atas agar VM yang kehabisan RAM tidak memicu swap `pagefile.sys` ke HDD.
+  - Akses di `http://127.0.0.1:18787` (terkunci **localhost-only**, validasi `Host` header + CSRF token acak per sesi; kredensial Windows VM hanya disimpan di RAM proses — tidak pernah ditulis ke disk atau GitHub).
+  - Kontrol penuh **tanpa buka layar GUI VMware**: Start `nogui` bertahap (HDD Queue auto-wait, **tanpa blokir RAM Safety Guard**), Stop/Hard Stop/Reboot, Diet `.vmx` (default aman `768 MB` untuk GUI; `512 MB` khusus 32-bit / Full Non-GUI `gui-off` + `v5.6`), **Status Detail**, **Ganti Proxy**, **Full Non-GUI (`gui-off` — hapus autostart GUI EarnApp, ganti shell ke CMD Admin `ea-console`, matikan 12 service berat)**, **1-Klik v5.6 + Non-GUI (upload `win-install.ps1` lokal 0 KB download + aktifkan Non-GUI sekaligus)**, **Auto-Link Cookie**, **New UUID**, dan **Custom PowerShell CMD**.
+  - Indikator peringatan otomatis **Guest RAM Kritis (`< 60 MB`)** di kolom `G-RAM` & banner atas; tampilan KPI ringkas 5 kartu tanpa kartu Total Earned.
   - Perbaikan tampilan `BW` negatif di `VM-MONITOR.bat` & `FLEET-WEB.bat` (ditampilkan bersih sebagai `N/A`).
 
 ## Yang Baru di v5.6 (Ultra-Light Fleet Mode 15+ VM, Zero-Popup `/S` Fix, & `FLEET-START-NOGUI.bat`)

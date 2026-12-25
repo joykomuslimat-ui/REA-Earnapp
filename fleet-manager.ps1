@@ -4,13 +4,13 @@
 param(
     [string]$VmRoot = "E:\Virtual Machine",
     [int]$DelaySec = 25,
-    [int]$MinFreeRamMb = 1200,
+    [int]$MinFreeRamMb = 0,
     [switch]$StatusOnly
 )
 
 $ErrorActionPreference = "Continue"
 $ProgressPreference    = "SilentlyContinue"
-$APP_VER               = "v5.7.2"
+$APP_VER               = "v5.7.3"
 
 try { $Host.UI.RawUI.WindowTitle = "REA-EarnApp Multi-VM NOGUI Fleet Launcher ($APP_VER)" } catch {}
 
@@ -259,12 +259,12 @@ while ($true) {
         $useDelay = if ($dIn -match '^\d+$') { [int]$dIn } else { $DelaySec }
         if ($useDelay -lt 3) { $useDelay = 3 }
 
-        Write-Host ("  [*] Memulai {0} VM secara NOGUI bertahap (jeda {1}s, RAM guard {2} MB)..." -f $targets.Count, $useDelay, $MinFreeRamMb) -ForegroundColor Cyan
+        Write-Host ("  [*] Memulai {0} VM secara NOGUI bertahap (jeda {1}s)..." -f $targets.Count, $useDelay) -ForegroundColor Cyan
         $startedCnt = 0
         for ($i = 0; $i -lt $targets.Count; $i++) {
             $t = $targets[$i]
             $ramNow = Get-HostRamStatsMb
-            if ($ramNow.FreeMb -gt 0 -and $ramNow.FreeMb -lt $MinFreeRamMb) {
+            if ($MinFreeRamMb -gt 0 -and $ramNow.FreeMb -gt 0 -and $ramNow.FreeMb -lt $MinFreeRamMb) {
                 Write-Host ("  [!] RAM SAFETY GUARD: Sisa RAM fisik Host tinggal {0} MB (< {1} MB)!" -f $ramNow.FreeMb, $MinFreeRamMb) -ForegroundColor Red
                 $contRam = (Read-Host "      Tetap lanjutkan menyalakan $($t.Name)? (y/N)").Trim()
                 if ($contRam -notmatch '^[Yy]$') {
