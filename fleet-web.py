@@ -34,7 +34,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-APP_VER = "v6.0.2"
+APP_VER = "v6.1"
 SCRIPT_DIR = Path(__file__).resolve().parent
 WIN_INSTALL_LOCAL = SCRIPT_DIR / "win-install.ps1"
 DIET_VMX_LOCAL = SCRIPT_DIR / "diet-vmx.ps1"
@@ -46,6 +46,7 @@ LOCK = threading.Lock()
 AUTO_DIET_LOCK = threading.Lock()
 AUTO_DIET_COOLDOWN = {}
 LAST_GOOD_GUESTVAR = {}
+WD_SESSIONS = {}
 STATE = {
     "vm_root": DEFAULT_VM_ROOT,
     "stagger_sec": 30,
@@ -53,6 +54,7 @@ STATE = {
     "min_free_ram_mb": 0,
     "auto_diet": True,
     "auto_diet_ram_mb": 768,
+    "wd_return_ram_mb": 768,
     "guest_user": "",
     "guest_pass": "",
 }
@@ -320,14 +322,18 @@ def discover_fleet_vmx():
 
 def build_vm_row(vmx_path, info, is_running, data):
     name = info["name"]
+    vm_id = os.path.normcase(os.path.abspath(vmx_path))
     exclude_def = bool(re.search(r"(?i)rusak|broken|corrupt|template|base-clean", name))
+    with LOCK:
+        in_wd = vm_id in WD_SESSIONS
     row = {
-        "vm_id": os.path.normcase(os.path.abspath(vmx_path)),
+        "vm_id": vm_id,
         "vmx_path": vmx_path,
         "name": name,
         "power": "RUNNING" if is_running else ("SUSPENDED" if info["suspended"] else "STOPPED"),
         "ram_mb": info["ram_mb"],
         "diet_ok": info["diet_ok"],
+        "wd_mode": bool(in_wd or info["ram_mb"] >= 1536),
         "exclude_default": exclude_def,
         "state": "STOPPED" if not is_running else "NO-DATA",
         "egress_ip": "-",
@@ -520,6 +526,7 @@ def collect_fleet_snapshot():
             "min_free_ram_mb": STATE["min_free_ram_mb"],
             "auto_diet": bool(STATE["auto_diet"]),
             "auto_diet_ram_mb": int(STATE["auto_diet_ram_mb"]),
+            "wd_return_ram_mb": int(STATE["wd_return_ram_mb"]),
             "auth_set": auth_set,
             "auth_user": auth_user,
             "vmrun_ok": bool(VMRUN_EXE),
@@ -907,6 +914,174 @@ def worker_clone(jid, src_vmx, src_name, vm_root, clone_names, ram_mb, auto_star
 
     job_log(jid, f"Selesai Linked Clone: {ok_cnt}/{len(clone_names)} VM baru siap.")
     job_finish(jid, "done" if ok_cnt == len(clone_names) else "warn")
+
+
+def wait_vm_stopped(vm_id, max_sec=15):
+    for _ in range(max_sec):
+        if vm_id not in list_running_vmx():
+            return True
+        time.sleep(1)
+    return vm_id not in list_running_vmx()
+
+
+def worker_wd(jid, mode, vmx_path, vm_name, vm_id, return_ram_mb):
+    gu, gp = get_guest_creds()
+    if mode == "enter":
+        was_nongui = False
+        is_run = vm_id in list_running_vmx()
+        if is_run:
+            if gu:
+                job_log(jid, f"[1/4] Cek mode shell {vm_name} sebelum Power Off...")
+                ok_sh, out_sh = run_guest_ps(
+                    vmx_path, vm_name,
+                    "$sh=(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon' -Name Shell -EA SilentlyContinue).Shell; "
+                    "if($sh -and $sh -notmatch '(?i)explorer\\.exe'){ "
+                    "  Set-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon' -Name Shell -Value 'explorer.exe' -EA SilentlyContinue; "
+                    "  Write-Output 'WAS_NONGUI_RESTORED' "
+                    "} else { Write-Output 'ALREADY_GUI' }",
+                    timeout_sec=20,
+                )
+                if ok_sh and "WAS_NONGUI_RESTORED" in out_sh:
+                    was_nongui = True
+                    job_log(jid, f"  [+] {vm_name} sebelumnya Full Non-GUI -> Desktop dipulihkan sementara untuk WD.")
+            job_log(jid, f"[1/4] Power Off {vm_name} (hard)...")
+            rc_p, out_p, err_p = run_vmrun(["stop", vmx_path, "hard"], timeout=25)
+            if rc_p != 0 and not wait_vm_stopped(vm_id, 5):
+                job_log(jid, f"  [X] Gagal Power Off {vm_name}: {err_p or out_p}")
+                job_finish(jid, "error")
+                return
+            wait_vm_stopped(vm_id, 12)
+            job_log(jid, f"  [+] {vm_name} sudah Power Off.")
+        else:
+            job_log(jid, f"[1/4] {vm_name} sudah dalam keadaan mati.")
+
+        job_log(jid, f"[2/4] Menaikkan RAM {vm_name} ke 2048 MB (tetap DIET tanpa .vmem)...")
+        ok_d, d_lines = run_diet_single(vmx_path, 2048)
+        if not ok_d:
+            job_log(jid, f"  [X] Gagal set RAM 2048 MB: {' | '.join(d_lines[:3])}")
+            job_finish(jid, "error")
+            return
+        with LOCK:
+            WD_SESSIONS[vm_id] = {"was_nongui": was_nongui, "entered_at": time.time()}
+        job_log(jid, f"  [+] RAM {vm_name} = 2048 MB (DIET OK).")
+
+        job_log(jid, f"[3/4] Menyalakan {vm_name} dalam mode GUI (layar desktop)...")
+        rc_s, out_s, err_s = run_vmrun(["start", vmx_path, "gui"], timeout=60)
+        if rc_s != 0:
+            job_log(jid, f"  [X] Gagal start GUI: {err_s or out_s}")
+            job_finish(jid, "error")
+            return
+        job_log(jid, f"  [+] Layar VMware GUI {vm_name} terbuka (2048 MB)!")
+
+        if gu:
+            job_log(jid, f"[4/4] Menunggu Windows {vm_name} siap untuk auto-buka Chrome -> earnapp.com/dashboard...")
+            tools_ok = False
+            for _ in range(22):
+                rc_t, out_t, _ = run_vmrun(["checkToolsState", vmx_path], timeout=8)
+                if rc_t == 0 and "running" in out_t.lower():
+                    tools_ok = True
+                    break
+                time.sleep(4)
+            if tools_ok:
+                time.sleep(10)
+                chrome_cands = [
+                    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+                    rf"C:\Users\{gu}\AppData\Local\Google\Chrome\Application\chrome.exe",
+                ]
+                chrome_exe = ""
+                auth_fail = False
+                for cand in chrome_cands:
+                    rc_f, out_f, err_f = run_vmrun(
+                        ["-gu", gu, "-gp", gp, "fileExistsInGuest", vmx_path, cand],
+                        timeout=12, secret_mask=gp,
+                    )
+                    if rc_f == 0 and "exists" in out_f.lower():
+                        chrome_exe = cand
+                        break
+                    if re.search(r"(?i)invalid user|empty password|authentication", out_f + err_f):
+                        auth_fail = True
+                        break
+                if auth_fail:
+                    job_log(jid, f"  [i] Password Windows {vm_name} belum cocok/belum dipasang -- silakan klik ikon Chrome manual di layar VM.")
+                elif chrome_exe:
+                    rc_c, out_c, err_c = run_vmrun(
+                        [
+                            "-gu", gu, "-gp", gp, "runProgramInGuest", vmx_path,
+                            "-noWait", "-activeWindow", "-interactive",
+                            chrome_exe, "--new-window", "https://earnapp.com/dashboard",
+                        ],
+                        timeout=20, secret_mask=gp,
+                    )
+                    if rc_c == 0:
+                        job_log(jid, f"  [+] Chrome otomatis terbuka ke https://earnapp.com/dashboard!")
+                    else:
+                        job_log(jid, f"  [i] Auto-buka Chrome dilewati ({err_c or out_c}) -- silakan klik Chrome manual di layar VM.")
+                else:
+                    rc_c, out_c, err_c = run_vmrun(
+                        [
+                            "-gu", gu, "-gp", gp, "runProgramInGuest", vmx_path,
+                            "-noWait", "-activeWindow", "-interactive",
+                            r"C:\Windows\System32\cmd.exe", "/c", "start", "", "chrome", "https://earnapp.com/dashboard",
+                        ],
+                        timeout=20, secret_mask=gp,
+                    )
+                    if rc_c == 0:
+                        job_log(jid, f"  [+] Perintah buka Chrome dikirim ke desktop {vm_name}!")
+                    else:
+                        job_log(jid, f"  [i] Chrome tidak terdeteksi di path standar -- silakan buka browser manual di desktop {vm_name}.")
+            else:
+                job_log(jid, f"  [i] VMware Tools masih loading -- silakan buka Chrome manual di layar {vm_name}.")
+        else:
+            job_log(jid, f"[4/4] Guest Auth belum diisi -- silakan buka Chrome manual di layar {vm_name} (isi Guest Auth di kanan atas agar Chrome terbuka otomatis).")
+
+        job_log(jid, f"[+] MODE WD AKTIF di {vm_name}! Setelah selesai WD, klik tombol hijau 'Selesai WD' di baris {vm_name}.")
+        job_finish(jid, "done")
+        return
+
+    # mode == "exit" (Selesai WD -> Power Off -> Diet 768M -> Start NOGUI)
+    with LOCK:
+        sess = WD_SESSIONS.get(vm_id) or {}
+        was_nongui = bool(sess.get("was_nongui", False))
+    is_run = vm_id in list_running_vmx()
+    if is_run:
+        if was_nongui and gu:
+            job_log(jid, f"[1/3] Mengembalikan shell {vm_name} ke Full Non-GUI (cmd.exe /k ea-console)...")
+            run_guest_ps(
+                vmx_path, vm_name,
+                "Set-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon' -Name Shell -Value 'cmd.exe /k ea-console' -EA SilentlyContinue",
+                timeout_sec=15,
+            )
+        job_log(jid, f"[1/3] Power Off {vm_name} (hard)...")
+        rc_p, out_p, err_p = run_vmrun(["stop", vmx_path, "hard"], timeout=25)
+        if rc_p != 0 and not wait_vm_stopped(vm_id, 5):
+            job_log(jid, f"  [X] Gagal Power Off {vm_name}: {err_p or out_p}")
+            job_finish(jid, "error")
+            return
+        wait_vm_stopped(vm_id, 12)
+        job_log(jid, f"  [+] {vm_name} sudah Power Off.")
+    else:
+        job_log(jid, f"[1/3] {vm_name} sudah dalam keadaan mati.")
+
+    tgt_ram = return_ram_mb if (512 <= int(return_ram_mb or 0) <= 8192) else 768
+    job_log(jid, f"[2/3] Diet .vmx {vm_name} -> kembalikan RAM ke {tgt_ram} MB (.vmem OFF, 3D/Audio OFF)...")
+    ok_d, d_lines = run_diet_single(vmx_path, tgt_ram)
+    if not ok_d:
+        job_log(jid, f"  [X] Gagal Diet {vm_name}: {' | '.join(d_lines[:3])}")
+        job_finish(jid, "error")
+        return
+    with LOCK:
+        WD_SESSIONS.pop(vm_id, None)
+    job_log(jid, f"  [+] {vm_name} kembali ke {tgt_ram} MB (DIET OK)!")
+
+    job_log(jid, f"[3/3] Menyalakan kembali {vm_name} dalam mode NOGUI (background)...")
+    rc_s, out_s, err_s = run_vmrun(["start", vmx_path, "nogui"], timeout=60)
+    if rc_s == 0:
+        job_log(jid, f"  [+] {vm_name} STARTED (NOGUI, {tgt_ram} MB) -- kembali earning 24/7!")
+        job_finish(jid, "done")
+    else:
+        job_log(jid, f"  [X] Gagal start NOGUI {vm_name}: {err_s or out_s}")
+        job_finish(jid, "warn")
 
 
 def worker_diet(jid, targets, ram_mb):
@@ -1314,6 +1489,7 @@ button svg{width:14px;height:14px;flex-shrink:0}
 .btn-ghost.danger:hover{background:var(--rose-bg);border-color:var(--rose-bdr);color:#fda4af}
 .btn-ghost.ok:hover{background:var(--em-bg);border-color:var(--em-bdr);color:#34d399}
 .btn-ghost.sky:hover{background:var(--sky-bg);border-color:var(--sky-bdr);color:#7dd3fc}
+.btn-ghost.ind:hover{background:var(--ind-bg);border-color:var(--ind-bdr);color:#a5b4fc}
 .btn-sm{padding:5px 10px;font-size:12px;border-radius:7px}
 .auth-pill{padding:6px 11px;border-radius:999px;font-size:12px;background:var(--surf);border:1px solid var(--bdr)}
 .auth-pill.ok{border-color:var(--em-bdr);background:rgba(16,185,129,.08);color:#6ee7b7}
@@ -1394,6 +1570,7 @@ tbody tr:last-child td{border-bottom:none}
 .tag-xs.em{background:var(--em-bg);color:#34d399;border-color:var(--em-bdr)}
 .tag-xs.rose{background:var(--rose-bg);color:#fda4af;border-color:var(--rose-bdr)}
 .tag-xs.amb{background:var(--amb-bg);color:#fcd34d;border-color:var(--amb-bdr)}
+.tag-xs.ind{background:var(--ind-bg);color:#a5b4fc;border-color:var(--ind-bdr)}
 
 /* Status Badge */
 .st{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid transparent}
@@ -1583,7 +1760,6 @@ tbody tr:last-child td{border-bottom:none}
         <span class="bulk-sep"></span>
         <button class="btn-sm btn-em" onclick="batchPower('start_nogui')">Start NOGUI</button>
         <button class="btn-sm btn-rose" onclick="batchPower('stop_hard')">Power Off</button>
-        <button class="btn-sm" onclick="batchPower('stop_soft')">Stop Soft</button>
         <button class="btn-sm" onclick="batchPower('reset_soft')">Reboot</button>
         <button class="btn-sm" onclick="openDietModal()">Diet .vmx</button>
         <span class="bulk-sep"></span>
@@ -1727,14 +1903,23 @@ tbody tr:last-child td{border-bottom:none}
     <div class="field"><label>Batas Antrean Disk (Queue)</label><input id="sQ" type="number" min="1" max="50"></div>
   </div>
   <label class="chkline"><input type="checkbox" class="cb" id="sAutoDiet"> <span>Auto-Diet otomatis saat deteksi VM baru &amp; sebelum Start</span></label>
-  <div class="field" style="margin-top:8px"><label>Target RAM Auto-Diet VM Baru</label>
-    <select id="sAutoRam">
-      <option value="0">Jangan ubah RAM (.vmem / 3D / Audio saja)</option>
-      <option value="768">768 MB (Rekomendasi aman)</option>
-      <option value="640">640 MB</option>
-      <option value="512">512 MB (Khusus Non-GUI / v5.6)</option>
-      <option value="1024">1024 MB</option>
-    </select>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px">
+    <div class="field"><label>Target RAM Auto-Diet</label>
+      <select id="sAutoRam">
+        <option value="0">Jangan ubah RAM</option>
+        <option value="768">768 MB (Default)</option>
+        <option value="640">640 MB</option>
+        <option value="512">512 MB (Non-GUI)</option>
+        <option value="1024">1024 MB</option>
+      </select>
+    </div>
+    <div class="field"><label>RAM Kembali Setelah WD</label>
+      <select id="sWdRam">
+        <option value="768">768 MB (Default)</option>
+        <option value="640">640 MB</option>
+        <option value="512">512 MB (Non-GUI)</option>
+      </select>
+    </div>
   </div>
   <div class="field"><button class="btn-sm" style="width:100%" onclick="addDefenderExclusion()">Tambah Folder VM ke Windows Defender Exclusion (Admin)</button></div>
   <div class="modal-btns"><button onclick="closeModal('mSettings')">Batal</button><button class="btn-pri" onclick="saveSettings()">Simpan</button></div>
@@ -1896,6 +2081,16 @@ function openProxyIdx(i){const v=vmByIdx(i); if(v) openProxy(v.vm_id, v.name);}
 function openTermIdx(i){const v=vmByIdx(i); if(v) openTerm(v.vm_id, v.name);}
 function openInstallIdx(i){const v=vmByIdx(i); if(v) openInstall(v.vm_id, v.name);}
 function openCloneIdx(i){const v=vmByIdx(i); if(v) openCloneModal(v.vm_id);}
+function triggerWdIdx(i, mode){const v=vmByIdx(i); if(v) triggerWd(v.vm_id, v.name, mode);}
+
+async function triggerWd(id, name, mode){
+  const msg = mode === 'enter'
+    ? `Masuk Mode WD di ${name}?\n- Power Off -> Naikkan RAM ke 2 GB (2048M)\n- Nyalakan layar GUI + otomatis buka Chrome ke EarnApp`
+    : `Selesai WD di ${name}?\n- Power Off -> Diet RAM kembali ke ${(fleet && fleet.config && fleet.config.wd_return_ram_mb) || 768} MB\n- Nyalakan ulang mode NOGUI (background)`;
+  if(!confirm(msg)) return;
+  const r = await apiPost('/api/wd', {vm_id: id, mode: mode});
+  handleJobResp(r);
+}
 
 function openRowMenu(ev, i){
   ev.stopPropagation();
@@ -1907,7 +2102,12 @@ function openRowMenu(ev, i){
   closeMenus();
   if(was) return;
   m.dataset.key = key;
+  const wdMenuBtn = v.wd_mode
+    ? `<button class="menu-item em" onclick="rowAct(${i},'wd_exit')">Selesai WD (Diet 768M + NOGUI)</button>`
+    : `<button class="menu-item" style="color:#a5b4fc" onclick="rowAct(${i},'wd_enter')">Mode WD (2GB + GUI + Chrome)</button>`;
   m.innerHTML = `
+    ${wdMenuBtn}
+    <div class="menu-div"></div>
     <button class="menu-item" onclick="rowAct(${i},'status')">Status Detail</button>
     <button class="menu-item em" onclick="rowAct(${i},'upgrade_nongui')">1-Klik v5.6 + Non-GUI</button>
     <button class="menu-item" onclick="rowAct(${i},'fresh_install')">Install Baru / Ulang (v5.6)</button>
@@ -1917,14 +2117,13 @@ function openRowMenu(ev, i){
     <button class="menu-item" onclick="rowAct(${i},'new_node')">Reset UUID Baru</button>
     <button class="menu-item" onclick="rowAct(${i},'custom_cmd')">Batch PowerShell</button>
     <div class="menu-div"></div>
-    <button class="menu-item" onclick="rowAct(${i},'reset_soft')">Reboot (Soft)</button>
-    <button class="menu-item" onclick="rowAct(${i},'stop_soft')">Stop (Soft)</button>
+    <button class="menu-item" onclick="rowAct(${i},'reset_soft')">Reboot</button>
     <button class="menu-item" onclick="rowAct(${i},'gui_on')">Restore GUI (gui-on)</button>
     <button class="menu-item" onclick="rowAct(${i},'start_gui')">Buka Tab VMware GUI</button>
   `;
   m.classList.add('open');
   const r = ev.currentTarget.getBoundingClientRect();
-  const mw = 215, mh = m.offsetHeight || 340;
+  const mw = 225, mh = m.offsetHeight || 360;
   const left = Math.max(12, Math.min(window.innerWidth - mw - 12, r.right - mw));
   const top = (r.bottom + 6 + mh > window.innerHeight) ? Math.max(12, r.top - mh - 6) : (r.bottom + 6);
   m.style.left = left + 'px';
@@ -1935,6 +2134,8 @@ function rowAct(i, act){
   closeMenus();
   const v = vmByIdx(i);
   if(!v) return;
+  if(act==='wd_enter') return triggerWd(v.vm_id, v.name, 'enter');
+  if(act==='wd_exit') return triggerWd(v.vm_id, v.name, 'exit');
   if(act==='start_gui' || act==='reset_soft' || act==='stop_soft') return singlePower(v.vm_id, act);
   if(act==='fresh_install') return openInstall(v.vm_id, v.name);
   if(act==='custom_cmd') return openCustomCmd([v.vm_id], v.name);
@@ -2010,7 +2211,9 @@ function renderTable(){
     const isSel = selectedSet.has(v.vm_id);
     const dietBadge = v.diet_ok ? `<span style="color:var(--em)">DIET</span>` : `<span style="color:var(--rose);font-weight:600">NO-DIET</span>`;
     const verTxt = v.version && v.version !== '-' ? ` &middot; v${esc(v.version)}` : '';
-    const extraTag = v.exclude_default ? '<span class="tag-xs amb">skip</span>' : (/^win-1$/i.test(v.name) ? '<span class="tag-xs">master</span>' : '');
+    const isMaster = /^win-1$/i.test(v.name);
+    const wdTag = v.wd_mode ? '<span class="tag-xs ind">MODE WD</span>' : '';
+    const extraTag = (v.exclude_default ? '<span class="tag-xs amb">skip</span>' : (isMaster ? '<span class="tag-xs">master</span>' : '')) + (wdTag ? ' ' + wdTag : '');
     const peerTxt = v.power !== 'RUNNING' ? '<span class="mut">-</span>'
       : (v.jscid === 'DOWN' ? '<span class="tag-xs rose mono">PUTUS</span>'
         : (v.jscid === 'WAIT' ? '<span class="tag-xs amb mono">TUNGGU</span>'
@@ -2021,13 +2224,19 @@ function renderTable(){
       const instBtn = v.state === 'NO-DATA'
         ? `<button class="btn-sm btn-em" onclick="openInstallIdx(${i})">Install</button>`
         : '';
-      acts = `${instBtn}
+      const wdBtn = v.wd_mode
+        ? `<button class="btn-sm btn-em" onclick="triggerWdIdx(${i},'exit')" title="Selesai WD: Power Off -> Diet 768M -> Start NOGUI">Selesai WD</button>`
+        : (!isMaster ? `<button class="btn-ghost ind" onclick="triggerWdIdx(${i},'enter')" title="Mode WD: Power Off -> 2GB -> GUI + Auto-Chrome"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>WD</button>` : '');
+      acts = `${instBtn}${wdBtn}
         <button class="btn-ghost sky" onclick="openTermIdx(${i})" title="Buka Web CMD Terminal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>CMD</button>
         <button class="btn-ghost" onclick="openProxyIdx(${i})" title="Ganti Proxy"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>Proxy</button>
         <button class="btn-ghost danger" onclick="singlePowerIdx(${i},'stop_hard')" title="Power Off instan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>Off</button>
         <button class="btn-ghost" data-menu-btn="1" onclick="openRowMenu(event,${i})" title="Menu lainnya"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/><circle cx="5" cy="12" r="1.5"/></svg></button>`;
     } else {
-      acts = `
+      const wdStopBtn = v.wd_mode
+        ? `<button class="btn-sm btn-em" onclick="triggerWdIdx(${i},'exit')" title="Selesai WD: Diet 768M -> Start NOGUI">Selesai WD</button>`
+        : (!isMaster && !v.exclude_default ? `<button class="btn-ghost ind" onclick="triggerWdIdx(${i},'enter')" title="Mode WD: 2GB -> GUI + Auto-Chrome"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>WD</button>` : '');
+      acts = `${wdStopBtn}
         <button class="btn-ghost ok" onclick="singlePowerIdx(${i},'start_nogui')" title="Start NOGUI"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>Start</button>
         <button class="btn-ghost sky" onclick="openCloneIdx(${i})" title="Buat Linked Clone dari VM ini"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>Clone</button>
         <button class="btn-ghost" onclick="singlePowerIdx(${i},'start_gui')" title="Buka layar VMware GUI"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>GUI</button>`;
@@ -2304,6 +2513,7 @@ function openSettings(){
   document.getElementById('sQ').value = fleet.config.max_hdd_queue;
   document.getElementById('sAutoDiet').checked = !!fleet.config.auto_diet;
   document.getElementById('sAutoRam').value = String(fleet.config.auto_diet_ram_mb || 0);
+  document.getElementById('sWdRam').value = String(fleet.config.wd_return_ram_mb || 768);
   document.getElementById('mSettings').style.display='flex';
 }
 async function saveSettings(){
@@ -2313,6 +2523,7 @@ async function saveSettings(){
     max_hdd_queue: parseInt(document.getElementById('sQ').value,10)||6,
     auto_diet: document.getElementById('sAutoDiet').checked,
     auto_diet_ram_mb: parseInt(document.getElementById('sAutoRam').value,10)||0,
+    wd_return_ram_mb: parseInt(document.getElementById('sWdRam').value,10)||768,
   });
   closeModal('mSettings');
   if(r.ok) refreshFleet(); else alert(r.error||'Gagal');
@@ -2562,6 +2773,9 @@ class FleetHandler(BaseHTTPRequestHandler):
                 if "auto_diet_ram_mb" in body:
                     arm = int(body.get("auto_diet_ram_mb") or 0)
                     STATE["auto_diet_ram_mb"] = arm if (arm == 0 or (512 <= arm <= 8192)) else 768
+                if "wd_return_ram_mb" in body:
+                    wrm = int(body.get("wd_return_ram_mb") or 768)
+                    STATE["wd_return_ram_mb"] = wrm if (512 <= wrm <= 8192) else 768
             self._send_json(200, {"ok": True})
         elif path == "/api/defender_exclude":
             with LOCK:
@@ -2588,6 +2802,31 @@ class FleetHandler(BaseHTTPRequestHandler):
                 return
             jid = create_job(f"{action} ({len(targets)} VM)")
             threading.Thread(target=worker_power, args=(jid, action, targets), daemon=True).start()
+            self._send_json(200, {"ok": True, "job_id": jid})
+        elif path == "/api/wd":
+            mode = str(body.get("mode") or "").strip().lower()
+            if mode not in ("enter", "exit"):
+                self._send_json(400, {"ok": False, "error": "Mode WD harus 'enter' atau 'exit'."})
+                return
+            vid = str(body.get("vm_id") or "")
+            targets = resolve_allowed_vmx([vid])
+            if not targets:
+                self._send_json(400, {"ok": False, "error": "VM tidak ditemukan."})
+                return
+            vmx_p, info = targets[0]
+            if info.get("suspended"):
+                self._send_json(400, {"ok": False, "error": f"VM '{info['name']}' sedang dijeda (Suspended). Matikan penuh dulu."})
+                return
+            with LOCK:
+                ret_ram = int(STATE.get("wd_return_ram_mb") or 768)
+            norm_id = os.path.normcase(os.path.abspath(vmx_p))
+            title = f"mode_wd ({info['name']} -> 2GB GUI)" if mode == "enter" else f"selesai_wd ({info['name']} -> {ret_ram}M NOGUI)"
+            jid = create_job(title)
+            threading.Thread(
+                target=worker_wd,
+                args=(jid, mode, vmx_p, info["name"], norm_id, ret_ram),
+                daemon=True,
+            ).start()
             self._send_json(200, {"ok": True, "job_id": jid})
         elif path == "/api/clone":
             src_id = str(body.get("src_vm_id") or "")

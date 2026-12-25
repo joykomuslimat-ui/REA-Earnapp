@@ -27,12 +27,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager
 
 ---
 
-## Yang Baru di v6.0 (`FLEET-WEB.bat` — Obsidian Pro UI, 1-Klik Linked Clone, Auto-Diet, & Web Terminal)
+## Yang Baru di v6.1 (`FLEET-WEB.bat` — 1-Klik Mode WD 2GB + Auto-Chrome, Obsidian Pro UI, Linked Clone, & Bahasa Indonesia)
 - **VMware Fleet Localhost Dashboard (`FLEET-WEB.bat` / `fleet-web.py`, Python stdlib only, ~20 MB RAM)**:
   - Akses di `http://127.0.0.1:18787` (terkunci **localhost-only**, validasi `Host` header + CSRF token acak per sesi; kredensial Windows VM hanya disimpan di RAM proses — tidak pernah ditulis ke disk atau GitHub).
-  - **Obsidian Pro UI (v6.0)**: antarmuka gelap matte yang tenang & rapi dengan **custom dark checkbox**, ikon SVG tajam 100% offline, **5 kartu Bento KPI** (Mesin Aktif, Tunnel Online, Perlu Perhatian, PC Host CPU & Disk Queue, PC Host Memori), **tabel lega 7 kolom bergaya 2-baris** (tanpa `Earned`/`Linked`, bar Guest RAM halus, menu aksi melayang `...`), **bar aksi massal kontekstual** (muncul hanya saat VM dicentang), filter segmented + pencarian instan, serta modal `Guest Auth` + 1-klik `Copy Setup Pass`.
-  - **1-Klik Linked Clone dari Website (`Clone` di baris VM induk & `+ Linked Clone` di header)**: buat **1–10 Linked Clone sekaligus** langsung dari VM utama (mis. `win-1`) via `vmrun clone ... linked` tanpa pernah membuka aplikasi VMware Workstation — lengkap dengan saran nama urut otomatis, Auto-Diet `.vmx` otomatis, opsi langsung `Start NOGUI`, dan auto-refresh tabel begitu selesai.
-  - **Auto-Diet `.vmx` Otomatis (ON secara default)** saat sync/refresh maupun tepat sebelum Start, **Power Off instan (`Off`)**, **Web Terminal (`CMD Admin` / `PowerShell`)**, **1-Klik Install VM Baru (`0 KB` download dari `win-install.ps1` lokal)**, dan **1-Klik v5.6 + Non-GUI**.
+  - **1-Klik Mode WD (`WD` -> `Selesai WD`)**:
+    - Klik **`WD`** di baris VM mana pun -> otomatis **Power Off instan** -> naikkan RAM ke **`2048 MB`** (tetap DIET tanpa `.vmem`) -> nyalakan layar **`GUI`** -> otomatis tunggu Windows siap & buka **Chrome langsung ke `https://earnapp.com/dashboard`** (bila Guest Auth aktif; VM Non-GUI otomatis dipulihkan Desktop sementara).
+    - Baris VM yang sedang `2048M` otomatis diberi badge **`MODE WD`** + tombol hijau **`Selesai WD`** -> 1 klik otomatis **Power Off instan** -> **Diet RAM kembali ke `768 MB`** -> nyalakan ulang **`NOGUI`** di background!
+  - **Obsidian Pro UI (v6.0–v6.1) + Status Bahasa Indonesia**: antarmuka gelap matte tenang dengan **custom dark checkbox**, ikon SVG 100% offline, **5 kartu Bento KPI**, **tabel 7 kolom 2-baris** (tanpa `Earned`/`Linked`, status **`Telat Lapor`**, **`Proxy Mati`**, **`Tunnel Mati`**, **`Mati`**, **`BERSIH`**, anti-kedip `Belum Setup`), **menu aksi `...` melayang**, **bar aksi massal kontekstual**, & modal `Guest Auth` + 1-klik `Copy Setup Pass`.
+  - **1-Klik Linked Clone (`+ Linked Clone` / `Clone`)**, **Auto-Diet `.vmx` otomatis**, **Power Off instan (`Off`)**, **Web Terminal (`CMD`)**, **1-Klik Install VM Baru (`Install`)**, dan **1-Klik v5.6 + Non-GUI**.
 
 ## Yang Baru di v5.6 (Ultra-Light Fleet Mode 15+ VM, Zero-Popup `/S` Fix, & `FLEET-START-NOGUI.bat`)
 - **Zero-Popup Silent Install `/S` untuk HDD Sibuk (`win-install.ps1` Step 3 & Step 8)**:
