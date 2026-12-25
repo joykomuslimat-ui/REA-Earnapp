@@ -27,12 +27,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager
 
 ---
 
-## Yang Baru di v5.7.3 (`FLEET-WEB.bat` — Localhost Full No-GUI Web Dashboard, 1-Klik v5.6 + Non-GUI, Tanpa RAM Block)
+## Yang Baru di v5.8 (`FLEET-WEB.bat` — Auto-Diet VM Baru Otomatis, Web CMD Terminal Interaktif, & 1-Klik Install VM Baru)
 - **Web Control Center Localhost (`FLEET-WEB.bat` / `fleet-web.py`, Python stdlib only, ~20 MB RAM)**:
   - Akses di `http://127.0.0.1:18787` (terkunci **localhost-only**, validasi `Host` header + CSRF token acak per sesi; kredensial Windows VM hanya disimpan di RAM proses — tidak pernah ditulis ke disk atau GitHub).
-  - Kontrol penuh **tanpa buka layar GUI VMware**: Start `nogui` bertahap (HDD Queue auto-wait, **tanpa blokir RAM Safety Guard**), Stop/Hard Stop/Reboot, Diet `.vmx` (default aman `768 MB` untuk GUI; `512 MB` khusus 32-bit / Full Non-GUI `gui-off` + `v5.6`), **Status Detail**, **Ganti Proxy**, **Full Non-GUI (`gui-off` — hapus autostart GUI EarnApp, ganti shell ke CMD Admin `ea-console`, matikan 12 service berat)**, **1-Klik v5.6 + Non-GUI (upload `win-install.ps1` lokal 0 KB download + aktifkan Non-GUI sekaligus)**, **Auto-Link Cookie**, **New UUID**, dan **Custom PowerShell CMD**.
-  - Indikator peringatan otomatis **Guest RAM Kritis (`< 60 MB`)** di kolom `G-RAM` & banner atas; tampilan KPI ringkas 5 kartu tanpa kartu Total Earned.
-  - Perbaikan tampilan `BW` negatif di `VM-MONITOR.bat` & `FLEET-WEB.bat` (ditampilkan bersih sebagai `N/A`).
+  - **Auto-Diet `.vmx` Otomatis (ON secara default)**: begitu ada VM baru (`STOPPED` & belum DIET) terdeteksi saat sync/refresh **maupun tepat sebelum `Start NOGUI`/`Start GUI`**, sistem otomatis menjalankan `diet-vmx.ps1` (matikan `.vmem`, GPU 3D, Audio, USB 2.0, CD-ROM, + RAM target default `768 MB`, auto-backup, 100% aman tidak pernah menyentuh VM running/suspended).
+  - **Web CMD Terminal Interaktif (tombol `CMD` langsung di tiap baris VM)**: jalankan perintah `CMD (Admin)` atau `PowerShell` langsung di browser untuk masing-masing VM tanpa membuka layar VMware (mendukung riwayat panah atas/bawah + tombol cepat `earnapp-status`, `gui-off`, `ipconfig`, `whoami`).
+  - **1-Klik Install VM Baru (`Install` untuk VM `NO-DATA`)**: isi Proxy (+ opsional Cookie & Nama Device) langsung di web -> otomatis upload `win-install.ps1` lokal (`0 KB` download), install v5.6, aktifkan **Full Non-GUI**, dan opsional **Reboot (Soft)** otomatis.
+  - **Start `nogui` bertahap tanpa blokir RAM Safety Guard** (tetap menjaga jeda HDD Queue), **1-Klik v5.6 + Non-GUI**, **Full Non-GUI (`gui-off`)**, **Ganti Proxy**, **Auto-Link Cookie**, **New UUID**, indikator **Guest RAM Kritis (`< 60 MB`)**, tampilan ringkas 5 kartu KPI, & perbaikan `BW` negatif -> `N/A`.
 
 ## Yang Baru di v5.6 (Ultra-Light Fleet Mode 15+ VM, Zero-Popup `/S` Fix, & `FLEET-START-NOGUI.bat`)
 - **Zero-Popup Silent Install `/S` untuk HDD Sibuk (`win-install.ps1` Step 3 & Step 8)**:

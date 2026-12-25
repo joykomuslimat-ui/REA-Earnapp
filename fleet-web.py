@@ -34,7 +34,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-APP_VER = "v5.7.3"
+APP_VER = "v5.8"
 SCRIPT_DIR = Path(__file__).resolve().parent
 WIN_INSTALL_LOCAL = SCRIPT_DIR / "win-install.ps1"
 DIET_VMX_LOCAL = SCRIPT_DIR / "diet-vmx.ps1"
@@ -43,11 +43,15 @@ DEFAULT_PORT = 18787
 CSRF_TOKEN = secrets.token_urlsafe(24)
 
 LOCK = threading.Lock()
+AUTO_DIET_LOCK = threading.Lock()
+AUTO_DIET_COOLDOWN = {}
 STATE = {
     "vm_root": DEFAULT_VM_ROOT,
     "stagger_sec": 30,
     "max_hdd_queue": 6,
     "min_free_ram_mb": 0,
+    "auto_diet": True,
+    "auto_diet_ram_mb": 768,
     "guest_user": "",
     "guest_pass": "",
 }
@@ -494,11 +498,14 @@ def collect_fleet_snapshot():
             "stagger_sec": STATE["stagger_sec"],
             "max_hdd_queue": STATE["max_hdd_queue"],
             "min_free_ram_mb": STATE["min_free_ram_mb"],
+            "auto_diet": bool(STATE["auto_diet"]),
+            "auto_diet_ram_mb": int(STATE["auto_diet_ram_mb"]),
             "auth_set": auth_set,
             "auth_user": auth_user,
             "vmrun_ok": bool(VMRUN_EXE),
             "win_install_ok": WIN_INSTALL_LOCAL.is_file(),
         }
+    maybe_trigger_auto_diet(rows)
     return {
         "version": APP_VER,
         "ts": int(time.time()),
@@ -655,6 +662,74 @@ def run_guest_ps(vmx_path, vm_name, ps_body, timeout_sec=120, extra_files=None, 
                 pass
 
 
+def run_diet_single(vmx_path, ram_mb):
+    if not DIET_VMX_LOCAL.is_file():
+        return (False, [f"[X] diet-vmx.ps1 tidak ditemukan di {DIET_VMX_LOCAL}"])
+    cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(DIET_VMX_LOCAL), "-SingleVmx", vmx_path]
+    if ram_mb and ram_mb >= 512:
+        cmd += ["-RamMb", str(ram_mb)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30, creationflags=0x08000000)
+        lines = [ln.strip() for ln in (r.stdout or "").splitlines() if ln.strip() and not ln.startswith("===") and not ln.startswith("---")]
+        return (r.returncode == 0, lines)
+    except Exception as e:
+        return (False, [f"[X] Error diet-vmx: {e}"])
+
+
+def maybe_trigger_auto_diet(rows):
+    if not DIET_VMX_LOCAL.is_file():
+        return
+    with LOCK:
+        if not STATE.get("auto_diet"):
+            return
+        ram_mb = int(STATE.get("auto_diet_ram_mb") or 0)
+    now = time.time()
+    todo = []
+    with AUTO_DIET_LOCK:
+        for r in rows:
+            if r["power"] == "STOPPED" and not r["diet_ok"]:
+                last_try = AUTO_DIET_COOLDOWN.get(r["vm_id"], 0)
+                if now - last_try >= 300:
+                    AUTO_DIET_COOLDOWN[r["vm_id"]] = now
+                    todo.append((r["vmx_path"], r["name"]))
+    if not todo:
+        return
+
+    def _run_bg(items, target_ram):
+        jid = create_job(f"auto_diet ({len(items)} VM baru)")
+        job_log(jid, f"[AUTO-DIET] Terdeteksi {len(items)} VM STOPPED yang belum DIET -- menjalankan diet otomatis...")
+        ok_n = 0
+        for vmx_p, v_nm in items:
+            ok_d, lines = run_diet_single(vmx_p, target_ram)
+            if ok_d:
+                ok_n += 1
+            job_log(jid, f"  [{'+' if ok_d else 'X'}] {v_nm}" + (f" (RAM={target_ram}M)" if target_ram else ""))
+            for ln in lines[:4]:
+                job_log(jid, "      " + ln)
+        job_log(jid, f"[AUTO-DIET] Selesai: {ok_n}/{len(items)} VM baru siap dinyalakan (NOGUI).")
+        job_finish(jid, "done" if ok_n == len(items) else "warn")
+
+    threading.Thread(target=_run_bg, args=(todo, ram_mb), daemon=True).start()
+
+
+def ensure_diet_before_start(jid, vmx_path, vm_name):
+    with LOCK:
+        if not STATE.get("auto_diet"):
+            return
+        ram_mb = int(STATE.get("auto_diet_ram_mb") or 0)
+    cur = read_vmx_info(vmx_path)
+    if cur["diet_ok"] or cur["suspended"]:
+        return
+    if os.path.normcase(os.path.abspath(vmx_path)) in list_running_vmx():
+        return
+    job_log(jid, f"  [AUTO-DIET] {vm_name} belum DIET -> mengoptimalkan .vmx sebelum Start...")
+    ok_d, lines = run_diet_single(vmx_path, ram_mb)
+    for ln in lines[:3]:
+        job_log(jid, "    " + ln)
+    if not ok_d:
+        job_log(jid, f"  [!] Auto-diet {vm_name} gagal, tetap melanjutkan Start...")
+
+
 def worker_power(jid, action, targets):
     with LOCK:
         stagger = int(STATE["stagger_sec"])
@@ -688,6 +763,7 @@ def worker_power(jid, action, targets):
     for idx, (vmx, info) in enumerate(targets, 1):
         name = info["name"]
         if action == "start_nogui":
+            ensure_diet_before_start(jid, vmx, name)
             free_mb, _, _ = get_host_ram_mb()
             if idx > 1:
                 q = get_hdd_queue_fast()
@@ -707,6 +783,7 @@ def worker_power(jid, action, targets):
             if idx < len(targets):
                 time.sleep(max(3, stagger))
         elif action == "start_gui":
+            ensure_diet_before_start(jid, vmx, name)
             job_log(jid, f"[{idx}/{len(targets)}] Membuka GUI tab untuk {name}...")
             rc, out, err = run_vmrun(["start", vmx, "gui"], timeout=60)
             if rc == 0:
@@ -959,6 +1036,94 @@ try {{
   Remove-Item -Path $inst -Force -EA SilentlyContinue
 }}
 """
+            elif action == "fresh_install":
+                px = (params.get("proxy") or "").strip()
+                cookie = (params.get("cookie") or "").strip()
+                dev_name = (params.get("device_name") or name).strip()
+                apply_ng = bool(params.get("apply_nongui", True))
+                auto_rb = bool(params.get("auto_reboot", False))
+                if not px:
+                    job_log(jid, "  [X] Proxy wajib diisi untuk Install Baru!")
+                    continue
+                if not WIN_INSTALL_LOCAL.is_file():
+                    job_log(jid, f"  [X] win-install.ps1 lokal tidak ditemukan di {WIN_INSTALL_LOCAL}")
+                    continue
+                secret_mask = px
+                if "://" in px and "@" in px:
+                    creds = px.split("://", 1)[1].rsplit("@", 1)[0]
+                    if ":" in creds:
+                        secret_mask = creds.split(":", 1)[1] or px
+                else:
+                    parts = px.split(":")
+                    if len(parts) >= 4:
+                        secret_mask = parts[3] or px
+                tag_f = uuid.uuid4().hex[:8]
+                g_inst = rf"C:\Windows\Temp\win-install-{tag_f}.ps1"
+                g_px = rf"C:\Windows\Temp\reapx-{tag_f}.txt"
+                g_ck = rf"C:\Windows\Temp\reack-{tag_f}.txt"
+                fd_p, tmp_p = tempfile.mkstemp(prefix=f"reapx_{tag_f}_", suffix=".txt")
+                with os.fdopen(fd_p, "w", encoding="utf-8", newline="") as fp:
+                    fp.write(px)
+                extra_host_tmp = tmp_p
+                extra_files = [(str(WIN_INSTALL_LOCAL), g_inst), (tmp_p, g_px)]
+                tmp_ck_host = None
+                if cookie:
+                    fd_c, tmp_ck_host = tempfile.mkstemp(prefix=f"reack_{tag_f}_", suffix=".txt")
+                    with os.fdopen(fd_c, "w", encoding="utf-8", newline="") as fc:
+                        fc.write(cookie)
+                    extra_files.append((tmp_ck_host, g_ck))
+                safe_dn = dev_name.replace("'", "''")
+                ng_snippet = (
+                    "  Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon' -Name 'Shell' -Value 'cmd.exe /k ea-console' -EA SilentlyContinue\n"
+                    "  powercfg.exe -change -standby-timeout-ac 0 2>$null | Out-Null\n"
+                    "  powercfg.exe -change -hibernate-timeout-ac 0 2>$null | Out-Null\n"
+                    "  powercfg.exe -change -monitor-timeout-ac 0 2>$null | Out-Null\n"
+                    "  powercfg.exe -h off 2>$null | Out-Null\n"
+                    "  foreach ($rk in @('HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run','HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run','HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run')) { Remove-ItemProperty -Path $rk -Name 'EarnApp' -EA SilentlyContinue }\n"
+                    "  foreach ($s in @('vmmemctl','Themes','Audiosrv','AudioEndpointBuilder','Spooler','SysMain','WSearch','DiagTrack','WbioSrvc','MapsBroker','TabletInputService','WerSvc')) { if (Get-Service -Name $s -EA SilentlyContinue) { Stop-Service -Name $s -Force -EA SilentlyContinue; Set-Service -Name $s -StartupType Disabled -EA SilentlyContinue } }\n"
+                    "  foreach ($req in @('BFE','mpssvc','EarnAppTunnel','luminati_net_updater_win_earnapp_com')) { if (Get-Service -Name $req -EA SilentlyContinue) { Set-Service -Name $req -StartupType Automatic -EA SilentlyContinue; Start-Service -Name $req -EA SilentlyContinue } }\n"
+                    "  Get-Process -Name 'earnapp' -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue\n"
+                    "  Write-Output '[+] Full Non-GUI (Shell = cmd.exe /k ea-console + 12 service berat OFF) diaktifkan.'\n"
+                ) if apply_ng else ""
+                timeout_sec = 540
+                ps_body = f"""
+$inst = '{g_inst}'
+$pxFile = '{g_px}'
+$ckFile = '{g_ck}'
+try {{
+  $px = (Get-Content -Path $pxFile -Raw -Encoding UTF8 -EA Stop).Trim()
+  $ip = @{{ ProxyInput = $px; Headless = $true }}
+  if (Test-Path $ckFile) {{
+    $ck = (Get-Content -Path $ckFile -Raw -Encoding UTF8 -EA SilentlyContinue).Trim()
+    if ($ck) {{ $ip['EarnAppToken'] = $ck }}
+  }}
+  if ('{safe_dn}') {{ $ip['DeviceName'] = '{safe_dn}' }}
+  & $inst @ip
+{ng_snippet}
+}} finally {{
+  Remove-Item -Path $inst,$pxFile,$ckFile -Force -EA SilentlyContinue
+}}
+"""
+                try:
+                    ok, out_txt = run_guest_ps(
+                        vmx, name, ps_body, timeout_sec=timeout_sec, extra_files=extra_files, secret_mask=secret_mask, jid=jid
+                    )
+                    if cookie and out_txt:
+                        out_txt = out_txt.replace(cookie, "********")
+                    for ln in out_txt.splitlines():
+                        job_log(jid, f"  {ln}")
+                    if ok and auto_rb:
+                        job_log(jid, f"  [*] Mengirim Reboot (Soft) ke {name} agar Full Non-GUI langsung aktif...")
+                        rc_rb, _, err_rb = run_vmrun(["reset", vmx, "soft"], timeout=60)
+                        job_log(jid, f"  [{'+' if rc_rb == 0 else '!'}] Reboot {name}: {'OK' if rc_rb == 0 else err_rb}")
+                    job_log(jid, f"{'[+]' if ok else '[X]'} {name} fresh_install selesai.")
+                finally:
+                    if tmp_ck_host and os.path.isfile(tmp_ck_host):
+                        try:
+                            os.remove(tmp_ck_host)
+                        except OSError:
+                            pass
+                continue
             elif action == "custom_cmd":
                 cmd_text = (params.get("command") or "").strip()
                 if not cmd_text:
@@ -1055,6 +1220,13 @@ tr:hover td{background:#162033}
 .modal-btns{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
 .acts{display:flex;gap:4px;align-items:center}
 .mut{color:var(--mut)}
+.modal.wide{max-width:780px}
+.term-box{background:#030712;border:1px solid #1e293b;border-radius:10px;padding:10px 12px;height:340px;overflow:auto;font-family:Consolas,ui-monospace,monospace;font-size:12px;line-height:1.45;color:#e2e8f0;white-space:pre-wrap;word-break:break-word;margin-bottom:8px}
+.term-chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.term-bar{display:flex;gap:6px;align-items:center}
+.term-bar input{flex:1;font-family:Consolas,ui-monospace,monospace;font-size:12.5px}
+.chkline{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--txt);margin:6px 0}
+.chkline input{width:auto}
 </style>
 </head>
 <body>
@@ -1064,6 +1236,7 @@ tr:hover td{background:#162033}
       <h1>REA-EarnApp Fleet Control</h1>
       <span class="pill">__APP_VER__</span>
       <span class="pill em">LOCALHOST ONLY</span>
+      <span class="pill em" id="autoDietPill">AUTO-DIET ON</span>
       <span class="pill" id="lastSync">Loading...</span>
     </div>
     <div class="controls">
@@ -1197,8 +1370,56 @@ tr:hover td{background:#162033}
   <div class="field"><label>Folder VMware (VmRoot)</label><input id="sRoot"></div>
   <div class="field"><label>Jeda Antar Start NOGUI (detik)</label><input id="sStag" type="number" min="5" max="120"></div>
   <div class="field"><label>Batas Antrean Disk (auto-wait sebelum start VM berikutnya)</label><input id="sQ" type="number" min="1" max="50"></div>
+  <div class="field">
+    <label class="chkline"><input type="checkbox" id="sAutoDiet"> <span>Auto-Diet otomatis saat deteksi VM baru (STOPPED) & sebelum Start</span></label>
+  </div>
+  <div class="field"><label>Target RAM saat Auto-Diet VM baru</label>
+    <select id="sAutoRam">
+      <option value="0">Jangan ubah RAM (hanya matikan .vmem / 3D / Audio)</option>
+      <option value="768">768 MB (Rekomendasi aman untuk GUI & kloningan baru)</option>
+      <option value="640">640 MB</option>
+      <option value="512">512 MB (KHUSUS 32-bit / Full Non-GUI gui-off + v5.6)</option>
+      <option value="1024">1024 MB</option>
+    </select>
+  </div>
   <div class="field"><button class="sm pri" onclick="addDefenderExclusion()">Tambah Folder VM ke Defender Exclusion (butuh Admin)</button></div>
   <div class="modal-btns"><button onclick="closeModal('mSettings')">Batal</button><button class="em" onclick="saveSettings()">Simpan</button></div>
+</div></div>
+
+<div class="modal-bg" id="mTerm"><div class="modal wide">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap">
+    <h3 style="margin:0">Web CMD Terminal: <span id="mtTarget" style="color:var(--cyan)"></span></h3>
+    <div style="display:flex;gap:6px;align-items:center">
+      <select id="mtShell" class="sm" style="padding:3px 7px;font-size:12px">
+        <option value="cmd" selected>CMD (Admin)</option>
+        <option value="ps">PowerShell</option>
+      </select>
+      <button class="sm" onclick="clearTerm()">Clear</button>
+      <button class="sm" onclick="closeModal('mTerm')">Tutup</button>
+    </div>
+  </div>
+  <div class="term-chips">
+    <button class="sm" onclick="runTermPreset('earnapp-status')">earnapp-status</button>
+    <button class="sm" onclick="runTermPreset('gui-off')">gui-off</button>
+    <button class="sm" onclick="runTermPreset('ipconfig')">ipconfig</button>
+    <button class="sm" onclick="runTermPreset('whoami')">whoami</button>
+    <button class="sm em" onclick="openInstallFromTerm()">Install Baru v5.6...</button>
+  </div>
+  <pre class="term-box" id="termOut"></pre>
+  <div class="term-bar">
+    <input id="termIn" placeholder="Ketik perintah CMD lalu tekan Enter (mis. earnapp-status, gui-off, dir)..." autocomplete="off">
+    <button class="pri" id="termRunBtn" onclick="sendTermCmd()">Jalankan</button>
+  </div>
+</div></div>
+
+<div class="modal-bg" id="mInstall"><div class="modal">
+  <h3>Install EarnApp v5.6 di VM Baru (<span id="miTarget"></span>)</h3>
+  <div class="field"><label>Proxy (host:port:user:pass | IP:PORT lokal | socks5:// | http://)</label><input id="miProxy" placeholder="global.rpip.linkup.onl:35001:USER:PASS"></div>
+  <div class="field"><label>Full Cookie Header EarnApp (opsional -- memori saja, langsung dihapus)</label><textarea id="miCookie" rows="3" placeholder="Kosongkan bila ingin auto-link nanti"></textarea></div>
+  <div class="field"><label>Nama Device di Dashboard EarnApp (opsional)</label><input id="miDevName" placeholder="Otomatis pakai nama VM"></div>
+  <label class="chkline"><input type="checkbox" id="miNonGui" checked> <span>Otomatis aktifkan Full Non-GUI (CMD Admin + matikan 12 service berat)</span></label>
+  <label class="chkline"><input type="checkbox" id="miReboot" checked> <span>Reboot (Soft) otomatis setelah install selesai</span></label>
+  <div class="modal-btns"><button onclick="closeModal('mInstall')">Batal</button><button class="em" onclick="submitInstall()">Install Sekarang (0 KB Lokal)</button></div>
 </div></div>
 
 <script>
@@ -1262,6 +1483,8 @@ function toggleIdx(i, on){const v=vmByIdx(i); if(v) toggleOne(v.vm_id, on);}
 function singlePowerIdx(i, act){const v=vmByIdx(i); if(v) singlePower(v.vm_id, act);}
 function singleGuestIdx(i, act){const v=vmByIdx(i); if(v) singleGuest(v.vm_id, act);}
 function openProxyIdx(i){const v=vmByIdx(i); if(v) openProxy(v.vm_id, v.name);}
+function openTermIdx(i){const v=vmByIdx(i); if(v) openTerm(v.vm_id, v.name);}
+function openInstallIdx(i){const v=vmByIdx(i); if(v) openInstall(v.vm_id, v.name);}
 function moreActIdx(sel, i){const v=vmByIdx(i); if(v) moreAct(sel, v.vm_id, v.name);}
 
 function renderTable(){
@@ -1279,17 +1502,23 @@ function renderTable(){
     const pwrBtn = v.power==='RUNNING'
       ? `<button class="amb sm" onclick="singlePowerIdx(${i},'stop_soft')">Stop</button>`
       : `<button class="em sm" onclick="singlePowerIdx(${i},'start_nogui')">Start</button>`;
+    const freshBtn = (v.power==='RUNNING' && v.state==='NO-DATA')
+      ? `<button class="em sm" onclick="openInstallIdx(${i})" title="Install EarnApp v5.6 + Full Non-GUI">Install</button>`
+      : '';
     const guestBtns = v.power==='RUNNING'
-      ? `<button class="pri sm" onclick="openProxyIdx(${i})">Proxy</button>
+      ? `<button class="sm" style="background:#0f2942;border-color:#1e4976;color:var(--cyan)" onclick="openTermIdx(${i})" title="Buka Web CMD Terminal untuk VM ini">CMD</button>
+         ${freshBtn}
+         <button class="pri sm" onclick="openProxyIdx(${i})">Proxy</button>
          <button class="sm" onclick="singleGuestIdx(${i},'status')">Stat</button>
          <select class="sm" style="padding:2px 4px;font-size:11px;width:62px" onchange="moreActIdx(this,${i})">
            <option value="">Lain...</option>
+           <option value="fresh_install">Install Baru (v5.6)</option>
            <option value="nongui">Full Non-GUI (gui-off)</option>
            <option value="upgrade_nongui">1-Klik v5.6 + Non-GUI</option>
            <option value="upgrade_v56">Upgrade v5.6</option>
            <option value="link_cookie">Auto-Link Cookie</option>
            <option value="new_node">Reset UUID Baru</option>
-           <option value="custom_cmd">Custom CMD</option>
+           <option value="custom_cmd">Batch PowerShell</option>
            <option value="reset_soft">Reboot (Soft)</option>
            <option value="gui_on">Restore GUI (gui-on)</option>
            <option value="start_gui">Buka Tab GUI</option>
@@ -1352,6 +1581,15 @@ async function refreshFleet(){
       b.style.display = 'block';
       b.textContent = msgs.join(' | ');
     } else { b.style.display = 'none'; }
+
+    const adp = document.getElementById('autoDietPill');
+    if(c.auto_diet){
+      adp.className = 'pill em';
+      adp.textContent = c.auto_diet_ram_mb >= 512 ? `AUTO-DIET ON (${c.auto_diet_ram_mb}M)` : 'AUTO-DIET ON';
+    } else {
+      adp.className = 'pill amb';
+      adp.textContent = 'AUTO-DIET OFF';
+    }
 
     const as = document.getElementById('authState');
     if(c.auth_set){
@@ -1423,6 +1661,7 @@ function moreAct(sel, id, name){
   const act = sel.value; sel.value='';
   if(!act) return;
   if(act==='start_gui' || act==='reset_soft') return singlePower(id, act);
+  if(act==='fresh_install') return openInstall(id, name);
   if(act==='custom_cmd') return openCustomCmd([id], name);
   if(act==='link_cookie'){
     if(!needAuth()) return;
@@ -1484,6 +1723,8 @@ function openSettings(){
   document.getElementById('sRoot').value = fleet.config.vm_root;
   document.getElementById('sStag').value = fleet.config.stagger_sec;
   document.getElementById('sQ').value = fleet.config.max_hdd_queue;
+  document.getElementById('sAutoDiet').checked = !!fleet.config.auto_diet;
+  document.getElementById('sAutoRam').value = String(fleet.config.auto_diet_ram_mb || 0);
   document.getElementById('mSettings').style.display='flex';
 }
 async function saveSettings(){
@@ -1491,9 +1732,108 @@ async function saveSettings(){
     vm_root: document.getElementById('sRoot').value.trim(),
     stagger_sec: parseInt(document.getElementById('sStag').value,10)||30,
     max_hdd_queue: parseInt(document.getElementById('sQ').value,10)||6,
+    auto_diet: document.getElementById('sAutoDiet').checked,
+    auto_diet_ram_mb: parseInt(document.getElementById('sAutoRam').value,10)||0,
   });
   closeModal('mSettings');
   if(r.ok) refreshFleet(); else alert(r.error||'Gagal');
+}
+
+let termVmId = '';
+let termVmName = '';
+let termHist = [];
+let termHistIdx = -1;
+let termBusy = false;
+
+function openTerm(id, name){
+  if(!needAuth()) return;
+  termVmId = id; termVmName = name;
+  document.getElementById('mtTarget').textContent = name;
+  const out = document.getElementById('termOut');
+  out.textContent = `[Web CMD Terminal terhubung ke ${name} via VMware Tools]\n[i] Ketik perintah CMD/PowerShell lalu tekan Enter (panah Atas/Bawah untuk riwayat).\n\n`;
+  document.getElementById('termIn').value = '';
+  document.getElementById('mTerm').style.display = 'flex';
+  setTimeout(()=>document.getElementById('termIn').focus(), 60);
+}
+function clearTerm(){
+  document.getElementById('termOut').textContent = `[Terminal ${termVmName} dibersihkan]\n`;
+}
+function runTermPreset(cmd){
+  document.getElementById('termIn').value = cmd;
+  sendTermCmd();
+}
+function openInstallFromTerm(){
+  closeModal('mTerm');
+  openInstall(termVmId, termVmName);
+}
+async function sendTermCmd(){
+  if(termBusy) return;
+  const inp = document.getElementById('termIn');
+  const cmd = inp.value.trim();
+  if(!cmd) return;
+  const sh = document.getElementById('mtShell').value;
+  const out = document.getElementById('termOut');
+  const btn = document.getElementById('termRunBtn');
+  if(!termHist.length || termHist[termHist.length-1] !== cmd) termHist.push(cmd);
+  termHistIdx = termHist.length;
+  inp.value = '';
+  const prompt = sh === 'cmd' ? 'C:\\Windows\\System32> ' : 'PS> ';
+  out.textContent += prompt + cmd + '\n';
+  out.scrollTop = out.scrollHeight;
+  termBusy = true; btn.disabled = true; btn.textContent = 'Running...';
+  try{
+    const r = await apiPost('/api/term', {vm_id: termVmId, shell: sh, command: cmd});
+    if(r.output){ out.textContent += r.output + '\n'; }
+    else if(r.error){ out.textContent += '[ERROR] ' + r.error + '\n'; }
+    out.textContent += '\n';
+  } catch(e){
+    out.textContent += '[ERROR] Gagal menghubungi server dashboard.\n\n';
+  } finally {
+    termBusy = false; btn.disabled = false; btn.textContent = 'Jalankan';
+    out.scrollTop = out.scrollHeight;
+    inp.focus();
+  }
+}
+document.getElementById('termIn').addEventListener('keydown', e=>{
+  if(e.key === 'Enter'){ e.preventDefault(); sendTermCmd(); }
+  else if(e.key === 'ArrowUp'){
+    if(termHist.length && termHistIdx > 0){ e.preventDefault(); termHistIdx--; e.target.value = termHist[termHistIdx]; }
+  } else if(e.key === 'ArrowDown'){
+    if(termHistIdx < termHist.length - 1){ e.preventDefault(); termHistIdx++; e.target.value = termHist[termHistIdx]; }
+    else { termHistIdx = termHist.length; e.target.value = ''; }
+  }
+});
+
+function openInstall(id, name){
+  if(!needAuth()) return;
+  modalIds = [id];
+  document.getElementById('miTarget').textContent = name;
+  document.getElementById('miProxy').value = '';
+  document.getElementById('miCookie').value = '';
+  document.getElementById('miDevName').value = name;
+  document.getElementById('miNonGui').checked = true;
+  document.getElementById('miReboot').checked = true;
+  document.getElementById('mInstall').style.display = 'flex';
+}
+async function submitInstall(){
+  const px = document.getElementById('miProxy').value.trim();
+  const ck = document.getElementById('miCookie').value.trim();
+  const dn = document.getElementById('miDevName').value.trim();
+  const ng = document.getElementById('miNonGui').checked;
+  const rb = document.getElementById('miReboot').checked;
+  if(!px) return alert('Masukkan proxy dulu.');
+  closeModal('mInstall');
+  const r = await apiPost('/api/guest', {
+    action: 'fresh_install',
+    vm_ids: modalIds,
+    proxy: px,
+    cookie: ck,
+    device_name: dn,
+    apply_nongui: ng,
+    auto_reboot: rb,
+  });
+  document.getElementById('miCookie').value = '';
+  handleJobResp(r);
 }
 async function addDefenderExclusion(){
   const r = await apiPost('/api/defender_exclude');
@@ -1647,6 +1987,11 @@ class FleetHandler(BaseHTTPRequestHandler):
                 STATE["stagger_sec"] = max(5, min(120, int(body.get("stagger_sec") or 30)))
                 STATE["max_hdd_queue"] = max(1, min(50, int(body.get("max_hdd_queue") or 6)))
                 STATE["min_free_ram_mb"] = 0
+                if "auto_diet" in body:
+                    STATE["auto_diet"] = bool(body.get("auto_diet"))
+                if "auto_diet_ram_mb" in body:
+                    arm = int(body.get("auto_diet_ram_mb") or 0)
+                    STATE["auto_diet_ram_mb"] = arm if (arm == 0 or (512 <= arm <= 8192)) else 768
             self._send_json(200, {"ok": True})
         elif path == "/api/defender_exclude":
             with LOCK:
@@ -1686,9 +2031,38 @@ class FleetHandler(BaseHTTPRequestHandler):
             jid = create_job(f"diet_vmx ({len(targets)} VM" + (f", {ram_mb}M" if ram_mb else "") + ")")
             threading.Thread(target=worker_diet, args=(jid, targets, ram_mb), daemon=True).start()
             self._send_json(200, {"ok": True, "job_id": jid})
+        elif path == "/api/term":
+            gu, gp = get_guest_creds()
+            if not gu:
+                self._send_json(400, {"ok": False, "error": "Isi Guest User (dan Password bila ada) di panel atas terlebih dahulu!"})
+                return
+            vid = str(body.get("vm_id") or "")
+            targets = resolve_allowed_vmx([vid])
+            if not targets:
+                self._send_json(400, {"ok": False, "error": "VM tidak ditemukan."})
+                return
+            cmd_text = str(body.get("command") or "").strip()
+            if not cmd_text:
+                self._send_json(400, {"ok": False, "error": "Perintah kosong."})
+                return
+            shell = str(body.get("shell") or "cmd").lower()
+            vmx_p, info = targets[0]
+            t0 = time.time()
+            if shell == "cmd":
+                bat_b64 = base64.b64encode(("@echo off\r\n" + cmd_text + "\r\n").encode("utf-8")).decode("ascii")
+                ps_body = (
+                    "$bf = Join-Path $env:TEMP ('reacmd_' + [guid]::NewGuid().ToString('N').Substring(0,8) + '.cmd')\n"
+                    f"[IO.File]::WriteAllBytes($bf, [Convert]::FromBase64String('{bat_b64}'))\n"
+                    "try { & cmd.exe /c $bf } finally { Remove-Item -Path $bf -Force -EA SilentlyContinue }\n"
+                )
+            else:
+                ps_body = cmd_text
+            ok, out_txt = run_guest_ps(vmx_p, info["name"], ps_body, timeout_sec=120)
+            ms = int((time.time() - t0) * 1000)
+            self._send_json(200, {"ok": ok, "output": out_txt, "ms": ms})
         elif path == "/api/guest":
             action = str(body.get("action") or "")
-            if action not in ("status", "nongui", "upgrade_nongui", "gui_on", "proxy_change", "link_cookie", "new_node", "upgrade_v56", "custom_cmd"):
+            if action not in ("status", "nongui", "upgrade_nongui", "fresh_install", "gui_on", "proxy_change", "link_cookie", "new_node", "upgrade_v56", "custom_cmd"):
                 self._send_json(400, {"ok": False, "error": "Aksi guest tidak valid"})
                 return
             gu, gp = get_guest_creds()
@@ -1705,6 +2079,8 @@ class FleetHandler(BaseHTTPRequestHandler):
                 "cookie": body.get("cookie", ""),
                 "device_name": body.get("device_name", ""),
                 "command": body.get("command", ""),
+                "apply_nongui": body.get("apply_nongui", True),
+                "auto_reboot": body.get("auto_reboot", False),
             }
             threading.Thread(target=worker_guest_action, args=(jid, action, targets, params), daemon=True).start()
             self._send_json(200, {"ok": True, "job_id": jid})
