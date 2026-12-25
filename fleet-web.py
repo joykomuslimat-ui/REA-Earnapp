@@ -34,7 +34,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-APP_VER = "v6.2.2"
+APP_VER = "v6.2.3"
 SCRIPT_DIR = Path(__file__).resolve().parent
 WIN_INSTALL_LOCAL = SCRIPT_DIR / "win-install.ps1"
 DIET_VMX_LOCAL = SCRIPT_DIR / "diet-vmx.ps1"
@@ -878,12 +878,39 @@ def worker_power(jid, action, targets):
 
     ok_cnt = 0
     if action in ("stop_soft", "stop_hard", "reset_soft"):
+        gu, gp = get_guest_creds()
         mode = "hard" if action == "stop_hard" else "soft"
         verb = "reset" if action == "reset_soft" else "stop"
-        tout = 25 if mode == "hard" else 60
+        tout = 25 if mode == "hard" else 25
         def _do_pwr(item):
             idx, vmx, info = item
             nm = info["name"]
+            if action == "reset_soft":
+                job_log(jid, f"[{idx}/{len(targets)}] REBOOT {nm}...")
+                if gu:
+                    rc_r, _, _ = run_vmrun(
+                        ["-gu", gu, "-gp", gp, "runProgramInGuest", vmx, "-noWait", r"C:\Windows\System32\shutdown.exe", "/r", "/t", "0", "/f"],
+                        timeout=15, secret_mask=gp,
+                    )
+                    if rc_r == 0:
+                        job_log(jid, f"  [+] {nm}: Reboot bersih (shutdown /r /f) terkirim -- Registry & NTFS tersimpan aman!")
+                        return True
+                rc, out, err = run_vmrun(["reset", vmx, "soft"], timeout=25)
+                if rc == 0:
+                    job_log(jid, f"  [+] {nm}: REBOOT (soft) OK")
+                    return True
+                job_log(jid, f"  [!] {nm}: Reboot soft macet -> fallback Power Off + Start NOGUI...")
+                rc_s, _, err_s = run_vmrun(["stop", vmx, "hard"], timeout=25)
+                if rc_s == 0:
+                    time.sleep(2)
+                    rc_u, _, err_u = run_vmrun(["start", vmx, "nogui"], timeout=60)
+                    if rc_u == 0:
+                        job_log(jid, f"  [+] {nm}: Power Off + Start NOGUI OK")
+                        return True
+                    job_log(jid, f"  [X] {nm}: Gagal start ulang ({err_u})")
+                    return False
+                job_log(jid, f"  [X] {nm}: {err_s or err or out}")
+                return False
             lbl = "POWER OFF (hard)" if action == "stop_hard" else f"{verb.upper()} ({mode})"
             job_log(jid, f"[{idx}/{len(targets)}] {lbl} {nm}...")
             rc, out, err = run_vmrun([verb, vmx, mode], timeout=tout)
@@ -1057,13 +1084,16 @@ def worker_wd(jid, mode, vmx_path, vm_name, vm_id, return_ram_mb):
                 if ok_sh and "WAS_NONGUI_RESTORED" in out_sh:
                     was_nongui = True
                     job_log(jid, f"  [+] {vm_name} sebelumnya Full Non-GUI -> Desktop dipulihkan sementara untuk WD.")
-            job_log(jid, f"[1/4] Power Off {vm_name} (hard)...")
-            rc_p, out_p, err_p = run_vmrun(["stop", vmx_path, "hard"], timeout=25)
-            if rc_p != 0 and not wait_vm_stopped(vm_id, 5):
-                job_log(jid, f"  [X] Gagal Power Off {vm_name}: {err_p or out_p}")
-                job_finish(jid, "error")
-                return
-            wait_vm_stopped(vm_id, 12)
+                    run_vmrun(["-gu", gu, "-gp", gp, "runProgramInGuest", vmx_path, "-noWait", r"C:\Windows\System32\shutdown.exe", "/s", "/t", "0", "/f"], timeout=12, secret_mask=gp)
+                    wait_vm_stopped(vm_id, 12)
+            if vm_id in list_running_vmx():
+                job_log(jid, f"[1/4] Power Off {vm_name} (hard)...")
+                rc_p, out_p, err_p = run_vmrun(["stop", vmx_path, "hard"], timeout=25)
+                if rc_p != 0 and not wait_vm_stopped(vm_id, 5):
+                    job_log(jid, f"  [X] Gagal Power Off {vm_name}: {err_p or out_p}")
+                    job_finish(jid, "error")
+                    return
+                wait_vm_stopped(vm_id, 12)
             job_log(jid, f"  [+] {vm_name} sudah Power Off.")
         else:
             job_log(jid, f"[1/4] {vm_name} sudah dalam keadaan mati.")
@@ -1162,16 +1192,20 @@ def worker_wd(jid, mode, vmx_path, vm_name, vm_id, return_ram_mb):
             job_log(jid, f"[1/3] Mengembalikan shell {vm_name} ke Full Non-GUI (cmd.exe /k ea-console)...")
             run_guest_ps(
                 vmx_path, vm_name,
-                "Set-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon' -Name Shell -Value 'cmd.exe /k ea-console' -EA SilentlyContinue",
+                "Set-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon' -Name Shell -Value 'cmd.exe /k ea-console' -EA SilentlyContinue; "
+                "[Microsoft.Win32.Registry]::LocalMachine.Flush()",
                 timeout_sec=15,
             )
-        job_log(jid, f"[1/3] Power Off {vm_name} (hard)...")
-        rc_p, out_p, err_p = run_vmrun(["stop", vmx_path, "hard"], timeout=25)
-        if rc_p != 0 and not wait_vm_stopped(vm_id, 5):
-            job_log(jid, f"  [X] Gagal Power Off {vm_name}: {err_p or out_p}")
-            job_finish(jid, "error")
-            return
-        wait_vm_stopped(vm_id, 12)
+            run_vmrun(["-gu", gu, "-gp", gp, "runProgramInGuest", vmx_path, "-noWait", r"C:\Windows\System32\shutdown.exe", "/s", "/t", "0", "/f"], timeout=12, secret_mask=gp)
+            wait_vm_stopped(vm_id, 12)
+        if vm_id in list_running_vmx():
+            job_log(jid, f"[1/3] Power Off {vm_name} (hard)...")
+            rc_p, out_p, err_p = run_vmrun(["stop", vmx_path, "hard"], timeout=25)
+            if rc_p != 0 and not wait_vm_stopped(vm_id, 5):
+                job_log(jid, f"  [X] Gagal Power Off {vm_name}: {err_p or out_p}")
+                job_finish(jid, "error")
+                return
+            wait_vm_stopped(vm_id, 12)
         job_log(jid, f"  [+] {vm_name} sudah Power Off.")
     else:
         job_log(jid, f"[1/3] {vm_name} sudah dalam keadaan mati.")
@@ -1265,20 +1299,32 @@ foreach ($req in @('BFE','mpssvc','EarnAppTunnel','luminati_net_updater_win_earn
 }
 $cf = 'C:\ProgramData\EarnAppTunnel\proxy.conf'
 if (Test-Path $cf) {
-  $lines = @(Get-Content $cf -Encoding UTF8 -EA SilentlyContinue)
-  $out = @(); $hasAh = $false
-  foreach ($l in $lines) {
-    $c = $l.TrimStart([char]0xFEFF).TrimEnd("`r")
-    if ($c -match '^AUTO_HEADLESS=') { $out += 'AUTO_HEADLESS=1'; $hasAh = $true } else { $out += $c }
+  $rawBytes = [System.IO.File]::ReadAllBytes($cf)
+  if ($rawBytes.Length -gt 10 -and ($rawBytes | Where-Object { $_ -ne 0 }).Count -gt 10) {
+    Copy-Item -Path $cf -Destination ($cf + '.bak') -Force -EA SilentlyContinue
+    $lines = @(Get-Content $cf -Encoding UTF8 -EA SilentlyContinue)
+    $out = @(); $hasAh = $false
+    foreach ($l in $lines) {
+      $c = $l.TrimStart([char]0xFEFF).TrimEnd("`r")
+      if ($c -match '^AUTO_HEADLESS=') { $out += 'AUTO_HEADLESS=1'; $hasAh = $true } else { $out += $c }
+    }
+    if (-not $hasAh) { $out += 'AUTO_HEADLESS=1' }
+    $u8 = New-Object System.Text.UTF8Encoding($false)
+    $tmpCf = $cf + '.tmp'
+    $fs = [System.IO.File]::Open($tmpCf, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+    try {
+      $bytes = $u8.GetBytes(($out -join "`r`n") + "`r`n")
+      $fs.Write($bytes, 0, $bytes.Length)
+      $fs.Flush($true)
+    } finally { $fs.Dispose() }
+    Move-Item -Path $tmpCf -Destination $cf -Force
+    [System.IO.File]::WriteAllText('C:\ProgramData\EarnAppTunnel\.reload', "reload`n", $u8)
   }
-  if (-not $hasAh) { $out += 'AUTO_HEADLESS=1' }
-  $u8 = New-Object System.Text.UTF8Encoding($false)
-  [System.IO.File]::WriteAllLines($cf, $out, $u8)
-  [System.IO.File]::WriteAllText('C:\ProgramData\EarnAppTunnel\.reload', "reload`n", $u8)
 }
+[Microsoft.Win32.Registry]::LocalMachine.Flush()
 Get-Process -Name 'earnapp' -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
-Write-Output "[+] Full Non-GUI aktif (Shell = cmd.exe /k ea-console, autostart GUI EarnApp dihapus, $offCnt service berat dimatikan, AUTO_HEADLESS=1, Kill-Switch & EarnApp Service Automatic)."
-Write-Output "[i] Klik tombol 'Reboot (Soft)' agar Desktop explorer.exe hilang total & VM boot langsung ke CMD Administrator."
+Write-Output "[+] Full Non-GUI aktif (Shell = cmd.exe /k ea-console, autostart GUI EarnApp dihapus, $offCnt service berat dimatikan, AUTO_HEADLESS=1, Kill-Switch & EarnApp Service Automatic, Registry & config di-flush ke disk)."
+Write-Output "[i] Klik tombol 'Reboot' agar Desktop explorer.exe hilang total & VM boot langsung ke CMD Administrator."
 """
             elif action == "upgrade_nongui":
                 if not WIN_INSTALL_LOCAL.is_file():
@@ -1526,8 +1572,14 @@ try {{
                     else:
                         fail_cnt += 1
                     if ok and auto_rb:
-                        job_log(jid, f"  [*] Mengirim Reboot ke {name} agar Full Non-GUI langsung aktif...")
-                        rc_rb, _, err_rb = run_vmrun(["reset", vmx, "soft"], timeout=60)
+                        job_log(jid, f"  [*] Mengirim Reboot bersih (shutdown /r /f) ke {name} agar Full Non-GUI langsung aktif...")
+                        gu_rb, gp_rb = get_guest_creds()
+                        rc_rb, _, err_rb = run_vmrun(
+                            ["-gu", gu_rb, "-gp", gp_rb, "runProgramInGuest", vmx, "-noWait", r"C:\Windows\System32\shutdown.exe", "/r", "/t", "0", "/f"],
+                            timeout=15, secret_mask=gp_rb,
+                        )
+                        if rc_rb != 0:
+                            rc_rb, _, err_rb = run_vmrun(["reset", vmx, "soft"], timeout=30)
                         job_log(jid, f"  [{'+' if rc_rb == 0 else '!'}] Reboot {name}: {'OK' if rc_rb == 0 else err_rb}")
                     job_log(jid, f"{'[+]' if ok else '[X]'} {name} Install v5.6 {'berhasil' if ok else 'gagal'}.")
                 finally:
