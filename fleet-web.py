@@ -34,7 +34,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-APP_VER = "v6.0"
+APP_VER = "v6.0.1"
 SCRIPT_DIR = Path(__file__).resolve().parent
 WIN_INSTALL_LOCAL = SCRIPT_DIR / "win-install.ps1"
 DIET_VMX_LOCAL = SCRIPT_DIR / "diet-vmx.ps1"
@@ -1512,7 +1512,7 @@ tbody tr:last-child td{border-bottom:none}
       </div>
       <div class="kpi-val" id="kIssue">-</div>
       <div class="track"><div class="fill" id="bIssue" style="width:0%;background:var(--amb)"></div></div>
-      <div class="kpi-sub" id="kIssueSub">Stale: - &middot; Error: - &middot; Baru: -</div>
+      <div class="kpi-sub" id="kIssueSub">Telat Lapor: - &middot; Error: - &middot; Belum Setup: -</div>
     </div>
 
     <div class="kpi">
@@ -1542,10 +1542,10 @@ tbody tr:last-child td{border-bottom:none}
     <div class="p-head">
       <div class="seg">
         <button class="active" id="ft-all" onclick="setFilter('all')">Semua <span class="cnt" id="fc-all">0</span></button>
-        <button id="ft-running" onclick="setFilter('running')">Running <span class="cnt" id="fc-running">0</span></button>
+        <button id="ft-running" onclick="setFilter('running')">Menyala <span class="cnt" id="fc-running">0</span></button>
         <button id="ft-online" onclick="setFilter('online')">Online <span class="cnt" id="fc-online">0</span></button>
         <button id="ft-issue" onclick="setFilter('issue')">Bermasalah <span class="cnt" id="fc-issue">0</span></button>
-        <button id="ft-stopped" onclick="setFilter('stopped')">Stopped <span class="cnt" id="fc-stopped">0</span></button>
+        <button id="ft-stopped" onclick="setFilter('stopped')">Mati <span class="cnt" id="fc-stopped">0</span></button>
       </div>
       <div class="p-right">
         <div class="search-box">
@@ -1618,8 +1618,8 @@ tbody tr:last-child td{border-bottom:none}
 <!-- Floating Action Menu & Select Menu -->
 <div class="menu-pop" id="rowMenu"></div>
 <div class="menu-pop" id="selMenu">
-  <button class="menu-item" onclick="quickSel('running')">Pilih semua VM Running</button>
-  <button class="menu-item" onclick="quickSel('stopped')">Pilih semua VM Stopped sehat</button>
+  <button class="menu-item" onclick="quickSel('running')">Pilih semua VM Menyala</button>
+  <button class="menu-item" onclick="quickSel('stopped')">Pilih semua VM Mati (sehat)</button>
   <button class="menu-item" onclick="quickSel('issue')">Pilih semua VM Bermasalah</button>
   <div class="menu-div"></div>
   <button class="menu-item rose" onclick="quickSel('none')">Kosongkan pilihan</button>
@@ -1931,21 +1931,21 @@ function rowAct(i, act){
 
 function renderStatusCell(v){
   if(v.power !== 'RUNNING'){
-    const lbl = v.power === 'SUSPENDED' ? 'Suspended' : 'Stopped';
+    const lbl = v.power === 'SUSPENDED' ? 'Dijeda' : 'Mati';
     const cls = v.power === 'SUSPENDED' ? 'st-warn' : 'st-off';
-    return `<span class="st ${cls}"><span class="sdot"></span>${lbl}</span><div class="cell-sub">Mesin mati</div>`;
+    return `<span class="st ${cls}"><span class="sdot"></span>${lbl}</span><div class="cell-sub">${v.power === 'SUSPENDED' ? 'Mesin dijeda' : 'Mesin mati'}</div>`;
   }
   let cls = 'st-cy', lbl = v.state;
   if(v.state==='ONLINE'){ cls='st-ok'; lbl='Online'; }
-  else if(v.state==='STALE'){ cls='st-warn'; lbl='Stale'; }
+  else if(v.state==='STALE'){ cls='st-warn'; lbl='Telat Lapor'; }
   else if(v.state==='WAIT-JS'){ cls='st-warn'; lbl='Menyambung'; }
-  else if(v.state==='PROXY-DN'){ cls='st-err'; lbl='Proxy Down'; }
-  else if(v.state==='OFFLINE'){ cls='st-err'; lbl='Offline'; }
-  else if(v.state==='CUJO/SNI'){ cls='st-err'; lbl='Blokir SNI'; }
+  else if(v.state==='PROXY-DN'){ cls='st-err'; lbl='Proxy Mati'; }
+  else if(v.state==='OFFLINE'){ cls='st-err'; lbl='Tunnel Mati'; }
+  else if(v.state==='CUJO/SNI'){ cls='st-err'; lbl='Diblokir Router'; }
   else if(v.state==='IP-BLK'){ cls='st-err'; lbl='IP Diblokir'; }
   else if(v.state==='NO-DATA'){ cls='st-cy'; lbl='Belum Setup'; }
-  const sub = v.proxy_down ? esc(v.proxy_down.slice(0,26)) : (v.age_str && v.age_str !== '-' ? `Sync ${esc(v.age_str)} lalu` : 'Menunggu data');
-  const tip = v.proxy_down ? ` title="${esc(v.proxy_down)}"` : '';
+  const sub = v.proxy_down ? esc(v.proxy_down.slice(0,26)) : (v.age_str && v.age_str !== '-' ? `Kabar ${esc(v.age_str)} lalu` : 'Menunggu kabar');
+  const tip = v.proxy_down ? ` title="${esc(v.proxy_down)}"` : (v.state==='STALE' ? ' title="Laporan dari dalam VM belum masuk >15 menit (biasanya bug WMI v5.4; proxy & EarnApp sering tetap aktif)"' : '');
   return `<div${tip}><span class="st ${cls}"><span class="sdot"></span>${esc(lbl)}</span><div class="cell-sub mono">${sub}</div></div>`;
 }
 
@@ -1968,8 +1968,8 @@ function renderNetCell(v){
     return '<span class="mut">-</span>';
   }
   const isp = v.isp === '-' ? '' : (v.isp.length > 22 ? v.isp.slice(0, 20) + '..' : v.isp);
-  const ipTag = v.ip_status === 'CLEAN' ? '<span class="tag-xs em">CLEAN</span>'
-    : (v.ip_status === 'BLOCKED' ? '<span class="tag-xs rose">BLK</span>' : '');
+  const ipTag = v.ip_status === 'CLEAN' ? '<span class="tag-xs em">BERSIH</span>'
+    : (v.ip_status === 'BLOCKED' ? '<span class="tag-xs rose">BLOKIR</span>' : '');
   const sniTag = v.smartsni ? '<span class="tag-xs" title="SmartSNI bypass aktif">SNI</span>' : '';
   return `<div class="cell-main mono" style="font-size:12.5px;font-weight:500">${esc(v.egress_ip)} ${ipTag}${sniTag}</div>
           <div class="cell-sub" title="${esc(v.isp)}">${esc(isp || '-')}</div>`;
@@ -1994,8 +1994,8 @@ function renderTable(){
     const verTxt = v.version && v.version !== '-' ? ` &middot; v${esc(v.version)}` : '';
     const extraTag = v.exclude_default ? '<span class="tag-xs amb">skip</span>' : (/^win-1$/i.test(v.name) ? '<span class="tag-xs">master</span>' : '');
     const peerTxt = v.power !== 'RUNNING' ? '<span class="mut">-</span>'
-      : (v.jscid === 'DOWN' ? '<span class="tag-xs rose mono">DOWN</span>'
-        : (v.jscid === 'WAIT' ? '<span class="tag-xs amb mono">WAIT</span>'
+      : (v.jscid === 'DOWN' ? '<span class="tag-xs rose mono">PUTUS</span>'
+        : (v.jscid === 'WAIT' ? '<span class="tag-xs amb mono">TUNGGU</span>'
           : `<span class="mono txt2">${esc(v.jscid)}</span>`));
 
     let acts = '';
@@ -2059,7 +2059,7 @@ async function refreshFleet(){
     const bIs = document.getElementById('bIssue');
     bIs.style.width = s.running ? Math.min(100, Math.round((issueCnt/s.running)*100))+'%' : '0%';
     bIs.style.background = s.down_blk > 0 ? 'var(--rose)' : (issueCnt > 0 ? 'var(--amb)' : 'var(--em)');
-    document.getElementById('kIssueSub').textContent = `Stale: ${s.wait}  |  Error: ${s.down_blk}  |  Baru: ${s.no_data}`;
+    document.getElementById('kIssueSub').textContent = `Telat Lapor: ${s.wait}  |  Error: ${s.down_blk}  |  Belum Setup: ${s.no_data}`;
 
     document.getElementById('kCpu').textContent = `${h.cpu_pct}%`;
     const qEl = document.getElementById('kQ');
