@@ -34,7 +34,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-APP_VER = "v6.2"
+APP_VER = "v6.2.1"
 SCRIPT_DIR = Path(__file__).resolve().parent
 WIN_INSTALL_LOCAL = SCRIPT_DIR / "win-install.ps1"
 DIET_VMX_LOCAL = SCRIPT_DIR / "diet-vmx.ps1"
@@ -791,7 +791,7 @@ def run_guest_ps(
 
         if rc2 != 0 and not output_text:
             return (False, f"vmrun error ({rc2}): {_mask(err2 or out2)}")
-        return (rc2 == 0 or bool(output_text), output_text or "(Selesai tanpa output)")
+        return (rc2 == 0, output_text or "(Selesai tanpa output)")
     finally:
         for p in (h_script, h_out, h_poll):
             try:
@@ -1365,6 +1365,10 @@ Write-Output '[+] Mode GUI (explorer.exe) & autostart EarnApp GUI dipulihkan (be
                 ps_body = f"""
 $pxFile = '{g_px}'
 try {{
+  if (-not (Test-Path 'C:\\ProgramData\\EarnAppTunnel\\proxy-change.ps1')) {{
+    Write-Output '[X] EarnAppTunnel belum terpasang di VM ini! Gunakan tombol hijau Install terlebih dulu.'
+    exit 1
+  }}
   $px = (Get-Content -Path $pxFile -Raw -Encoding UTF8 -EA Stop).Trim()
   & 'C:\\ProgramData\\EarnAppTunnel\\proxy-change.ps1' -Proxy $px
 }} finally {{
@@ -2445,15 +2449,19 @@ function renderTable(){
 
     let acts = '';
     if(v.power === 'RUNNING'){
-      const instBtn = v.state === 'NO-DATA'
+      const isNewVm = v.state === 'NO-DATA';
+      const instBtn = isNewVm
         ? `<button class="btn-sm btn-em" onclick="openInstallIdx(${i})">Install</button>`
         : '';
       const wdBtn = v.wd_mode
         ? `<button class="btn-sm btn-em" onclick="triggerWdIdx(${i},'exit')" title="Selesai WD: Power Off -> Diet 768M -> Start NOGUI">Selesai WD</button>`
-        : (!isMaster ? `<button class="btn-ghost ind" onclick="triggerWdIdx(${i},'enter')" title="Mode WD: Power Off -> 2GB -> GUI + Auto-Chrome"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>WD</button>` : '');
+        : (!isMaster && !isNewVm ? `<button class="btn-ghost ind" onclick="triggerWdIdx(${i},'enter')" title="Mode WD: Power Off -> 2GB -> GUI + Auto-Chrome"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>WD</button>` : '');
+      const proxyBtn = !isNewVm
+        ? `<button class="btn-ghost" onclick="openProxyIdx(${i})" title="Ganti Proxy"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>Proxy</button>`
+        : '';
       acts = `${instBtn}${wdBtn}
         <button class="btn-ghost sky" onclick="openTermIdx(${i})" title="Buka Web CMD Terminal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>CMD</button>
-        <button class="btn-ghost" onclick="openProxyIdx(${i})" title="Ganti Proxy"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>Proxy</button>
+        ${proxyBtn}
         <button class="btn-ghost danger" onclick="singlePowerIdx(${i},'stop_hard')" title="Power Off instan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>Off</button>
         <button class="btn-ghost" data-menu-btn="1" onclick="openRowMenu(event,${i})" title="Menu lainnya"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/><circle cx="5" cy="12" r="1.5"/></svg></button>`;
     } else {
