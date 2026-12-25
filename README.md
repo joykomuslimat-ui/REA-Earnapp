@@ -27,9 +27,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager
 
 ---
 
-## Yang Baru di v5.9 (`FLEET-WEB.bat` — VMware Fleet Monitor Pro UI, Auto-Diet Otomatis, Web CMD Terminal, & 1-Klik Install VM Baru)
+## Yang Baru di v5.10 (`FLEET-WEB.bat` — 1-Klik Linked Clone Tanpa Buka VMware, VMware Fleet Monitor Pro UI, Auto-Diet, & Web CMD)
 - **VMware Fleet Monitor Localhost (`FLEET-WEB.bat` / `fleet-web.py`, Python stdlib only, ~20 MB RAM)**:
   - Akses di `http://127.0.0.1:18787` (terkunci **localhost-only**, validasi `Host` header + CSRF token acak per sesi; kredensial Windows VM hanya disimpan di RAM proses — tidak pernah ditulis ke disk atau GitHub).
+  - **1-Klik Linked Clone dari Website (`Clone` di baris VM induk & `+ Linked Clone` di toolbar)**: buat **1–10 Linked Clone sekaligus** langsung dari VM utama (mis. `win-1`) via `vmrun clone ... linked` tanpa pernah membuka aplikasi VMware Workstation — lengkap dengan saran nama urut otomatis (`win-2.6`, `win-2.7`, ...), Auto-Diet `.vmx` otomatis, opsi langsung `Start NOGUI`, dan auto-refresh tabel begitu selesai!
   - **Desain Pro Fokus Mesin VMware**: hapus kolom `Earned`, `Linked`, & kartu `Total Earned` agar fokus 100% pada kesehatan mesin VMware & tunnel (bar visual **Guest RAM**, bar **Host RAM / CPU / HDD Queue**, filter cepat `Semua / Running / Online / Bermasalah / Stopped` + pencarian VM/IP/ISP, serta tombol 1-klik **`Copy Setup Pass`**).
   - **Auto-Diet `.vmx` Otomatis (ON secara default)**: begitu ada VM baru (`STOPPED` & belum DIET) terdeteksi saat sync/refresh **maupun tepat sebelum `Start NOGUI`/`Start GUI`**, sistem otomatis menjalankan `diet-vmx.ps1` (matikan `.vmem`, GPU 3D, Audio, USB 2.0, CD-ROM, + RAM target default `768 MB`, auto-backup).
   - **Kontrol Instan & Web CMD Terminal**: tombol **`Off` / `Power Off`** instan (paralel 4 VM), tombol **`CMD`** interaktif di tiap baris VM (`CMD Admin` / `PowerShell`), tombol hijau **`Install`** 1-klik untuk VM baru (`0 KB` download dari `win-install.ps1` lokal + Full Non-GUI + Reboot), **Start `nogui` bertahap tanpa blokir RAM Safety Guard**, dan **1-Klik v5.6 + Non-GUI**.

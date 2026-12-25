@@ -34,7 +34,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-APP_VER = "v5.9"
+APP_VER = "v5.10"
 SCRIPT_DIR = Path(__file__).resolve().parent
 WIN_INSTALL_LOCAL = SCRIPT_DIR / "win-install.ps1"
 DIET_VMX_LOCAL = SCRIPT_DIR / "diet-vmx.ps1"
@@ -809,6 +809,88 @@ def worker_power(jid, action, targets):
     job_finish(jid, "done" if ok_cnt == len(targets) else "warn")
 
 
+def build_clone_names(base_name, count):
+    base = (base_name or "").strip()
+    if not base or not re.match(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,39}$", base):
+        return (None, "Nama VM tidak valid (gunakan huruf, angka, titik, strip, spasi; maks 40 karakter).")
+    if ".." in base or base.endswith(".") or base.endswith(" "):
+        return (None, "Nama VM tidak boleh mengandung '..' atau diakhiri titik/spasi.")
+    cnt = max(1, min(10, int(count or 1)))
+    if cnt == 1:
+        return ([base], "")
+    m = re.match(r"^(.*?)(\d+)$", base)
+    names = []
+    if m:
+        prefix, num_s = m.group(1), m.group(2)
+        start_n = int(num_s)
+        for i in range(cnt):
+            names.append(f"{prefix}{start_n + i}")
+    else:
+        for i in range(cnt):
+            names.append(f"{base}-{i + 1}")
+    return (names, "")
+
+
+def worker_clone(jid, src_vmx, src_name, vm_root, clone_names, ram_mb, auto_start):
+    with LOCK:
+        stagger = int(STATE["stagger_sec"])
+        max_q = int(STATE["max_hdd_queue"])
+    ok_cnt = 0
+    created_list = []
+    for idx, cname in enumerate(clone_names, 1):
+        dst_dir = os.path.join(vm_root, cname)
+        dst_vmx = os.path.join(dst_dir, f"{cname}.vmx")
+        if os.path.exists(dst_dir):
+            job_log(jid, f"[{idx}/{len(clone_names)}] [X] {cname}: folder sudah ada ({dst_dir}), dilewati.")
+            continue
+        job_log(jid, f"[{idx}/{len(clone_names)}] Membuat Linked Clone '{cname}' dari '{src_name}'...")
+        rc, out, err = run_vmrun(["clone", src_vmx, dst_vmx, "linked", f"-cloneName={cname}"], timeout=120)
+        if rc != 0 and not os.path.exists(dst_dir):
+            try:
+                os.makedirs(dst_dir, exist_ok=True)
+                rc, out, err = run_vmrun(["clone", src_vmx, dst_vmx, "linked", f"-cloneName={cname}"], timeout=120)
+            except OSError:
+                pass
+        if rc != 0 or not os.path.isfile(dst_vmx):
+            job_log(jid, f"  [X] Gagal clone {cname}: {err or out or f'rc={rc}'}")
+            if os.path.isdir(dst_dir):
+                try:
+                    if not any(Path(dst_dir).glob("*.vmdk")):
+                        shutil.rmtree(dst_dir, ignore_errors=True)
+                except OSError:
+                    pass
+            continue
+        job_log(jid, f"  [+] Linked Clone '{cname}' berhasil dibuat ({dst_vmx})")
+        ok_d, d_lines = run_diet_single(dst_vmx, ram_mb)
+        if ok_d:
+            job_log(jid, f"  [+] Auto-Diet '{cname}' OK" + (f" (RAM={ram_mb}M)" if ram_mb >= 512 else ""))
+        else:
+            job_log(jid, f"  [!] Auto-Diet '{cname}': {' | '.join(d_lines[:2])}")
+        ok_cnt += 1
+        created_list.append((cname, dst_vmx))
+
+    if auto_start and created_list:
+        job_log(jid, f"[*] Menyalakan {len(created_list)} VM clone baru (NOGUI)...")
+        for idx, (cname, dst_vmx) in enumerate(created_list, 1):
+            if idx > 1:
+                q = get_hdd_queue_fast()
+                waited = 0
+                while q > max_q and waited < 45:
+                    time.sleep(5)
+                    waited += 5
+                    q = get_hdd_queue_fast()
+            rc_s, out_s, err_s = run_vmrun(["start", dst_vmx, "nogui"], timeout=60)
+            if rc_s == 0:
+                job_log(jid, f"  [+] {cname}: STARTED (nogui)")
+            else:
+                job_log(jid, f"  [X] {cname}: gagal start ({err_s or out_s})")
+            if idx < len(created_list):
+                time.sleep(max(5, stagger))
+
+    job_log(jid, f"Selesai Linked Clone: {ok_cnt}/{len(clone_names)} VM baru siap.")
+    job_finish(jid, "done" if ok_cnt == len(clone_names) else "warn")
+
+
 def worker_diet(jid, targets, ram_mb):
     if not DIET_VMX_LOCAL.is_file():
         job_log(jid, f"[X] diet-vmx.ps1 tidak ditemukan di {DIET_VMX_LOCAL}")
@@ -1341,6 +1423,8 @@ tbody tr:hover td{background:#16233a}
 
     <div class="toolbar">
       <span class="mut" style="font-size:11.5px;margin-right:4px" id="selCount">0 dipilih:</span>
+      <button class="pri sm" onclick="openCloneModal('')" title="Buat Linked Clone baru dari VM utama (tanpa buka VMware)">+ Linked Clone</button>
+      <span style="width:1px;height:18px;background:var(--line);margin:0 2px"></span>
       <button class="em sm" onclick="batchPower('start_nogui')">Start NOGUI</button>
       <button class="rose sm" onclick="batchPower('stop_hard')">Power Off</button>
       <button class="sm" onclick="batchPower('stop_soft')">Stop (Soft)</button>
@@ -1413,6 +1497,26 @@ tbody tr:hover td{background:#16233a}
   <h3>Jalankan PowerShell di Dalam VM (<span id="mcTarget"></span>)</h3>
   <div class="field"><label>Perintah PowerShell (output tampil di Live Control Console bawah)</label><textarea id="mcVal" rows="4" placeholder="Get-Content 'C:\ProgramData\EarnAppTunnel\logs\supervisor.log' -Tail 20"></textarea></div>
   <div class="modal-btns"><button onclick="closeModal('mCmd')">Batal</button><button class="pri" onclick="submitCmd()">Jalankan</button></div>
+</div></div>
+
+<div class="modal-bg" id="mClone"><div class="modal">
+  <h3>Buat Linked Clone Baru (Tanpa Buka VMware)</h3>
+  <div class="field"><label>VM Induk / Utama (harus dalam keadaan OFF / STOPPED)</label><select id="mcSrc"></select></div>
+  <div class="field"><label>Nama VM Baru (bila jumlah &gt; 1, angka belakang otomatis urut)</label><input id="mcName" placeholder="mis. win-2.6" oninput="updateClonePreview()"></div>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+    <div class="field"><label>Jumlah Clone (1 - 10)</label><input id="mcCount" type="number" min="1" max="10" value="1" oninput="updateClonePreview()"></div>
+    <div class="field"><label>Auto-Diet RAM VM Baru</label>
+      <select id="mcRam">
+        <option value="768" selected>768 MB (Aman GUI / Default)</option>
+        <option value="640">640 MB</option>
+        <option value="512">512 MB (Non-GUI / v5.6)</option>
+        <option value="0">Ikut RAM induk</option>
+      </select>
+    </div>
+  </div>
+  <div class="mut" id="mcPreview" style="font-size:11.5px;margin:-4px 0 8px"></div>
+  <label class="chkline"><input type="checkbox" id="mcStart"> <span>Langsung nyalakan (Start NOGUI) setelah selesai clone</span></label>
+  <div class="modal-btns"><button onclick="closeModal('mClone')">Batal</button><button class="em" onclick="submitClone()">Buat Linked Clone</button></div>
 </div></div>
 
 <div class="modal-bg" id="mDiet"><div class="modal">
@@ -1575,6 +1679,7 @@ function singleGuestIdx(i, act){const v=vmByIdx(i); if(v) singleGuest(v.vm_id, a
 function openProxyIdx(i){const v=vmByIdx(i); if(v) openProxy(v.vm_id, v.name);}
 function openTermIdx(i){const v=vmByIdx(i); if(v) openTerm(v.vm_id, v.name);}
 function openInstallIdx(i){const v=vmByIdx(i); if(v) openInstall(v.vm_id, v.name);}
+function openCloneIdx(i){const v=vmByIdx(i); if(v) openCloneModal(v.vm_id);}
 function moreActIdx(sel, i){const v=vmByIdx(i); if(v) moreAct(sel, v.vm_id, v.name);}
 
 function renderGuestRamCell(v){
@@ -1632,7 +1737,8 @@ function renderTable(){
            <option value="gui_on">Restore GUI (gui-on)</option>
            <option value="start_gui">Buka Tab GUI</option>
          </select>`
-      : `<button class="sm" onclick="singlePowerIdx(${i},'start_gui')">GUI</button>`;
+      : `<button class="pri sm" onclick="openCloneIdx(${i})" title="Buat Linked Clone dari VM ini">Clone</button>
+         <button class="sm" onclick="singlePowerIdx(${i},'start_gui')">GUI</button>`;
     const qNote = v.exclude_default ? ' <span class="badge b-warn">skip</span>' : '';
     const pdownTip = v.proxy_down ? ` title="${esc(v.proxy_down)}"` : '';
     return `<tr>
@@ -1839,6 +1945,63 @@ async function submitCmd(){
   const r = await apiPost('/api/guest',{action:'custom_cmd',vm_ids:modalIds,command:cmd});
   handleJobResp(r);
 }
+function suggestNextCloneName(){
+  if(!fleet || !fleet.vms.length) return 'win-2.6';
+  let bestPref = 'win-2.', bestNum = 0;
+  fleet.vms.forEach(v=>{
+    const m = /^([A-Za-z0-9_-]+\.)(\d+)$/.exec(v.name);
+    if(m){
+      const p = m[1], n = parseInt(m[2], 10);
+      if(p > bestPref || (p === bestPref && n > bestNum)){ bestPref = p; bestNum = n; }
+    }
+  });
+  return bestNum > 0 ? `${bestPref}${bestNum + 1}` : 'win-clone-1';
+}
+function updateClonePreview(){
+  const base = (document.getElementById('mcName').value || '').trim();
+  const cnt = Math.max(1, Math.min(10, parseInt(document.getElementById('mcCount').value, 10) || 1));
+  const el = document.getElementById('mcPreview');
+  if(!base){ el.textContent = ''; return; }
+  const m = /^(.*?)(\d+)$/.exec(base);
+  const arr = [];
+  for(let k=0; k<cnt; k++){
+    if(m && cnt > 1) arr.push(m[1] + (parseInt(m[2], 10) + k));
+    else if(cnt > 1) arr.push(`${base}-${k+1}`);
+    else arr.push(base);
+  }
+  el.textContent = `Akan dibuat (${arr.length}): ` + arr.join(', ');
+}
+function openCloneModal(preVmId){
+  if(!fleet) return;
+  const stopped = fleet.vms.filter(v => v.power === 'STOPPED');
+  if(!stopped.length) return alert('Tidak ada VM yang STOPPED untuk dijadikan induk Linked Clone! Matikan dulu VM utama (mis. win-1).');
+  const sel = document.getElementById('mcSrc');
+  sel.innerHTML = stopped.map(v => `<option value="${esc(v.vm_id)}">${esc(v.name)} (${v.ram_mb}M)</option>`).join('');
+  if(preVmId && stopped.some(v => v.vm_id === preVmId)){
+    sel.value = preVmId;
+  } else {
+    const defTpl = stopped.find(v => /^win-1$/i.test(v.name)) || stopped[0];
+    sel.value = defTpl.vm_id;
+  }
+  document.getElementById('mcName').value = suggestNextCloneName();
+  document.getElementById('mcCount').value = '1';
+  document.getElementById('mcRam').value = String((fleet.config && fleet.config.auto_diet_ram_mb) || 768);
+  document.getElementById('mcStart').checked = false;
+  updateClonePreview();
+  document.getElementById('mClone').style.display = 'flex';
+  setTimeout(()=>document.getElementById('mcName').focus(), 50);
+}
+async function submitClone(){
+  const src = document.getElementById('mcSrc').value;
+  const name = document.getElementById('mcName').value.trim();
+  const cnt = Math.max(1, Math.min(10, parseInt(document.getElementById('mcCount').value, 10) || 1));
+  const ram = parseInt(document.getElementById('mcRam').value, 10) || 0;
+  const st = document.getElementById('mcStart').checked;
+  if(!name) return alert('Masukkan nama VM baru.');
+  closeModal('mClone');
+  const r = await apiPost('/api/clone', {src_vm_id: src, name: name, count: cnt, ram_mb: ram, auto_start: st});
+  handleJobResp(r);
+}
 function openDietModal(){
   const ids = selectedIds();
   if(!ids.length) return alert('Centang minimal 1 VM (yang STOPPED) dulu.');
@@ -1974,8 +2137,10 @@ async function addDefenderExclusion(){
 function closeModal(id){document.getElementById(id).style.display='none';}
 function exportCsv(){window.location.href='/api/export.csv';}
 
+let hadRunningJob = false;
 function handleJobResp(r){
   if(!r.ok) return alert(r.error||'Gagal menjalankan aksi');
+  hadRunningJob = true;
   refreshJobs(r.job_id);
 }
 async function refreshJobs(selectId){
@@ -1988,6 +2153,13 @@ async function refreshJobs(selectId){
     sel.innerHTML = jobsCache.map(x=>`<option value="${esc(x.id)}">[${esc(x.status)}] ${esc(x.started)} - ${esc(x.title)}</option>`).join('');
     if(cur) sel.value = cur;
     renderActiveJob();
+    const anyRun = jobsCache.some(x=>x.status==='running');
+    if(hadRunningJob && !anyRun){
+      hadRunningJob = false;
+      setTimeout(refreshFleet, 700);
+    } else if(anyRun){
+      hadRunningJob = true;
+    }
   } catch(e){}
 }
 function renderActiveJob(){
@@ -2151,6 +2323,47 @@ class FleetHandler(BaseHTTPRequestHandler):
             jid = create_job(f"{action} ({len(targets)} VM)")
             threading.Thread(target=worker_power, args=(jid, action, targets), daemon=True).start()
             self._send_json(200, {"ok": True, "job_id": jid})
+        elif path == "/api/clone":
+            src_id = str(body.get("src_vm_id") or "")
+            targets = resolve_allowed_vmx([src_id])
+            if not targets:
+                self._send_json(400, {"ok": False, "error": "VM induk tidak ditemukan."})
+                return
+            src_vmx, src_info = targets[0]
+            if os.path.normcase(os.path.abspath(src_vmx)) in list_running_vmx():
+                self._send_json(400, {"ok": False, "error": f"VM induk '{src_info['name']}' sedang RUNNING! Power Off dulu sebelum Linked Clone."})
+                return
+            if src_info.get("suspended"):
+                self._send_json(400, {"ok": False, "error": f"VM induk '{src_info['name']}' sedang SUSPENDED! Matikan penuh dulu."})
+                return
+            clone_names, name_err = build_clone_names(body.get("name"), body.get("count") or 1)
+            if name_err:
+                self._send_json(400, {"ok": False, "error": name_err})
+                return
+            with LOCK:
+                vm_root = STATE["vm_root"]
+            root_abs = os.path.abspath(vm_root)
+            existing_names = {inf["name"].lower() for _, inf in discover_fleet_vmx()}
+            for cn in clone_names:
+                dst_abs = os.path.abspath(os.path.join(root_abs, cn))
+                if os.path.commonpath([root_abs, dst_abs]) != root_abs or dst_abs == root_abs:
+                    self._send_json(400, {"ok": False, "error": f"Path tidak aman untuk '{cn}'."})
+                    return
+                if os.path.exists(dst_abs) or cn.lower() in existing_names:
+                    self._send_json(400, {"ok": False, "error": f"VM / folder '{cn}' sudah ada!"})
+                    return
+            ram_mb = int(body.get("ram_mb") or 0)
+            if ram_mb and (ram_mb < 512 or ram_mb > 8192):
+                self._send_json(400, {"ok": False, "error": "RAM harus 512-8192 MB."})
+                return
+            auto_start = bool(body.get("auto_start", False))
+            jid = create_job(f"linked_clone ({src_info['name']} -> {', '.join(clone_names[:2])}{'...' if len(clone_names)>2 else ''})")
+            threading.Thread(
+                target=worker_clone,
+                args=(jid, src_vmx, src_info["name"], root_abs, clone_names, ram_mb, auto_start),
+                daemon=True,
+            ).start()
+            self._send_json(200, {"ok": True, "job_id": jid, "names": clone_names})
         elif path == "/api/diet":
             targets = resolve_allowed_vmx(body.get("vm_ids") or [])
             if not targets:
