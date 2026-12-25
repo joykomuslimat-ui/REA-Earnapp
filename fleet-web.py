@@ -34,7 +34,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-APP_VER = "v6.2.1"
+APP_VER = "v6.2.2"
 SCRIPT_DIR = Path(__file__).resolve().parent
 WIN_INSTALL_LOCAL = SCRIPT_DIR / "win-install.ps1"
 DIET_VMX_LOCAL = SCRIPT_DIR / "diet-vmx.ps1"
@@ -778,11 +778,12 @@ def run_guest_ps(
                     if cl:
                         job_log(jid, f"  {cl}")
                 sent_lines[0] = len(final_lines)
-            if sent_lines[0] == 0:
-                if rc2 != 0:
-                    job_log(jid, f"  [X] vmrun error ({rc2}): {_mask(err2 or out2)}")
-                else:
-                    job_log(jid, "  [i] Perintah selesai (tidak ada output teks tambahan).")
+            if rc2 == -2:
+                job_log(jid, f"  [X] Batas waktu {timeout_sec}s tercapai ({vm_name} lambat / RAM terlalu kecil atau HDD sibuk). Pastikan RAM VM minimal 768 MB saat install lalu ulangi.")
+            elif rc2 != 0 and sent_lines[0] == 0:
+                job_log(jid, f"  [X] vmrun error ({rc2}): {_mask(err2 or out2)}")
+            elif sent_lines[0] == 0:
+                job_log(jid, "  [i] Perintah selesai (tidak ada output teks tambahan).")
 
         # Best-effort delete guest output & any leftover uploaded files
         run_vmrun(["-gu", gu, "-gp", gp, "deleteFileInGuest", vmx_path, g_out], timeout=10, secret_mask=gp)
@@ -1283,10 +1284,12 @@ Write-Output "[i] Klik tombol 'Reboot (Soft)' agar Desktop explorer.exe hilang t
                 if not WIN_INSTALL_LOCAL.is_file():
                     job_log(jid, f"  [X] win-install.ps1 lokal tidak ditemukan di {WIN_INSTALL_LOCAL}")
                     continue
+                if int(info.get("ram_mb") or 0) < 700:
+                    job_log(jid, f"  [!] PERINGATAN: RAM {name} hanya {info.get('ram_mb')} MB. Saat masih mode GUI, proses install bisa sangat lambat (swap HDD) -- disarankan Power Off -> Diet .vmx ke 768 MB dulu!")
                 tag_u = uuid.uuid4().hex[:8]
                 g_inst = rf"C:\Windows\Temp\win-install-{tag_u}.ps1"
                 extra_files = [(str(WIN_INSTALL_LOCAL), g_inst)]
-                timeout_sec = 480
+                timeout_sec = 900
                 ps_body = f"""
 $inst = '{g_inst}'
 try {{
@@ -1409,10 +1412,12 @@ try {{
                 if not WIN_INSTALL_LOCAL.is_file():
                     job_log(jid, f"  [X] win-install.ps1 lokal tidak ditemukan di {WIN_INSTALL_LOCAL}")
                     continue
+                if int(info.get("ram_mb") or 0) < 700:
+                    job_log(jid, f"  [!] PERINGATAN: RAM {name} hanya {info.get('ram_mb')} MB. Saat masih mode GUI, proses install bisa sangat lambat (swap HDD) -- disarankan Power Off -> Diet .vmx ke 768 MB dulu!")
                 tag_u = uuid.uuid4().hex[:8]
                 g_inst = rf"C:\Windows\Temp\win-install-{tag_u}.ps1"
                 extra_files = [(str(WIN_INSTALL_LOCAL), g_inst)]
-                timeout_sec = 480
+                timeout_sec = 900
                 ps_body = f"""
 $inst = '{g_inst}'
 try {{
@@ -1446,6 +1451,8 @@ try {{
                 if not WIN_INSTALL_LOCAL.is_file():
                     job_log(jid, f"  [X] win-install.ps1 lokal tidak ditemukan di {WIN_INSTALL_LOCAL}")
                     continue
+                if int(info.get("ram_mb") or 0) < 700:
+                    job_log(jid, f"  [!] PERINGATAN: RAM {name} hanya {info.get('ram_mb')} MB. Saat masih mode GUI, proses install bisa sangat lambat (swap HDD) -- disarankan Power Off -> Diet .vmx ke 768 MB dulu!")
                 secret_mask = px
                 if "://" in px and "@" in px:
                     creds = px.split("://", 1)[1].rsplit("@", 1)[0]
@@ -1483,7 +1490,7 @@ try {{
                     "  Get-Process -Name 'earnapp' -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue\n"
                     "  Write-Output '[+] Full Non-GUI (Shell = cmd.exe /k ea-console + 12 service berat OFF) diaktifkan.'\n"
                 ) if apply_ng else ""
-                timeout_sec = 540
+                timeout_sec = 1200
                 ps_body = f"""
 $inst = '{g_inst}'
 $pxFile = '{g_px}'
