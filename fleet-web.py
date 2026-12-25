@@ -1191,7 +1191,7 @@ button.amb{background:#b45309;border-color:#92400e;color:#fff}
 button.amb:hover{background:#92400e}
 button.rose{background:#b91c1c;border-color:#991b1b;color:#fff}
 button.rose:hover{background:#991b1b}
-button.sm{padding:4px 8px;font-size:11px;border-radius:6px}
+button.sm{padding:3px 6px;font-size:11px;border-radius:6px}
 .authbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:rgba(14,21,38,.9);border:1px solid var(--line);border-radius:12px;padding:8px 12px;margin-bottom:12px}
 .authbar .left{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
 .kpis{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-bottom:12px}
@@ -1217,8 +1217,8 @@ button.sm{padding:4px 8px;font-size:11px;border-radius:6px}
 .ftab.active{background:#0284c7;border-color:#0369a1;color:#fff}
 .toolbar{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:8px 12px;background:#0d1526;border-bottom:1px solid var(--line)}
 .tbl-wrap{overflow-x:auto}
-table{width:100%;border-collapse:collapse;font-size:12px}
-th,td{padding:7px 8px;text-align:left;border-bottom:1px solid rgba(30,41,59,.8);white-space:nowrap}
+table{width:100%;border-collapse:collapse;font-size:11.5px}
+th,td{padding:6px 5px;text-align:left;border-bottom:1px solid rgba(30,41,59,.8);white-space:nowrap}
 th{font-size:10px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut);background:#09101f;position:sticky;top:0;font-weight:700}
 tbody tr:nth-child(even) td{background:rgba(15,23,42,.38)}
 tbody tr:hover td{background:#16233a}
@@ -1230,8 +1230,8 @@ tbody tr:hover td{background:#16233a}
 .b-err{background:#360d12;color:#f87171;border:1px solid #991b1b}.b-err .dot{background:#f87171}
 .b-mut{background:#1a2438;color:#94a3b8;border:1px solid #334155}.b-mut .dot{background:#64748b}
 .b-cy{background:#083344;color:#22d3ee;border:1px solid #155e75}.b-cy .dot{background:#22d3ee}
-.gram-cell{display:flex;align-items:center;gap:7px}
-.gbar{width:46px;height:6px;border-radius:999px;background:#1e293b;overflow:hidden;flex-shrink:0}
+.gram-cell{display:flex;align-items:center;gap:5px}
+.gbar{width:34px;height:6px;border-radius:999px;background:#1e293b;overflow:hidden;flex-shrink:0}
 .gbar-in{height:100%;border-radius:999px}
 .drawer{background:#050811;border:1px solid var(--line);border-radius:12px;overflow:hidden}
 .drawer-hdr{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;background:#0a1120;border-bottom:1px solid var(--line);font-size:12px}
@@ -1605,7 +1605,7 @@ function renderTable(){
   tb.innerHTML = items.map(({v, i})=>{
     const chk = selectedSet.has(v.vm_id) ? 'checked' : '';
     const diet = v.diet_ok ? `<span style="color:var(--em)">${v.ram_mb}M OK</span>` : `<span style="color:var(--rose);font-weight:700">${v.ram_mb}M NO</span>`;
-    const ispShort = v.isp==='-' ? '-' : esc(v.isp.length>18 ? v.isp.slice(0,16)+'..' : v.isp);
+    const ispShort = v.isp==='-' ? '-' : esc(v.isp.length>14 ? v.isp.slice(0,12)+'..' : v.isp);
     const ipClr = v.ip_status==='CLEAN' ? 'var(--em)' : (v.ip_status==='BLOCKED' ? 'var(--rose)' : 'var(--mut)');
     const pwrBtn = v.power==='RUNNING'
       ? `<button class="rose sm" onclick="singlePowerIdx(${i},'stop_hard')" title="Power Off langsung (instan)">Off</button>`
