@@ -34,7 +34,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-APP_VER = "v6.1.1"
+APP_VER = "v6.2"
 SCRIPT_DIR = Path(__file__).resolve().parent
 WIN_INSTALL_LOCAL = SCRIPT_DIR / "win-install.ps1"
 DIET_VMX_LOCAL = SCRIPT_DIR / "diet-vmx.ps1"
@@ -555,15 +555,47 @@ def resolve_allowed_vmx(vm_ids):
     return selected
 
 
+ACTION_LABELS = {
+    "start_nogui": "Start NOGUI",
+    "start_gui": "Buka GUI",
+    "stop_soft": "Stop Soft",
+    "stop_hard": "Power Off",
+    "reset_soft": "Reboot",
+    "status": "Status Detail",
+    "nongui": "Full Non-GUI",
+    "upgrade_nongui": "Upgrade v5.6 + Non-GUI",
+    "fresh_install": "Install Baru v5.6",
+    "gui_on": "Pulihkan GUI",
+    "proxy_change": "Ganti Proxy",
+    "link_cookie": "Auto-Link Akun",
+    "new_node": "Reset UUID Baru",
+    "upgrade_v56": "Upgrade v5.6",
+    "custom_cmd": "Batch PowerShell",
+}
+
+
+def target_label(targets):
+    if not targets:
+        return "0 VM"
+    if len(targets) == 1:
+        return targets[0][1]["name"]
+    if len(targets) == 2:
+        return f"{targets[0][1]['name']}, {targets[1][1]['name']}"
+    return f"{len(targets)} VM"
+
+
 def create_job(title):
     jid = uuid.uuid4().hex[:10]
+    now = time.time()
     with LOCK:
         JOBS[jid] = {
             "id": jid,
             "title": title,
             "status": "running",
             "started": time.strftime("%H:%M:%S"),
+            "started_ts": round(now, 1),
             "finished": "",
+            "finished_ts": 0,
             "logs": [],
         }
         JOB_ORDER.insert(0, jid)
@@ -578,8 +610,8 @@ def job_log(jid, msg):
     with LOCK:
         if jid in JOBS:
             JOBS[jid]["logs"].append(line)
-            if len(JOBS[jid]["logs"]) > 500:
-                JOBS[jid]["logs"] = JOBS[jid]["logs"][-500:]
+            if len(JOBS[jid]["logs"]) > 800:
+                JOBS[jid]["logs"] = JOBS[jid]["logs"][-800:]
 
 
 def job_finish(jid, status="done"):
@@ -587,6 +619,7 @@ def job_finish(jid, status="done"):
         if jid in JOBS:
             JOBS[jid]["status"] = status
             JOBS[jid]["finished"] = time.strftime("%H:%M:%S")
+            JOBS[jid]["finished_ts"] = round(time.time(), 1)
 
 
 def get_guest_creds():
@@ -594,29 +627,63 @@ def get_guest_creds():
         return (STATE["guest_user"], STATE["guest_pass"])
 
 
-def run_guest_ps(vmx_path, vm_name, ps_body, timeout_sec=120, extra_files=None, secret_mask="", jid=None):
+def run_guest_ps(
+    vmx_path,
+    vm_name,
+    ps_body,
+    timeout_sec=120,
+    extra_files=None,
+    secret_mask="",
+    jid=None,
+    extra_masks=None,
+    stream_live=False,
+):
     gu, gp = get_guest_creds()
+    masks = [m for m in ([gp, secret_mask] + list(extra_masks or [])) if m]
+
+    def _mask(txt):
+        if not txt:
+            return txt
+        for m in masks:
+            txt = txt.replace(m, "********")
+        return txt
+
+    def _fail(msg):
+        m = _mask(msg)
+        if stream_live and jid:
+            job_log(jid, f"  [X] {m}")
+        return (False, m)
+
     if not gu:
-        return (False, "Guest credentials belum diisi! Isi Guest User (dan Password bila ada) di panel atas dulu.")
+        return _fail("Guest Auth belum diisi! Klik tombol 'Guest Auth' di kanan atas lalu isi Username & Password Windows VM.")
 
     tag = uuid.uuid4().hex[:8]
     g_script = rf"C:\Windows\Temp\reafw_{tag}.ps1"
     g_out = rf"C:\Windows\Temp\reafw_{tag}.out.txt"
     h_script_fd, h_script = tempfile.mkstemp(prefix=f"reafw_{tag}_", suffix=".ps1")
     h_out = os.path.join(tempfile.gettempdir(), f"reafw_{tag}_out.txt")
+    h_poll = os.path.join(tempfile.gettempdir(), f"reafw_{tag}_poll.txt")
     uploaded_extras = []
 
+    # Capture ALL PowerShell streams (*>&1 includes Write-Host stream 6) and flush line-by-line immediately
     wrapper = (
         "$ErrorActionPreference = 'Continue'\n"
         "$ProgressPreference = 'SilentlyContinue'\n"
+        "$InformationPreference = 'Continue'\n"
         f"$__out = '{g_out}'\n"
+        "$__u8 = New-Object System.Text.UTF8Encoding($false)\n"
+        "$__last = ''\n"
         "try {\n"
-        "  $__res = & {\n"
+        "  & {\n"
         + ps_body
-        + "\n  } 2>&1 | Out-String -Width 180\n"
-        "  [System.IO.File]::WriteAllText($__out, $__res, (New-Object System.Text.UTF8Encoding($false)))\n"
+        + "\n  } *>&1 | Out-String -Stream -Width 160 | ForEach-Object {\n"
+        "    $__clean = ($_ -replace '^\\r+', '').TrimEnd(\"`r\", ' ')\n"
+        "    if ($__clean -eq '' -and $__last -eq '') { return }\n"
+        "    $__last = $__clean\n"
+        "    [System.IO.File]::AppendAllText($__out, $__clean + \"`r`n\", $__u8)\n"
+        "  }\n"
         "} catch {\n"
-        "  [System.IO.File]::WriteAllText($__out, ('[ERROR] ' + $_.ToString()), (New-Object System.Text.UTF8Encoding($false)))\n"
+        "  [System.IO.File]::AppendAllText($__out, ('[ERROR] ' + $_.ToString() + \"`r`n\"), $__u8)\n"
         "} finally {\n"
         f"  Remove-Item -Path '{g_script}' -Force -EA SilentlyContinue\n"
         "}\n"
@@ -626,6 +693,8 @@ def run_guest_ps(vmx_path, vm_name, ps_body, timeout_sec=120, extra_files=None, 
             f.write(wrapper)
 
         if extra_files:
+            if stream_live and jid:
+                job_log(jid, f"  [*] Mengirim {len(extra_files)} file pendukung ke {vm_name}...")
             for h_src, g_dst in extra_files:
                 rc_up, out_up, err_up = run_vmrun(
                     ["-gu", gu, "-gp", gp, "copyFileFromHostToGuest", vmx_path, h_src, g_dst],
@@ -633,7 +702,10 @@ def run_guest_ps(vmx_path, vm_name, ps_body, timeout_sec=120, extra_files=None, 
                     secret_mask=gp,
                 )
                 if rc_up != 0:
-                    return (False, f"Gagal upload file ke {vm_name}: {err_up or out_up}")
+                    hint = ""
+                    if re.search(r"(?i)invalid user|authentication|login", err_up + out_up):
+                        hint = " -- Cek Guest Auth atau set password VM via CMD Admin (net user Admin 1234)."
+                    return _fail(f"Gagal upload file ke {vm_name}: {err_up or out_up}{hint}")
                 uploaded_extras.append(g_dst)
 
         rc, out, err = run_vmrun(
@@ -644,44 +716,84 @@ def run_guest_ps(vmx_path, vm_name, ps_body, timeout_sec=120, extra_files=None, 
         if rc != 0:
             hint = ""
             if re.search(r"(?i)invalid user|authentication|login", err + out):
-                hint = " (Cek Guest User/Pass Windows VM. Bila password kosong ditolak Windows, set dulu via 'net user Admin 1234' di CMD VM!)"
-            return (False, f"Gagal upload script ke {vm_name}: {err or out}{hint}")
+                hint = " -- Cek Guest Auth atau set password VM via CMD Admin (net user Admin 1234)."
+            return _fail(f"Gagal upload script ke {vm_name}: {err or out}{hint}")
 
         if jid:
-            job_log(jid, f"  [{vm_name}] Menjalankan perintah di dalam VM...")
-        rc2, out2, err2 = run_vmrun(
-            [
-                "-gu", gu, "-gp", gp, "runProgramInGuest", vmx_path,
-                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
-                "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", g_script,
-            ],
-            timeout=timeout_sec,
-            secret_mask=gp,
-        )
-        output_text = ""
-        rc3, _, _ = run_vmrun(
-            ["-gu", gu, "-gp", gp, "copyFileFromGuestToHost", vmx_path, g_out, h_out],
-            timeout=25,
-            secret_mask=gp,
-        )
-        if rc3 == 0 and os.path.isfile(h_out):
-            output_text = Path(h_out).read_text(encoding="utf-8", errors="replace").strip()
+            job_log(jid, f"  [*] Menjalankan perintah di dalam {vm_name} (streaming log aktif)...")
+
+        sent_lines = [0]
+        tail_stop = threading.Event()
+        tail_thread = None
+
+        def _read_guest_lines(dest_path, copy_timeout=12):
+            rc_c, _, _ = run_vmrun(
+                ["-gu", gu, "-gp", gp, "copyFileFromGuestToHost", vmx_path, g_out, dest_path],
+                timeout=copy_timeout,
+                secret_mask=gp,
+            )
+            if rc_c != 0 or not os.path.isfile(dest_path):
+                return None
+            raw = Path(dest_path).read_text(encoding="utf-8", errors="replace")
+            return raw.splitlines()
+
+        if stream_live and jid:
+            def _tail_worker():
+                while not tail_stop.wait(2.5):
+                    lns = _read_guest_lines(h_poll, copy_timeout=10)
+                    if not lns:
+                        continue
+                    if len(lns) > sent_lines[0]:
+                        for ln in lns[sent_lines[0]:]:
+                            cl = _mask(ln.rstrip())
+                            if cl:
+                                job_log(jid, f"  {cl}")
+                        sent_lines[0] = len(lns)
+
+            tail_thread = threading.Thread(target=_tail_worker, daemon=True)
+            tail_thread.start()
+
+        try:
+            rc2, out2, err2 = run_vmrun(
+                [
+                    "-gu", gu, "-gp", gp, "runProgramInGuest", vmx_path,
+                    r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+                    "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", g_script,
+                ],
+                timeout=timeout_sec,
+                secret_mask=gp,
+            )
+        finally:
+            if tail_thread is not None:
+                tail_stop.set()
+                tail_thread.join(timeout=15)
+
+        final_lines = _read_guest_lines(h_out, copy_timeout=25) or []
+        output_text = _mask("\n".join(final_lines).strip())
+
+        if stream_live and jid:
+            if len(final_lines) > sent_lines[0]:
+                for ln in final_lines[sent_lines[0]:]:
+                    cl = _mask(ln.rstrip())
+                    if cl:
+                        job_log(jid, f"  {cl}")
+                sent_lines[0] = len(final_lines)
+            if sent_lines[0] == 0:
+                if rc2 != 0:
+                    job_log(jid, f"  [X] vmrun error ({rc2}): {_mask(err2 or out2)}")
+                else:
+                    job_log(jid, "  [i] Perintah selesai (tidak ada output teks tambahan).")
 
         # Best-effort delete guest output & any leftover uploaded files
         run_vmrun(["-gu", gu, "-gp", gp, "deleteFileInGuest", vmx_path, g_out], timeout=10, secret_mask=gp)
         for g_extra in uploaded_extras:
             run_vmrun(["-gu", gu, "-gp", gp, "deleteFileInGuest", vmx_path, g_extra], timeout=10, secret_mask=gp)
 
-        if secret_mask and output_text:
-            output_text = output_text.replace(secret_mask, "********")
-        if gp and output_text:
-            output_text = output_text.replace(gp, "********")
-
         if rc2 != 0 and not output_text:
-            return (False, f"vmrun error ({rc2}): {err2 or out2}")
+            return (False, f"vmrun error ({rc2}): {_mask(err2 or out2)}")
         return (rc2 == 0 or bool(output_text), output_text or "(Selesai tanpa output)")
     finally:
-        for p in (h_script, h_out):
+        for p in (h_script, h_out, h_poll):
             try:
                 if os.path.isfile(p):
                     os.remove(p)
@@ -723,7 +835,7 @@ def maybe_trigger_auto_diet(rows):
         return
 
     def _run_bg(items, target_ram):
-        jid = create_job(f"auto_diet ({len(items)} VM baru)")
+        jid = create_job(f"Auto-Diet - {len(items)} VM baru")
         job_log(jid, f"[AUTO-DIET] Terdeteksi {len(items)} VM STOPPED yang belum DIET -- menjalankan diet otomatis...")
         ok_n = 0
         for vmx_p, v_nm in items:
@@ -1105,9 +1217,12 @@ def worker_diet(jid, targets, ram_mb):
 
 
 def worker_guest_action(jid, action, targets, params):
+    act_lbl = ACTION_LABELS.get(action, action)
+    ok_cnt = 0
+    fail_cnt = 0
     for idx, (vmx, info) in enumerate(targets, 1):
         name = info["name"]
-        job_log(jid, f"=== [{idx}/{len(targets)}] {name} :: {action} ===")
+        job_log(jid, f"=== [{idx}/{len(targets)}] {name} - {act_lbl} ===")
         extra_host_tmp = None
         try:
             extra_files = []
@@ -1384,18 +1499,26 @@ try {{
 }}
 """
                 try:
-                    ok, out_txt = run_guest_ps(
-                        vmx, name, ps_body, timeout_sec=timeout_sec, extra_files=extra_files, secret_mask=secret_mask, jid=jid
+                    ok, _ = run_guest_ps(
+                        vmx,
+                        name,
+                        ps_body,
+                        timeout_sec=timeout_sec,
+                        extra_files=extra_files,
+                        secret_mask=secret_mask,
+                        jid=jid,
+                        extra_masks=[cookie] if cookie else None,
+                        stream_live=True,
                     )
-                    if cookie and out_txt:
-                        out_txt = out_txt.replace(cookie, "********")
-                    for ln in out_txt.splitlines():
-                        job_log(jid, f"  {ln}")
+                    if ok:
+                        ok_cnt += 1
+                    else:
+                        fail_cnt += 1
                     if ok and auto_rb:
-                        job_log(jid, f"  [*] Mengirim Reboot (Soft) ke {name} agar Full Non-GUI langsung aktif...")
+                        job_log(jid, f"  [*] Mengirim Reboot ke {name} agar Full Non-GUI langsung aktif...")
                         rc_rb, _, err_rb = run_vmrun(["reset", vmx, "soft"], timeout=60)
                         job_log(jid, f"  [{'+' if rc_rb == 0 else '!'}] Reboot {name}: {'OK' if rc_rb == 0 else err_rb}")
-                    job_log(jid, f"{'[+]' if ok else '[X]'} {name} fresh_install selesai.")
+                    job_log(jid, f"{'[+]' if ok else '[X]'} {name} Install v5.6 {'berhasil' if ok else 'gagal'}.")
                 finally:
                     if tmp_ck_host and os.path.isfile(tmp_ck_host):
                         try:
@@ -1407,27 +1530,38 @@ try {{
                 cmd_text = (params.get("command") or "").strip()
                 if not cmd_text:
                     job_log(jid, "  [X] Perintah kosong!")
+                    fail_cnt += 1
                     continue
                 timeout_sec = 180
                 ps_body = cmd_text
             else:
                 job_log(jid, f"  [X] Aksi tidak dikenal: {action}")
+                fail_cnt += 1
                 continue
 
-            ok, out_txt = run_guest_ps(
-                vmx, name, ps_body, timeout_sec=timeout_sec, extra_files=extra_files, secret_mask=secret_mask, jid=jid
+            ok, _ = run_guest_ps(
+                vmx,
+                name,
+                ps_body,
+                timeout_sec=timeout_sec,
+                extra_files=extra_files,
+                secret_mask=secret_mask,
+                jid=jid,
+                stream_live=True,
             )
-            prefix = "[+]" if ok else "[X]"
-            for ln in out_txt.splitlines():
-                job_log(jid, f"  {ln}")
-            job_log(jid, f"{prefix} {name} selesai.")
+            if ok:
+                ok_cnt += 1
+            else:
+                fail_cnt += 1
+            job_log(jid, f"{'[+]' if ok else '[X]'} {name} {act_lbl} {'berhasil' if ok else 'gagal'}.")
         finally:
             if extra_host_tmp and os.path.isfile(extra_host_tmp):
                 try:
                     os.remove(extra_host_tmp)
                 except OSError:
                     pass
-    job_finish(jid, "done")
+    final_st = "done" if fail_cnt == 0 else ("warn" if ok_cnt > 0 else "error")
+    job_finish(jid, final_st)
 
 
 HTML_PAGE = r"""<!DOCTYPE html>
@@ -1533,7 +1667,7 @@ input[type="checkbox"].cb:checked{
 .banner{background:rgba(245,158,11,.09);border:1px solid var(--amb-bdr);color:#fde68a;border-radius:11px;padding:10px 14px;font-size:12px;margin-bottom:14px;display:none;line-height:1.45}
 
 /* Main Workspace (Table + Sticky Right Live Console) */
-.workspace{display:grid;grid-template-columns:minmax(0,1fr) 370px;gap:14px;align-items:start}
+.workspace{display:grid;grid-template-columns:minmax(0,1fr) 420px;gap:14px;align-items:start}
 .workspace.no-console{grid-template-columns:minmax(0,1fr)}
 .workspace.no-console .drawer{display:none}
 .workspace .panel{margin-bottom:0;min-width:0}
@@ -1609,34 +1743,72 @@ tbody tr:last-child td{border-bottom:none}
 .menu-item.rose{color:#fda4af}.menu-item.rose:hover{background:var(--rose-bg)}
 .menu-div{height:1px;background:var(--bdr);margin:4px 6px}
 
-/* Live Console Right Sidebar */
-.drawer{background:var(--surf);border:1px solid var(--bdr);border-radius:14px;overflow:hidden;position:sticky;top:14px;display:flex;flex-direction:column;height:calc(100vh - 36px);min-height:420px;max-height:820px;box-shadow:0 12px 36px rgba(0,0,0,.35)}
-.drawer-hdr{display:flex;flex-direction:column;gap:8px;padding:11px 12px;background:#0c0d12;border-bottom:1px solid var(--bdr)}
+/* Live Console Right Sidebar (Obsidian Pro) */
+@keyframes progSlide{0%{background-position:200% 0}100%{background-position:-200% 0}}
+@keyframes dotPulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.85)}}
+.drawer{background:var(--surf);border:1px solid var(--bdr);border-radius:14px;overflow:hidden;position:sticky;top:14px;display:flex;flex-direction:column;height:clamp(500px,calc(100vh - 228px),820px);box-shadow:0 12px 36px rgba(0,0,0,.38)}
+.drawer-prog{height:2px;width:100%;background:transparent;flex-shrink:0;transition:background .25s}
+.drawer-prog.running{background:linear-gradient(90deg,transparent,var(--sky),#818cf8,var(--sky),transparent);background-size:200% 100%;animation:progSlide 1.6s linear infinite}
+.drawer-prog.done{background:rgba(16,185,129,.65)}
+.drawer-prog.warn{background:rgba(245,158,11,.7)}
+.drawer-prog.error{background:rgba(244,63,94,.75)}
+.drawer-hdr{display:flex;flex-direction:column;gap:9px;padding:12px 13px;background:#0c0d12;border-bottom:1px solid var(--bdr)}
 .drawer-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.drawer-l{display:flex;align-items:center;gap:8px;font-size:12.5px;min-width:0}
-.drawer-acts{display:flex;align-items:center;gap:4px;flex-shrink:0}
-.drawer-ctrl{display:flex;flex-direction:column;gap:5px}
-.drawer-ctrl select{width:100%;padding:5px 8px;font-size:11.5px;background:#09090b;border-radius:7px}
-.drawer-sub{font-size:11px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.drawer pre{flex:1;margin:0;padding:12px 13px;overflow:auto;background:#09090b;font-size:11.5px;line-height:1.55;color:#cbd5e1;white-space:pre-wrap;word-break:break-word}
-.drawer pre::-webkit-scrollbar,.term-box::-webkit-scrollbar{width:7px;height:7px}
-.drawer pre::-webkit-scrollbar-track,.term-box::-webkit-scrollbar-track{background:#09090b}
-.drawer pre::-webkit-scrollbar-thumb,.term-box::-webkit-scrollbar-thumb{background:rgba(255,255,255,.15);border-radius:999px}
-.drawer pre::-webkit-scrollbar-thumb:hover,.term-box::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,.28)}
-@media(max-width:1520px){
-  .workspace{grid-template-columns:minmax(0,1fr) 305px;gap:12px}
-  .workspace:not(.no-console) th,.workspace:not(.no-console) td{padding:8px 8px}
-  .workspace:not(.no-console) .ram-box{min-width:94px}
+.drawer-l{display:flex;align-items:center;gap:8px;font-size:13px;min-width:0}
+.drawer-l svg{width:15px;height:15px;color:var(--sky);flex-shrink:0}
+.drawer-acts{display:flex;align-items:center;gap:3px;flex-shrink:0}
+.sdot.pulse{animation:dotPulse 1.2s ease-in-out infinite;box-shadow:0 0 8px rgba(56,189,248,.85)}
+.job-card{background:#09090b;border:1px solid var(--bdr);border-radius:9px;padding:8px 10px;display:flex;flex-direction:column;gap:4px}
+.job-card-t{font-size:12px;font-weight:600;color:var(--txt);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.job-card-m{font-size:11px;color:var(--mut);display:flex;align-items:center;justify-content:space-between;gap:8px;font-variant-numeric:tabular-nums}
+.job-chips{display:flex;gap:5px;flex-wrap:wrap}
+.job-chip{font-size:11px;padding:3px 8px;border-radius:6px;background:#09090b;border:1px solid var(--bdr);color:var(--txt2);display:inline-flex;align-items:center;gap:5px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.job-chip:hover{border-color:var(--bdr2);color:var(--txt)}
+.job-chip.active{background:var(--surf3);border-color:rgba(56,189,248,.4);color:var(--txt)}
+.job-chip .cd{width:6px;height:6px;border-radius:50%;flex-shrink:0}
+.drawer-ctrl select{width:100%;padding:5px 8px;font-size:11.5px;background:#09090b;border-radius:7px;color:var(--txt2)}
+.log-feed{flex:1;overflow:auto;background:#07080b;padding:10px 10px 14px;font-size:11.5px;line-height:1.5;display:flex;flex-direction:column;gap:2px}
+.log-ln{display:grid;grid-template-columns:54px minmax(0,1fr);gap:8px;padding:2.5px 6px;border-radius:5px;align-items:start}
+.log-ln:hover{background:rgba(255,255,255,.025)}
+.log-ts{font-size:10.5px;color:#52525b;font-variant-numeric:tabular-nums;user-select:none;padding-top:1px}
+.log-msg{color:#cbd5e1;white-space:pre-wrap;word-break:break-word}
+.log-ln.ok .log-msg{color:#34d399}
+.log-ln.step .log-msg{color:#7dd3fc}
+.log-ln.info .log-msg{color:#a5b4fc}
+.log-ln.warn{background:rgba(245,158,11,.07);border-left:2px solid var(--amb)}
+.log-ln.warn .log-msg{color:#fcd34d}
+.log-ln.err{background:rgba(244,63,94,.09);border-left:2px solid var(--rose)}
+.log-ln.err .log-msg{color:#fda4af}
+.log-ln.kv .log-k{color:#71717a}
+.log-ln.kv .log-v{color:#f4f4f5}
+.log-sec{margin:6px 0 4px;padding:6px 9px;border-radius:7px;background:linear-gradient(90deg,rgba(56,189,248,.11),rgba(99,102,241,.06));border:1px solid rgba(56,189,248,.22);color:#e0f2fe;font-size:11.5px;font-weight:600;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.log-sec .log-ts{color:#7dd3fc;opacity:.75}
+.log-sub{margin:7px 4px 3px;padding:3px 0;border-bottom:1px solid var(--bdr);color:var(--txt2);font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.05em}
+.log-empty{margin:auto;padding:26px 16px;text-align:center;max-width:300px;display:flex;flex-direction:column;align-items:center;gap:10px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif}
+.log-empty-ic{width:40px;height:40px;border-radius:11px;background:rgba(56,189,248,.08);border:1px solid var(--sky-bdr);display:grid;place-items:center;color:var(--sky)}
+.log-empty-ic svg{width:18px;height:18px}
+.log-empty h4{margin:0;font-size:13px;font-weight:600;color:var(--txt)}
+.log-empty p{margin:0;font-size:11.5px;color:var(--mut);line-height:1.5}
+.log-tips{width:100%;text-align:left;background:#0c0d12;border:1px solid var(--bdr);border-radius:9px;padding:9px 11px;display:flex;flex-direction:column;gap:6px;font-size:11px;color:var(--txt2);line-height:1.45}
+.drawer-ftr{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 12px;background:#0c0d12;border-top:1px solid var(--bdr);font-size:11px;color:var(--mut)}
+.log-feed::-webkit-scrollbar,.term-box::-webkit-scrollbar{width:7px;height:7px}
+.log-feed::-webkit-scrollbar-track,.term-box::-webkit-scrollbar-track{background:#07080b}
+.log-feed::-webkit-scrollbar-thumb,.term-box::-webkit-scrollbar-thumb{background:rgba(255,255,255,.15);border-radius:999px}
+.log-feed::-webkit-scrollbar-thumb:hover,.term-box::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,.28)}
+@media(max-width:1540px){
+  .workspace{grid-template-columns:minmax(0,1fr) 340px;gap:12px}
+  .workspace:not(.no-console) th,.workspace:not(.no-console) td{padding:8px 7px}
+  .workspace:not(.no-console) .ram-box{min-width:92px}
   .workspace:not(.no-console) .cell-main{font-size:12.5px;gap:5px}
   .workspace:not(.no-console) .btn-ghost{padding:4px 5px;font-size:11px;gap:3px}
   .workspace:not(.no-console) .btn-ghost svg{width:12px;height:12px}
   .workspace:not(.no-console) .btn-sm{padding:4px 8px;font-size:11px}
-  .workspace:not(.no-console) .search-box input{width:170px}
+  .workspace:not(.no-console) .search-box input{width:165px}
 }
 @media(max-width:1160px){
   .workspace{grid-template-columns:minmax(0,1fr)}
   .drawer{position:static;height:auto;min-height:0;max-height:none}
-  .drawer pre{max-height:240px}
+  .log-feed{max-height:320px}
 }
 
 /* Modals */
@@ -1826,26 +1998,37 @@ tbody tr:last-child td{border-bottom:none}
     </section>
 
     <aside class="drawer" id="consoleDrawer">
+      <div class="drawer-prog" id="jobProg"></div>
       <div class="drawer-hdr">
         <div class="drawer-top">
           <div class="drawer-l">
-            <span class="sdot" id="jobDot" style="background:var(--mut)"></span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
             <strong style="font-weight:600">Live Console</strong>
+            <span class="sdot" id="jobDot" style="background:var(--mut)"></span>
             <span class="tag-xs" id="jobState">SIAP</span>
           </div>
           <div class="drawer-acts">
+            <button class="btn-ghost" id="copyLogBtn" onclick="copyActiveLog()" title="Salin seluruh log">Copy</button>
             <button class="btn-ghost" onclick="refreshJobs()" title="Refresh log">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
             </button>
             <button class="btn-ghost" id="colBtn" onclick="toggleConsole()" title="Sembunyikan Live Console">&#10005;</button>
           </div>
         </div>
-        <div class="drawer-ctrl">
-          <select id="jobSelect" onchange="renderActiveJob()"></select>
-          <div id="jobTitle" class="drawer-sub">Menunggu perintah...</div>
+        <div class="job-card" id="jobCard" style="display:none">
+          <div class="job-card-t" id="jobTitle">-</div>
+          <div class="job-card-m mono"><span id="jobMeta">-</span><span id="jobDur">00:00</span></div>
+        </div>
+        <div class="job-chips" id="jobChips" style="display:none"></div>
+        <div class="drawer-ctrl" id="jobSelWrap" style="display:none">
+          <select id="jobSelect" onchange="renderActiveJob(true)"></select>
         </div>
       </div>
-      <pre class="mono" id="jobLog">[i] Siap. Centang VM untuk aksi massal, atau klik tombol kontrol di tiap baris.</pre>
+      <div class="log-feed mono" id="jobLog"></div>
+      <div class="drawer-ftr">
+        <span id="jobFoot">Siap menerima perintah</span>
+        <button class="btn-ghost" style="padding:2px 7px;font-size:11px" onclick="scrollLogBottom()">Ke Bawah</button>
+      </div>
     </aside>
   </div>
 </div>
@@ -2655,6 +2838,70 @@ function toggleConsole(forceShow){
   if(btn) btn.classList.toggle('btn-sky', !hidden);
 }
 
+function fmtDur(sec){
+  const s = Math.max(0, Math.floor(sec || 0));
+  const m = Math.floor(s / 60), r = s % 60;
+  return (m > 0 ? `${m}m ` : '') + String(r).padStart(2, '0') + 's';
+}
+function statusIndo(st){
+  if(st === 'running') return {txt:'PROSES', cls:'ind', clr:'var(--sky)'};
+  if(st === 'done') return {txt:'BERHASIL', cls:'em', clr:'var(--em)'};
+  if(st === 'warn') return {txt:'PERINGATAN', cls:'amb', clr:'var(--amb)'};
+  if(st === 'error') return {txt:'GAGAL', cls:'rose', clr:'var(--rose)'};
+  return {txt:'SIAP', cls:'', clr:'var(--mut)'};
+}
+function selectJobById(id){
+  const sel = document.getElementById('jobSelect');
+  if(sel) sel.value = id;
+  renderActiveJob(true);
+}
+function scrollLogBottom(){
+  const box = document.getElementById('jobLog');
+  if(box) box.scrollTop = box.scrollHeight;
+}
+function copyActiveLog(){
+  const id = document.getElementById('jobSelect')?.value;
+  const j = jobsCache.find(x=>x.id===id);
+  const txt = j ? (j.logs || []).join('\n') : '';
+  if(!txt) return;
+  const btn = document.getElementById('copyLogBtn');
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(txt).then(()=>{
+      const old = btn.textContent; btn.textContent = 'Tersalin';
+      setTimeout(()=>btn.textContent = old, 1400);
+    }).catch(()=>{});
+  }
+}
+function renderLogLineHtml(raw){
+  const m = /^\[(\d{2}:\d{2}:\d{2})\]\s?(.*)$/.exec(raw);
+  const ts = m ? m[1] : '';
+  const body = m ? m[2] : raw;
+  const trim = body.trim();
+  if(!trim) return '';
+  if(/^={3,}/.test(trim) && /={3,}$/.test(trim)){
+    const clean = trim.replace(/^=+\s*/, '').replace(/\s*=+$/, '');
+    if(!clean) return '';
+    return `<div class="log-sec"><span>${esc(clean)}</span><span class="log-ts">${esc(ts)}</span></div>`;
+  }
+  if(/^-{4,}$/.test(trim)) return '';
+  const subM = /^---\s*(.+?)\s*---$/.exec(trim);
+  if(subM) return `<div class="log-sub">${esc(subM[1])}</div>`;
+  let cls = '';
+  if(/^\[X\]|^\[ERROR\]|Gagal|Error:|GAGAL|ditolak|Dibatalkan/i.test(trim)) cls = 'err';
+  else if(/^\[!\]|WARNING|Peringatan|PERINGATAN|belum/i.test(trim)) cls = 'warn';
+  else if(/^\[\+\]|BERHASIL|AKTIF|ONLINE|SUKSES|selesai|\bOK\b|CLEAN/i.test(trim)) cls = 'ok';
+  else if(/^\[\*\]|^\[[0-9]+\/[0-9]+\]|^\[AUTO-DIET\]/i.test(trim)) cls = 'step';
+  else if(/^\[i\]|^\[HDD-wait/i.test(trim)) cls = 'info';
+
+  const kv = /^([A-Za-z0-9 ._\/()-]{2,26}?)\s+:\s+(.+)$/.exec(trim);
+  if(kv && !trim.startsWith('[')){
+    const k = kv[1].trim();
+    const vCls = cls ? '' : ' log-v';
+    return `<div class="log-ln kv ${cls}"><span class="log-ts">${esc(ts)}</span><span class="log-msg"><span class="log-k">${esc(k)}: </span><span class="${vCls.trim()}">${esc(kv[2])}</span></span></div>`;
+  }
+  return `<div class="log-ln ${cls}"><span class="log-ts">${esc(ts)}</span><span class="log-msg">${esc(trim)}</span></div>`;
+}
+
 function handleJobResp(r){
   if(!r.ok) return alert(r.error||'Gagal menjalankan aksi');
   hadRunningJob = true;
@@ -2668,21 +2915,20 @@ async function refreshJobs(selectId){
     jobsCache = j.jobs || [];
     const sel = document.getElementById('jobSelect');
     const cur = selectId || sel.value || (jobsCache[0] && jobsCache[0].id) || '';
-    sel.innerHTML = jobsCache.length
-      ? jobsCache.map(x=>`<option value="${esc(x.id)}">[${esc(x.status)}] ${esc(x.started)} - ${esc(x.title)}</option>`).join('')
-      : '<option value="">(belum ada riwayat job)</option>';
+    sel.innerHTML = jobsCache.map(x=>{
+      const st = statusIndo(x.status).txt;
+      return `<option value="${esc(x.id)}">${esc(x.started)} - ${esc(x.title)} (${st})</option>`;
+    }).join('');
     if(cur && jobsCache.some(x=>x.id===cur)) sel.value = cur;
-    renderActiveJob();
+    else if(jobsCache[0]) sel.value = jobsCache[0].id;
+    renderActiveJob(Boolean(selectId));
     const anyRun = jobsCache.some(x=>x.status==='running');
     const topSt = jobsCache[0] ? jobsCache[0].status : '';
-    const dotClr = anyRun ? 'var(--sky)' : (topSt==='warn' ? 'var(--amb)' : (jobsCache.length ? 'var(--em)' : 'var(--mut)'));
-    document.getElementById('jobDot').style.background = dotClr;
+    const hdrInfo = anyRun ? statusIndo('running') : statusIndo(topSt);
     const hDot = document.getElementById('hdrJobDot');
-    if(hDot) hDot.style.background = dotClr;
-    const stEl = document.getElementById('jobState');
-    if(stEl){
-      stEl.textContent = anyRun ? 'PROSES' : (topSt==='warn' ? 'PERINGATAN' : (jobsCache.length ? 'SELESAI' : 'SIAP'));
-      stEl.className = 'tag-xs' + (anyRun ? ' ind' : (topSt==='warn' ? ' amb' : (jobsCache.length ? ' em' : '')));
+    if(hDot){
+      hDot.style.background = hdrInfo.clr;
+      hDot.classList.toggle('pulse', anyRun);
     }
     if(hadRunningJob && !anyRun){
       hadRunningJob = false;
@@ -2692,20 +2938,80 @@ async function refreshJobs(selectId){
     }
   } catch(e){}
 }
-function renderActiveJob(){
-  const id = document.getElementById('jobSelect').value;
-  const j = jobsCache.find(x=>x.id===id);
+function renderActiveJob(forceScroll){
+  const sel = document.getElementById('jobSelect');
+  const id = sel ? sel.value : '';
+  const j = jobsCache.find(x=>x.id===id) || jobsCache[0] || null;
+  const box = document.getElementById('jobLog');
+  const card = document.getElementById('jobCard');
+  const chips = document.getElementById('jobChips');
+  const selWrap = document.getElementById('jobSelWrap');
+  const prog = document.getElementById('jobProg');
+  const dot = document.getElementById('jobDot');
+  const stEl = document.getElementById('jobState');
+  const foot = document.getElementById('jobFoot');
+
   if(!j){
-    document.getElementById('jobTitle').textContent = 'Menunggu perintah...';
+    card.style.display = 'none';
+    chips.style.display = 'none';
+    selWrap.style.display = 'none';
+    prog.className = 'drawer-prog';
+    dot.style.background = 'var(--mut)';
+    dot.classList.remove('pulse');
+    stEl.textContent = 'SIAP';
+    stEl.className = 'tag-xs';
+    foot.textContent = 'Live stream aktif - siap menerima perintah';
+    box.innerHTML = `<div class="log-empty">
+      <div class="log-empty-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></div>
+      <h4>Live Console Siap</h4>
+      <p>Semua progres perintah VM akan tampil real-time dan berwarna di sini.</p>
+      <div class="log-tips">
+        <div>&bull; Klik <strong>... &rarr; Status Detail</strong> untuk melihat laporan penuh tunnel &amp; PeerJS VM.</div>
+        <div>&bull; Klik <strong>Proxy</strong>, <strong>WD</strong>, atau <strong>Upgrade v5.6</strong> untuk memantau tiap langkah secara live.</div>
+        <div>&bull; Klik <strong>Copy</strong> di atas untuk menyalin log bila butuh dibagikan.</div>
+      </div>
+    </div>`;
     return;
   }
-  const titleTxt = `${j.title} (${j.status}${j.finished?' @ '+j.finished:''})`;
-  const tEl = document.getElementById('jobTitle');
-  tEl.textContent = titleTxt;
-  tEl.title = titleTxt;
-  const pre = document.getElementById('jobLog');
-  pre.textContent = (j.logs && j.logs.length) ? j.logs.join('\n') : '(menunggu output...)';
-  pre.scrollTop = pre.scrollHeight;
+
+  const info = statusIndo(j.status);
+  prog.className = 'drawer-prog ' + j.status;
+  dot.style.background = info.clr;
+  dot.classList.toggle('pulse', j.status === 'running');
+  stEl.textContent = info.txt;
+  stEl.className = 'tag-xs' + (info.cls ? ' ' + info.cls : '');
+
+  card.style.display = 'flex';
+  document.getElementById('jobTitle').textContent = j.title;
+  document.getElementById('jobTitle').title = j.title;
+  const elapsed = j.finished_ts && j.started_ts
+    ? (j.finished_ts - j.started_ts)
+    : (j.started_ts ? (Date.now()/1000 - j.started_ts) : 0);
+  const cnt = (j.logs && j.logs.length) || 0;
+  document.getElementById('jobMeta').textContent = `Mulai ${j.started}` + (j.finished ? ` - Selesai ${j.finished}` : ' - Berjalan...');
+  document.getElementById('jobDur').textContent = fmtDur(elapsed);
+
+  if(jobsCache.length > 1){
+    chips.style.display = 'flex';
+    chips.innerHTML = jobsCache.slice(0, 3).map(x=>{
+      const ci = statusIndo(x.status);
+      const act = x.id === j.id ? 'active' : '';
+      const shortT = x.title.length > 26 ? x.title.slice(0, 24) + '..' : x.title;
+      return `<button class="job-chip ${act}" onclick="selectJobById('${esc(x.id)}')" title="${esc(x.started + ' - ' + x.title)}"><span class="cd" style="background:${ci.clr}"></span><span>${esc(shortT)}</span></button>`;
+    }).join('');
+    selWrap.style.display = jobsCache.length > 3 ? 'block' : 'none';
+  } else {
+    chips.style.display = 'none';
+    selWrap.style.display = 'none';
+  }
+
+  const atBottom = forceScroll || (box.scrollHeight - box.scrollTop - box.clientHeight < 48);
+  const rowsHtml = (j.logs && j.logs.length)
+    ? j.logs.map(renderLogLineHtml).filter(Boolean).join('')
+    : '<div class="log-ln step"><span class="log-ts">...</span><span class="log-msg">Menghubungkan ke VM &amp; menunggu output...</span></div>';
+  box.innerHTML = rowsHtml;
+  if(atBottom) box.scrollTop = box.scrollHeight;
+  foot.textContent = (j.status === 'running' ? 'Streaming live' : info.txt) + ` - ${cnt} baris`;
 }
 
 function setupAutoRef(){
@@ -2715,6 +3021,14 @@ function setupAutoRef(){
 }
 document.getElementById('autoRef').addEventListener('change', setupAutoRef);
 setInterval(()=>{ if(jobsCache.some(x=>x.status==='running')) refreshJobs(); }, 1500);
+setInterval(()=>{
+  const id = document.getElementById('jobSelect')?.value;
+  const j = jobsCache.find(x=>x.id===id);
+  if(j && j.status === 'running' && j.started_ts){
+    const dEl = document.getElementById('jobDur');
+    if(dEl) dEl.textContent = fmtDur(Date.now()/1000 - j.started_ts);
+  }
+}, 1000);
 refreshFleet();
 refreshJobs();
 setupAutoRef();
@@ -2858,7 +3172,7 @@ class FleetHandler(BaseHTTPRequestHandler):
             if not targets:
                 self._send_json(400, {"ok": False, "error": "Tidak ada VM valid yang dipilih."})
                 return
-            jid = create_job(f"{action} ({len(targets)} VM)")
+            jid = create_job(f"{ACTION_LABELS.get(action, action)} - {target_label(targets)}")
             threading.Thread(target=worker_power, args=(jid, action, targets), daemon=True).start()
             self._send_json(200, {"ok": True, "job_id": jid})
         elif path == "/api/wd":
@@ -2878,7 +3192,7 @@ class FleetHandler(BaseHTTPRequestHandler):
             with LOCK:
                 ret_ram = int(STATE.get("wd_return_ram_mb") or 768)
             norm_id = os.path.normcase(os.path.abspath(vmx_p))
-            title = f"mode_wd ({info['name']} -> 2GB GUI)" if mode == "enter" else f"selesai_wd ({info['name']} -> {ret_ram}M NOGUI)"
+            title = f"Mode WD (2GB + Chrome) - {info['name']}" if mode == "enter" else f"Selesai WD ({ret_ram}M NOGUI) - {info['name']}"
             jid = create_job(title)
             threading.Thread(
                 target=worker_wd,
@@ -2920,7 +3234,7 @@ class FleetHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"ok": False, "error": "RAM harus 512-8192 MB."})
                 return
             auto_start = bool(body.get("auto_start", False))
-            jid = create_job(f"linked_clone ({src_info['name']} -> {', '.join(clone_names[:2])}{'...' if len(clone_names)>2 else ''})")
+            jid = create_job(f"Linked Clone - {src_info['name']} -> {', '.join(clone_names[:2])}{'...' if len(clone_names)>2 else ''}")
             threading.Thread(
                 target=worker_clone,
                 args=(jid, src_vmx, src_info["name"], root_abs, clone_names, ram_mb, auto_start),
@@ -2936,7 +3250,7 @@ class FleetHandler(BaseHTTPRequestHandler):
             if ram_mb and (ram_mb < 512 or ram_mb > 8192):
                 self._send_json(400, {"ok": False, "error": "RAM harus 512-8192 MB."})
                 return
-            jid = create_job(f"diet_vmx ({len(targets)} VM" + (f", {ram_mb}M" if ram_mb else "") + ")")
+            jid = create_job(f"Diet .vmx" + (f" ({ram_mb}M)" if ram_mb else "") + f" - {target_label(targets)}")
             threading.Thread(target=worker_diet, args=(jid, targets, ram_mb), daemon=True).start()
             self._send_json(200, {"ok": True, "job_id": jid})
         elif path == "/api/term":
@@ -2981,7 +3295,7 @@ class FleetHandler(BaseHTTPRequestHandler):
             if not targets:
                 self._send_json(400, {"ok": False, "error": "Tidak ada VM valid yang dipilih."})
                 return
-            jid = create_job(f"guest:{action} ({len(targets)} VM)")
+            jid = create_job(f"{ACTION_LABELS.get(action, action)} - {target_label(targets)}")
             params = {
                 "proxy": body.get("proxy", ""),
                 "cookie": body.get("cookie", ""),
