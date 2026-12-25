@@ -34,7 +34,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-APP_VER = "v5.8"
+APP_VER = "v5.8.1"
 SCRIPT_DIR = Path(__file__).resolve().parent
 WIN_INSTALL_LOCAL = SCRIPT_DIR / "win-install.ps1"
 DIET_VMX_LOCAL = SCRIPT_DIR / "diet-vmx.ps1"
@@ -737,24 +737,26 @@ def worker_power(jid, action, targets):
         min_ram = int(STATE["min_free_ram_mb"])
 
     ok_cnt = 0
-    if action in ("stop_soft", "reset_soft"):
-        mode = "soft"
+    if action in ("stop_soft", "stop_hard", "reset_soft"):
+        mode = "hard" if action == "stop_hard" else "soft"
         verb = "reset" if action == "reset_soft" else "stop"
-        def _do_soft(item):
+        tout = 25 if mode == "hard" else 60
+        def _do_pwr(item):
             idx, vmx, info = item
             nm = info["name"]
-            job_log(jid, f"[{idx}/{len(targets)}] {verb.upper()} ({mode}) {nm}...")
-            rc, out, err = run_vmrun([verb, vmx, mode], timeout=60)
+            lbl = "POWER OFF (hard)" if action == "stop_hard" else f"{verb.upper()} ({mode})"
+            job_log(jid, f"[{idx}/{len(targets)}] {lbl} {nm}...")
+            rc, out, err = run_vmrun([verb, vmx, mode], timeout=tout)
             if rc == 0:
-                job_log(jid, f"  [+] {nm}: {verb} ({mode}) OK")
+                job_log(jid, f"  [+] {nm}: {lbl} OK")
                 return True
             msg = err or out or f"rc={rc}"
-            hint = " -- HDD sibuk/VM macet, coba Force Stop bila perlu" if rc == -2 else ""
+            hint = " -- HDD sibuk/VM macet, coba Power Off bila perlu" if rc == -2 else ""
             job_log(jid, f"  [X] {nm}: {msg}{hint}")
             return False
         max_w = min(4, len(targets))
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_w) as ex:
-            results = list(ex.map(_do_soft, [(i, v, inf) for i, (v, inf) in enumerate(targets, 1)]))
+            results = list(ex.map(_do_pwr, [(i, v, inf) for i, (v, inf) in enumerate(targets, 1)]))
         ok_cnt = sum(1 for x in results if x)
         job_log(jid, f"Selesai: {ok_cnt}/{len(targets)} VM sukses.")
         job_finish(jid, "done" if ok_cnt == len(targets) else "warn")
@@ -1277,8 +1279,8 @@ tr:hover td{background:#162033}
   <div class="toolbar">
     <span class="mut" style="font-size:12px;margin-right:4px" id="selCount">0 dipilih:</span>
     <button class="em sm" onclick="batchPower('start_nogui')">Start NOGUI</button>
-    <button class="amb sm" onclick="batchPower('stop_soft')">Stop (Soft)</button>
-    <button class="rose sm" onclick="confirmBatch('stop_hard','Force Stop (HARD) VM yang dipilih?')">Force Stop</button>
+    <button class="rose sm" onclick="batchPower('stop_hard')">Power Off</button>
+    <button class="sm" onclick="batchPower('stop_soft')">Stop (Soft)</button>
     <button class="sm" onclick="batchPower('reset_soft')">Reboot (Soft)</button>
     <button class="sm" onclick="openDietModal()">Diet .vmx</button>
     <span style="width:1px;height:18px;background:var(--line);margin:0 2px"></span>
@@ -1500,7 +1502,7 @@ function renderTable(){
     const lkShort = v.linked==='-' ? '-' : esc(v.linked.length>11 ? v.linked.slice(0,9)+'..' : v.linked);
     const ipClr = v.ip_status==='CLEAN' ? 'var(--em)' : (v.ip_status==='BLOCKED' ? 'var(--rose)' : 'var(--mut)');
     const pwrBtn = v.power==='RUNNING'
-      ? `<button class="amb sm" onclick="singlePowerIdx(${i},'stop_soft')">Stop</button>`
+      ? `<button class="rose sm" onclick="singlePowerIdx(${i},'stop_hard')" title="Power Off langsung (instan)">Off</button>`
       : `<button class="em sm" onclick="singlePowerIdx(${i},'start_nogui')">Start</button>`;
     const freshBtn = (v.power==='RUNNING' && v.state==='NO-DATA')
       ? `<button class="em sm" onclick="openInstallIdx(${i})" title="Install EarnApp v5.6 + Full Non-GUI">Install</button>`
@@ -1520,6 +1522,7 @@ function renderTable(){
            <option value="new_node">Reset UUID Baru</option>
            <option value="custom_cmd">Batch PowerShell</option>
            <option value="reset_soft">Reboot (Soft)</option>
+           <option value="stop_soft">Stop (Soft)</option>
            <option value="gui_on">Restore GUI (gui-on)</option>
            <option value="start_gui">Buka Tab GUI</option>
          </select>`
@@ -1660,7 +1663,7 @@ async function batchGuest(act){
 function moreAct(sel, id, name){
   const act = sel.value; sel.value='';
   if(!act) return;
-  if(act==='start_gui' || act==='reset_soft') return singlePower(id, act);
+  if(act==='start_gui' || act==='reset_soft' || act==='stop_soft') return singlePower(id, act);
   if(act==='fresh_install') return openInstall(id, name);
   if(act==='custom_cmd') return openCustomCmd([id], name);
   if(act==='link_cookie'){
