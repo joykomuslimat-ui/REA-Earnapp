@@ -34,7 +34,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-APP_VER = "v6.2.4"
+APP_VER = "v6.3"
 SCRIPT_DIR = Path(__file__).resolve().parent
 WIN_INSTALL_LOCAL = SCRIPT_DIR / "win-install.ps1"
 DIET_VMX_LOCAL = SCRIPT_DIR / "diet-vmx.ps1"
@@ -60,6 +60,7 @@ STATE = {
 }
 JOBS = {}
 JOB_ORDER = []
+JOB_CANCEL = {}
 MAX_JOBS = 25
 
 
@@ -210,27 +211,83 @@ def read_vmx_info(vmx_path):
     return info
 
 
-def run_vmrun(args, timeout=15, host_type="ws", secret_mask=""):
+def run_vmrun(args, timeout=15, host_type="ws", secret_mask="", cancel_event=None):
     if not VMRUN_EXE:
         return (-1, "", "vmrun.exe not found on Host PC")
     cmd = [VMRUN_EXE, "-T", host_type] + list(args)
+    if cancel_event is None:
+        try:
+            r = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                creationflags=0x08000000,
+            )
+            out = (r.stdout or "").strip()
+            err = (r.stderr or "").strip()
+            if secret_mask:
+                out = out.replace(secret_mask, "********")
+                err = err.replace(secret_mask, "********")
+            return (r.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            return (-2, "", f"vmrun timeout after {timeout}s")
+        except Exception as e:
+            msg = str(e)
+            if secret_mask:
+                msg = msg.replace(secret_mask, "********")
+            return (-3, "", msg)
+
+    if cancel_event.is_set():
+        return (-4, "", "dibatalkan oleh pengguna")
+    p = None
+    t0 = time.time()
     try:
-        r = subprocess.run(
+        p = subprocess.Popen(
             cmd,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=timeout,
             creationflags=0x08000000,
         )
-        out = (r.stdout or "").strip()
-        err = (r.stderr or "").strip()
-        if secret_mask:
-            out = out.replace(secret_mask, "********")
-            err = err.replace(secret_mask, "********")
-        return (r.returncode, out, err)
-    except subprocess.TimeoutExpired:
-        return (-2, "", f"vmrun timeout after {timeout}s")
+        while True:
+            if cancel_event.is_set():
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+                try:
+                    p.communicate(timeout=2)
+                except Exception:
+                    pass
+                return (-4, "", "dibatalkan oleh pengguna")
+            rem = timeout - (time.time() - t0)
+            if rem <= 0:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+                try:
+                    p.communicate(timeout=2)
+                except Exception:
+                    pass
+                return (-2, "", f"vmrun timeout after {timeout}s")
+            try:
+                out_raw, err_raw = p.communicate(timeout=min(0.4, rem))
+                out = (out_raw or "").strip()
+                err = (err_raw or "").strip()
+                if secret_mask:
+                    out = out.replace(secret_mask, "********")
+                    err = err.replace(secret_mask, "********")
+                return (p.returncode, out, err)
+            except subprocess.TimeoutExpired:
+                continue
     except Exception as e:
+        if p is not None:
+            try:
+                p.kill()
+            except Exception:
+                pass
         msg = str(e)
         if secret_mask:
             msg = msg.replace(secret_mask, "********")
@@ -598,11 +655,39 @@ def create_job(title):
             "finished_ts": 0,
             "logs": [],
         }
+        JOB_CANCEL[jid] = threading.Event()
         JOB_ORDER.insert(0, jid)
         while len(JOB_ORDER) > MAX_JOBS:
             old_id = JOB_ORDER.pop()
             JOBS.pop(old_id, None)
+            JOB_CANCEL.pop(old_id, None)
     return jid
+
+
+def get_job_cancel(jid):
+    if not jid:
+        return None
+    with LOCK:
+        return JOB_CANCEL.get(jid)
+
+
+def is_job_cancelled(jid):
+    ev = get_job_cancel(jid)
+    return bool(ev and ev.is_set())
+
+
+def cancel_job(jid):
+    with LOCK:
+        j = JOBS.get(jid)
+        ev = JOB_CANCEL.get(jid)
+        if not j:
+            return (False, "Job tidak ditemukan.")
+        if j.get("status") != "running":
+            return (False, "Proses ini sudah selesai.")
+        if ev is not None:
+            ev.set()
+    job_log(jid, "[!] Permintaan hentikan proses diterima -- membatalkan & membersihkan proses di VM...")
+    return (True, "OK")
 
 
 def job_log(jid, msg):
@@ -617,6 +702,9 @@ def job_log(jid, msg):
 def job_finish(jid, status="done"):
     with LOCK:
         if jid in JOBS:
+            ev = JOB_CANCEL.get(jid)
+            if ev is not None and ev.is_set():
+                status = "cancelled"
             JOBS[jid]["status"] = status
             JOBS[jid]["finished"] = time.strftime("%H:%M:%S")
             JOBS[jid]["finished_ts"] = round(time.time(), 1)
@@ -725,6 +813,7 @@ def run_guest_ps(
         sent_lines = [0]
         tail_stop = threading.Event()
         tail_thread = None
+        cancel_ev = get_job_cancel(jid) if jid else None
 
         def _read_guest_lines(dest_path, copy_timeout=12):
             rc_c, _, _ = run_vmrun(
@@ -740,6 +829,8 @@ def run_guest_ps(
         if stream_live and jid:
             def _tail_worker():
                 while not tail_stop.wait(2.5):
+                    if cancel_ev and cancel_ev.is_set():
+                        break
                     lns = _read_guest_lines(h_poll, copy_timeout=10)
                     if not lns:
                         continue
@@ -762,11 +853,37 @@ def run_guest_ps(
                 ],
                 timeout=timeout_sec,
                 secret_mask=gp,
+                cancel_event=cancel_ev,
             )
         finally:
             if tail_thread is not None:
                 tail_stop.set()
                 tail_thread.join(timeout=15)
+
+        if rc2 == -4:
+            if stream_live and jid:
+                job_log(jid, f"  [!] Menghentikan script di dalam {vm_name} (Kill-Switch & EarnAppTunnel tetap aman)...")
+            kill_ps = (
+                f"Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" -EA SilentlyContinue | ForEach-Object {{ "
+                f"if ($_.ProcessId -ne $PID -and $_.CommandLine -match 'reafw_{tag}|win-install-') {{ "
+                f"Stop-Process -Id $_.ProcessId -Force -EA SilentlyContinue }} }}"
+            )
+            run_vmrun(
+                [
+                    "-gu", gu, "-gp", gp, "runProgramInGuest", vmx_path,
+                    r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+                    "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", kill_ps,
+                ],
+                timeout=20,
+                secret_mask=gp,
+            )
+            run_vmrun(["-gu", gu, "-gp", gp, "deleteFileInGuest", vmx_path, g_script], timeout=10, secret_mask=gp)
+            run_vmrun(["-gu", gu, "-gp", gp, "deleteFileInGuest", vmx_path, g_out], timeout=10, secret_mask=gp)
+            for g_extra in uploaded_extras:
+                run_vmrun(["-gu", gu, "-gp", gp, "deleteFileInGuest", vmx_path, g_extra], timeout=10, secret_mask=gp)
+            if stream_live and jid:
+                job_log(jid, f"  [!] Proses pada {vm_name} berhasil dibatalkan.")
+            return (False, "Dibatalkan oleh pengguna")
 
         final_lines = _read_guest_lines(h_out, copy_timeout=25) or []
         output_text = _mask("\n".join(final_lines).strip())
@@ -930,6 +1047,9 @@ def worker_power(jid, action, targets):
         return
 
     for idx, (vmx, info) in enumerate(targets, 1):
+        if is_job_cancelled(jid):
+            job_log(jid, "[!] Proses dibatalkan -- sisa VM dilewati.")
+            break
         name = info["name"]
         if action == "start_nogui":
             ensure_diet_before_start(jid, vmx, name)
@@ -937,20 +1057,29 @@ def worker_power(jid, action, targets):
             if idx > 1:
                 q = get_hdd_queue_fast()
                 waited = 0
-                while q > max_q and waited < 60:
+                while q > max_q and waited < 60 and not is_job_cancelled(jid):
                     time.sleep(5)
                     waited += 5
                     q = get_hdd_queue_fast()
+                if is_job_cancelled(jid):
+                    job_log(jid, "[!] Proses dibatalkan.")
+                    break
                 job_log(jid, f"  [HDD-wait {waited}s] Queue={q} | Host RAM Free={free_mb}MB")
             job_log(jid, f"[{idx}/{len(targets)}] Starting {name} (nogui)...")
-            rc, out, err = run_vmrun(["start", vmx, "nogui"], timeout=60)
+            rc, out, err = run_vmrun(["start", vmx, "nogui"], timeout=60, cancel_event=get_job_cancel(jid))
             if rc == 0:
                 ok_cnt += 1
                 job_log(jid, f"  [+] {name}: STARTED (nogui)")
+            elif rc == -4:
+                job_log(jid, f"  [!] {name}: dibatalkan.")
+                break
             else:
                 job_log(jid, f"  [X] {name}: GAGAL ({err or out})")
             if idx < len(targets):
-                time.sleep(max(3, stagger))
+                for _ in range(max(3, stagger)):
+                    if is_job_cancelled(jid):
+                        break
+                    time.sleep(1)
         elif action == "start_gui":
             ensure_diet_before_start(jid, vmx, name)
             job_log(jid, f"[{idx}/{len(targets)}] Membuka GUI tab untuk {name}...")
@@ -1256,6 +1385,9 @@ def worker_guest_action(jid, action, targets, params):
     ok_cnt = 0
     fail_cnt = 0
     for idx, (vmx, info) in enumerate(targets, 1):
+        if is_job_cancelled(jid):
+            job_log(jid, "[!] Proses dibatalkan -- sisa VM dilewati.")
+            break
         name = info["name"]
         job_log(jid, f"=== [{idx}/{len(targets)}] {name} - {act_lbl} ===")
         extra_host_tmp = None
@@ -1814,6 +1946,7 @@ tbody tr:last-child td{border-bottom:none}
 .drawer-prog.running{background:linear-gradient(90deg,transparent,var(--sky),#818cf8,var(--sky),transparent);background-size:200% 100%;animation:progSlide 1.6s linear infinite}
 .drawer-prog.done{background:rgba(16,185,129,.65)}
 .drawer-prog.warn{background:rgba(245,158,11,.7)}
+.drawer-prog.cancelled{background:rgba(245,158,11,.65)}
 .drawer-prog.error{background:rgba(244,63,94,.75)}
 .drawer-hdr{display:flex;flex-direction:column;gap:9px;padding:12px 13px;background:#0c0d12;border-bottom:1px solid var(--bdr)}
 .drawer-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
@@ -2071,6 +2204,7 @@ tbody tr:last-child td{border-bottom:none}
             <span class="tag-xs" id="jobState">SIAP</span>
           </div>
           <div class="drawer-acts">
+            <button class="btn-sm btn-rose" id="cancelJobBtn" style="display:none;padding:3px 9px;font-size:11px" onclick="cancelActiveJob()" title="Hentikan proses yang sedang berjalan">Batal</button>
             <button class="btn-ghost" id="copyLogBtn" onclick="copyActiveLog()" title="Salin seluruh log">Copy</button>
             <button class="btn-ghost" onclick="refreshJobs()" title="Refresh log">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
@@ -2916,8 +3050,25 @@ function statusIndo(st){
   if(st === 'running') return {txt:'PROSES', cls:'ind', clr:'var(--sky)'};
   if(st === 'done') return {txt:'BERHASIL', cls:'em', clr:'var(--em)'};
   if(st === 'warn') return {txt:'PERINGATAN', cls:'amb', clr:'var(--amb)'};
+  if(st === 'cancelled') return {txt:'DIBATALKAN', cls:'amb', clr:'var(--amb)'};
   if(st === 'error') return {txt:'GAGAL', cls:'rose', clr:'var(--rose)'};
   return {txt:'SIAP', cls:'', clr:'var(--mut)'};
+}
+async function cancelActiveJob(){
+  const id = document.getElementById('jobSelect')?.value;
+  const j = jobsCache.find(x=>x.id===id);
+  if(!j || j.status !== 'running') return;
+  if(!confirm(`Hentikan proses "${j.title}" sekarang?`)) return;
+  const btn = document.getElementById('cancelJobBtn');
+  if(btn){ btn.disabled = true; btn.textContent = 'Menghentikan...'; }
+  try{
+    const r = await apiPost('/api/jobs/cancel', {job_id: j.id});
+    if(!r.ok) alert(r.error || 'Gagal membatalkan proses.');
+    refreshJobs(j.id);
+  } catch(e){
+    alert('Gagal menghubungi server.');
+    if(btn){ btn.disabled = false; btn.textContent = 'Batal'; }
+  }
 }
 function selectJobById(id){
   const sel = document.getElementById('jobSelect');
@@ -3019,8 +3170,10 @@ function renderActiveJob(forceScroll){
   const dot = document.getElementById('jobDot');
   const stEl = document.getElementById('jobState');
   const foot = document.getElementById('jobFoot');
+  const cBtn = document.getElementById('cancelJobBtn');
 
   if(!j){
+    if(cBtn){ cBtn.style.display = 'none'; cBtn.disabled = false; cBtn.textContent = 'Batal'; }
     card.style.display = 'none';
     chips.style.display = 'none';
     selWrap.style.display = 'none';
@@ -3044,6 +3197,17 @@ function renderActiveJob(forceScroll){
   }
 
   const info = statusIndo(j.status);
+  if(cBtn){
+    if(j.status === 'running'){
+      cBtn.style.display = 'inline-flex';
+      if(cBtn.dataset.jid !== j.id){ cBtn.disabled = false; cBtn.textContent = 'Batal'; cBtn.dataset.jid = j.id; }
+    } else {
+      cBtn.style.display = 'none';
+      cBtn.disabled = false;
+      cBtn.textContent = 'Batal';
+      cBtn.dataset.jid = '';
+    }
+  }
   prog.className = 'drawer-prog ' + j.status;
   dot.style.background = info.clr;
   dot.classList.toggle('pulse', j.status === 'running');
@@ -3351,6 +3515,16 @@ class FleetHandler(BaseHTTPRequestHandler):
             ok, out_txt = run_guest_ps(vmx_p, info["name"], ps_body, timeout_sec=120)
             ms = int((time.time() - t0) * 1000)
             self._send_json(200, {"ok": ok, "output": out_txt, "ms": ms})
+        elif path == "/api/jobs/cancel":
+            jid = str(body.get("job_id") or "").strip()
+            if not jid:
+                self._send_json(400, {"ok": False, "error": "job_id kosong."})
+                return
+            ok_c, msg_c = cancel_job(jid)
+            if ok_c:
+                self._send_json(200, {"ok": True, "job_id": jid})
+            else:
+                self._send_json(400, {"ok": False, "error": msg_c})
         elif path == "/api/guest":
             action = str(body.get("action") or "")
             if action not in ("status", "nongui", "upgrade_nongui", "fresh_install", "gui_on", "proxy_change", "link_cookie", "new_node", "upgrade_v56", "custom_cmd"):
